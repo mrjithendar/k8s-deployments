@@ -28,9 +28,9 @@ authorization:
     # istio-system: Kiali. moks-sre: its connectors query Prometheus and Loki. keda: the operator's Prometheus scaler
     # (deploy/minikube/keda).
     monitoring: [istio-ingress, istio-system, keda, moks-sre]
-    # OTLP traces from the applications (roboshop-ai through its ExternalName Service otel-collector); Grafana and
-    # Prometheus from monitoring.
-    observability: [monitoring, jithendar, moks-sre, roboshop-ai]
+    # OTLP traces from the applications (roboshop-ai through its ExternalName Service otel-collector; jithendar-runs:
+    # jithendar.com's flow run pods, moks-cms D-114); Grafana and Prometheus from monitoring.
+    observability: [monitoring, jithendar, jithendar-runs, moks-sre, roboshop-ai]
 
 # The gateway's access log: one JSON line per request on its stdout, collected by Alloy into Loki like any pod's log.
 # The fields are the ones Alloy keeps (observability/loki/config.alloy): no client address, path, query or header ever

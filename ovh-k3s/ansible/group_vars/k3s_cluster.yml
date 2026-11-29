@@ -1,0 +1,10 @@
+# Variables of the k3s.orchestration collection (k3s-ansible). The per-node arguments (extra_server_args,
+# extra_agent_args) are host variables set by ../../terraform/inventory.tf.
+k3s_version: v1.37.2+k3s1
+# The cluster join secret, from the environment only (this repository is public): export K3S_TOKEN=...
+token: "{{ lookup('ansible.builtin.env', 'K3S_TOKEN') }}"
+api_endpoint: "{{ hostvars[groups['server'][0]]['ansible_host'] | default(groups['server'][0]) }}"
+
+# prepare.yml: who may reach SSH and the Kubernetes API besides the nodes themselves. Set to your own address,
+# e.g. ["203.0.113.4/32"]; the default leaves both open to the internet (key-only SSH, TLS on the API).
+admin_cidrs: ["0.0.0.0/0"]

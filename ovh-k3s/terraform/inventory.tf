@@ -14,7 +14,10 @@ locals {
       "--node-taint=CriticalAddonsOnly=true:NoExecute",
       # This repository installs its own edge; k3s's ServiceLB stays on and publishes it on every worker's 80/443.
       "--disable=traefik",
-    ] : [],
+      ] : [
+      # Once any node has this label, ServiceLB runs on labelled nodes only: the workers, not the control plane.
+      "--node-label=svccontroller.k3s.cattle.io/enablelb=true",
+    ],
   )) }
 }
 

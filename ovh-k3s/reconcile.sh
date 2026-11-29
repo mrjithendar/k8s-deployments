@@ -19,7 +19,7 @@ and jq, plus:
   AWS credentials                                                               the S3 state
   K3S_TOKEN                                                                     the cluster join secret
   ADMIN_CIDRS (optional)                                                        who may reach the Kubernetes API
-Applying orders and terminates paid servers.
+Applying orders and terminates paid servers, and the load balancer if load_balancer is set.
 USAGE
 }
 

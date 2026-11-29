@@ -19,6 +19,25 @@ variable "nodes" {
   }
 }
 
+variable "load_balancer" {
+  description = "OVHcloud Load Balancer in front of the workers; null for none. Ordered and billed monthly."
+  type = object({
+    plan           = string               # iplb-lb1 (Pack 1) or iplb-lb2 (Pack 2)
+    zone           = string               # three-letter location, e.g. syd, ynm, gra
+    proxy_protocol = optional(bool, true) # PROXY protocol v2 to the workers, which the repository's gateway requires
+  })
+  default = null
+
+  validation {
+    condition     = var.load_balancer == null ? true : contains(["iplb-lb1", "iplb-lb2"], var.load_balancer.plan)
+    error_message = "load_balancer.plan must be \"iplb-lb1\" or \"iplb-lb2\"."
+  }
+  validation {
+    condition     = var.load_balancer == null ? true : can(regex("^[a-z]{3}$", var.load_balancer.zone))
+    error_message = "load_balancer.zone is a three-letter lowercase location, e.g. \"syd\"."
+  }
+}
+
 variable "cluster_name" {
   description = "Prefix of each VPS's display name in the OVHcloud control panel."
   type        = string

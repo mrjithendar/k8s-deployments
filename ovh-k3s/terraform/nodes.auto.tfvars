@@ -13,3 +13,7 @@ nodes = {
 
 # One datacenter for every node. Sydney is the Asia/Oceania location the configurator offered for this range.
 datacenter = "SYD"
+
+# OVHcloud Load Balancer in front of the workers: Pack 1 in Sydney, ₹1,707 a month before GST (India price list,
+# 2026-11-29), plus traffic beyond what it includes. Remove the line for none.
+load_balancer = { plan = "iplb-lb1", zone = "syd" }

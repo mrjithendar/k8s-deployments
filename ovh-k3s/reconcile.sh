@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Make the OVHcloud k3s cluster match ovh-k3s/terraform/nodes.auto.tfvars:
-# drain removed workers -> terraform apply (orders / terminates VPS) -> firewall -> k3s on every node.
+# drain removed workers -> terraform apply (orders / terminates VPS) -> firewall -> k3s on every node -> check.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 TF="$ROOT/terraform"
@@ -13,10 +13,12 @@ Usage: ovh-k3s/reconcile.sh [--plan] [--yes]
   --plan   Show the Terraform plan and stop. Nothing is drained, ordered or terminated.
   --yes    Apply without Terraform's confirmation prompt.
 
-Edit ovh-k3s/terraform/nodes.auto.tfvars, then run this. Needs terraform, ansible-playbook and jq, plus:
+Edit ovh-k3s/terraform/nodes.auto.tfvars, then run this. Needs terraform, ansible-playbook (with Python netaddr)
+and jq, plus:
   OVH_ENDPOINT, OVH_APPLICATION_KEY, OVH_APPLICATION_SECRET, OVH_CONSUMER_KEY   OVHcloud API
   AWS credentials                                                               the S3 state
   K3S_TOKEN                                                                     the cluster join secret
+  ADMIN_CIDRS (optional)                                                        who may reach the Kubernetes API
 Applying orders and terminates paid servers.
 USAGE
 }
@@ -62,3 +64,6 @@ ansible-playbook -i terraform_provider.yml prepare.yml
 
 echo "==> k3s"
 ansible-playbook -i terraform_provider.yml k3s.orchestration.site
+
+echo "==> Check"
+ansible-playbook -i terraform_provider.yml verify.yml -e "{\"desired_nodes\": $desired}"

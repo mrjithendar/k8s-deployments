@@ -1,0 +1,24 @@
+# After the install: every node of nodes.auto.tfvars is in the inventory and Ready. Without this, an inventory that
+# fails to load (Ansible only warns, then skips every play) would look like a successful run.
+- name: The inventory lists every node
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Compare it with the wanted nodes
+      ansible.builtin.assert:
+        that: groups['k3s_cluster'] | default([]) | sort == desired_nodes | sort
+        fail_msg: "Inventory has {{ groups['k3s_cluster'] | default([]) }}, wanted {{ desired_nodes }}."
+
+- name: Every node is Ready
+  hosts: server
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Wait for the nodes
+      ansible.builtin.command: k3s kubectl wait --for=condition=Ready node/{{ item }} --timeout=60s
+      loop: "{{ desired_nodes }}"
+      register: ready
+      until: ready.rc == 0
+      retries: 5
+      delay: 15
+      changed_when: false

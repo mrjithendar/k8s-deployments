@@ -1,7 +1,15 @@
 # ansible-galaxy collection install -r requirements.yml
+# Pinned: the deploy workflow runs these with the SSH key and the join secret. All work with ansible-core 2.16+.
 collections:
   - name: cloud.terraform
+    version: "4.0.0"
   - name: community.general
+    version: "11.4.10"
+  # Dependencies of k3s-ansible; ansible.utils also gives prepare.yml its address filter (needs Python netaddr).
+  - name: ansible.utils
+    version: "6.1.1"
+  - name: ansible.posix
+    version: "2.2.2"
   - name: https://github.com/k3s-io/k3s-ansible.git
     type: git
-    version: master
+    version: f6b040a12d75bc4f0e18ae0de72435b2ef7cede7 # main, 2026-11-17

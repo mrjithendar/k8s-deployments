@@ -1,28 +1,49 @@
-# Host firewall for every node, before k3s is installed. The nodes talk over public addresses, so the node-to-node
-# ports are open to the other nodes only. Re-run after adding or removing a node: the allow list is the inventory.
+# SSH settings and host firewall for every node, before k3s is installed. The nodes talk over public addresses, so the
+# node-to-node ports are open to the other nodes only. This playbook owns the SSH, API and node-to-node rules: it adds
+# what ssh_cidrs, admin_cidrs and the inventory ask for, then deletes those that no longer apply (a removed node's
+# address, which OVHcloud gives to someone else; an administrator range that changed).
 - name: Prepare the nodes
   hosts: k3s_cluster
   become: true
   gather_facts: false
   vars:
     node_ips: "{{ groups['k3s_cluster'] | map('extract', hostvars, 'ansible_host') | list }}"
+    # k3s's default pod and service networks.
+    cluster_cidrs: ["10.42.0.0/16", "10.43.0.0/16"]
+    api_cidrs: "{{ admin_cidrs if inventory_hostname in groups['server'] else [] }}"
+  handlers:
+    - name: Reload SSH
+      ansible.builtin.service:
+        name: ssh
+        state: reloaded
   tasks:
     - name: Wait for a new server to accept SSH
       ansible.builtin.wait_for_connection:
         timeout: 600
+
+    # OVHcloud emails a password for each new server. This play has connected with a key, so passwords can go.
+    # The file sorts before cloud-init's: sshd keeps the first value it reads.
+    - name: Turn off SSH password login
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/00-keys-only.conf
+        content: |
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+        mode: "0644"
+      notify: Reload SSH
 
     - name: Install ufw
       ansible.builtin.apt:
         name: ufw
         update_cache: true
 
-    - name: Allow SSH from the administrators (before the firewall is enabled)
+    - name: Allow SSH (before the firewall is enabled)
       community.general.ufw:
         rule: allow
         port: "22"
         proto: tcp
         from_ip: "{{ item }}"
-      loop: "{{ admin_cidrs }}"
+      loop: "{{ ssh_cidrs }}"
 
     - name: Allow the Kubernetes API from the administrators
       community.general.ufw:
@@ -30,8 +51,7 @@
         port: "6443"
         proto: tcp
         from_ip: "{{ item }}"
-      loop: "{{ admin_cidrs }}"
-      when: inventory_hostname in groups['server']
+      loop: "{{ api_cidrs }}"
 
     - name: Allow everything from the other nodes (API 6443, kubelet 10250, flannel WireGuard 51820/udp)
       community.general.ufw:
@@ -39,11 +59,11 @@
         from_ip: "{{ item }}"
       loop: "{{ node_ips }}"
 
-    - name: Allow pod and service traffic (10.42.0.0/16 and 10.43.0.0/16 are k3s's defaults)
+    - name: Allow pod and service traffic
       community.general.ufw:
         rule: allow
         from_ip: "{{ item }}"
-      loop: ["10.42.0.0/16", "10.43.0.0/16"]
+      loop: "{{ cluster_cidrs }}"
 
     - name: Allow HTTP and HTTPS to the workers (ServiceLB publishes the edge there)
       community.general.ufw:
@@ -58,3 +78,28 @@
         state: enabled
         default: deny
         direction: incoming
+
+    - name: List the firewall rules
+      ansible.builtin.command: ufw show added
+      register: added
+      changed_when: false
+
+    # Compared as ufw prints them: "/32" dropped, ranges as their network address, 0.0.0.0/0 as "allow 22/tcp".
+    # Only the three shapes this playbook writes are ever deleted.
+    - name: Delete the rules that no longer apply
+      ansible.builtin.command: "ufw delete {{ item }}"
+      loop: >-
+        {{ added.stdout_lines | map('regex_replace', '^ufw ', '')
+           | select('match', '^allow (from \S+|from \S+ to any port (22|6443) proto tcp|(22|6443)/tcp)$')
+           | reject('in', wanted_nodes + wanted_ssh + wanted_api) | list }}
+      changed_when: true
+      vars:
+        wanted_nodes: "{{ (node_ips + cluster_cidrs) | map('regex_replace', '^', 'allow from ') | list }}"
+        wanted_ssh: >-
+          {{ ssh_cidrs | map('ansible.utils.ipaddr', 'network/prefix') | map('regex_replace', '/32$', '')
+             | map('regex_replace', '^(.*)$', 'allow from \1 to any port 22 proto tcp')
+             | map('replace', 'allow from 0.0.0.0/0 to any port 22 proto tcp', 'allow 22/tcp') | list }}
+        wanted_api: >-
+          {{ api_cidrs | map('ansible.utils.ipaddr', 'network/prefix') | map('regex_replace', '/32$', '')
+             | map('regex_replace', '^(.*)$', 'allow from \1 to any port 6443 proto tcp')
+             | map('replace', 'allow from 0.0.0.0/0 to any port 6443 proto tcp', 'allow 6443/tcp') | list }}

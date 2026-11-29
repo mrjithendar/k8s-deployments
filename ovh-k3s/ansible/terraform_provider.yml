@@ -1,0 +1,5 @@
+# Dynamic inventory: the ansible_host and ansible_group resources in ../terraform's state (inventory.tf).
+# The plugin only accepts a file whose name ends in terraform_provider.yml.
+# Needs terraform on PATH, ../terraform initialised (terraform init) and access to its state.
+plugin: cloud.terraform.terraform_provider
+project_path: ../terraform

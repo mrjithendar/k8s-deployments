@@ -1,0 +1,50 @@
+name: Check OVH k3s
+
+# Pull requests touching ovh-k3s/: Terraform format and validate (no backend, no OVHcloud or AWS access: this
+# repository is public, so pull request code never gets credentials), and the scripts and playbooks parse.
+# Nothing here orders a server. Applying is done by a person with ovh-k3s/reconcile.sh.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'ovh-k3s/**'
+      - '.github/workflows/check-ovh-k3s.yml'
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the check of the commit it replaces.
+concurrency:
+  group: check-ovh-k3s-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  terraform:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.16.6
+          terraform_wrapper: false
+
+      - name: terraform format check
+        run: terraform -chdir=ovh-k3s/terraform fmt -check -diff -recursive
+
+      - name: terraform init & validate
+        run: |
+          terraform -chdir=ovh-k3s/terraform init -backend=false -input=false -no-color
+          terraform -chdir=ovh-k3s/terraform validate -no-color
+
+      - name: reconcile.sh parses and prints its help
+        run: |
+          bash -n ovh-k3s/reconcile.sh
+          bash ovh-k3s/reconcile.sh --help > /dev/null
+
+      - name: playbooks are valid YAML
+        run: python3 -c "import glob, yaml; [yaml.safe_load(open(f)) for f in glob.glob('ovh-k3s/ansible/**/*.yml', recursive=True)]"

@@ -234,12 +234,14 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
   VPS 6 NVMe, the workers' plan.
 - **Image.** `image_id` is Contabo's standard Ubuntu 24.04 image (`ubuntu-24.04` in `cntb get images`).
 - **Network.** With `private_network = true`, Terraform creates a Contabo private network (`<cluster_name>-k3s`) and
-  keeps every k3s node in it. k3s then uses the private addresses (`--node-ip`; the agents join the server there, and
-  flannel's WireGuard tunnels run between them), keeping the public ones as external addresses (`--node-external-ip`). A
-  network lies in one data center, so buy every node at the same location; a server elsewhere stops the apply with
-  that message. Without it, the nodes use their public addresses, still inside WireGuard. ufw limits the node ports
-  to the nodes either way; k3s-ansible's own firewall rules are off (`manage_firewall: false`): they open those ports
-  to everyone.
+  keeps every k3s node in it. k3s then uses the private addresses (`--node-ip`; the agents join the server there),
+  keeping the public ones as external addresses (`--node-external-ip`), and pod traffic between nodes runs over
+  flannel's default VXLAN, unencrypted, as on mk4: the network is the account's own, and traffic inside the Istio mesh
+  is mTLS anyway. A network lies in one data center, so buy every node at the same location; a server elsewhere stops
+  the apply with that message. Without it, the nodes use their public addresses and pod traffic runs inside flannel's
+  WireGuard tunnels. Switching between the two, `ansible/flannel-backend.yml` stops k3s on a node that still has
+  WireGuard's interface and removes it before k3s starts again. ufw limits the node ports to the nodes either way;
+  k3s-ansible's own firewall rules are off (`manage_firewall: false`): they open those ports to everyone.
 - **SSH** is open to the internet, keys only, because GitHub's runners have no fixed address. Ansible logs in as
   `root` (`ssh_user`).
 - **The edge.** k3s's own Traefik, ServiceLB, metrics-server and local-path storage are off: the infrastructure stage
@@ -265,7 +267,7 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
 | `ansible/terraform_provider.yml` | Dynamic inventory that reads those resources from the Terraform state. |
 | `ansible/ansible.cfg` | SSH pipelining and one connection per server for the whole run: fewer round trips per task. |
 | `ansible/prepare.yml`, `ansible/drain-removed.yml`, `ansible/verify.yml` | SSH and firewall on every server; drain and k3s removal of removed workers; check that the nodes are Ready and HAProxy runs. |
-| `ansible/private-network.yml`, `ansible/k3s-rejoin.yml` | Private network cards and addresses; resetting workers of a replaced control plane. |
+| `ansible/private-network.yml`, `ansible/k3s-rejoin.yml`, `ansible/flannel-backend.yml` | Private network cards and addresses; resetting workers of a replaced control plane; leaving flannel's WireGuard backend for VXLAN. |
 | `ansible/load-balancer.yml`, `ansible/templates/haproxy.cfg.j2` | HAProxy on the `lb` server. |
 | `ansible/edge.yml`, `ansible/templates/edge-haproxy.cfg.j2` | HAProxy on every worker: 80/443 to the Istio gateway's NodePorts with the PROXY protocol. |
 | `ansible/group_vars/` | `k3s_cluster.yml`: k3s version, join secret, `ADMIN_CIDRS` (from the environment). `lb.yml`: who may reach HAProxy, PROXY protocol. `all.yml`: `ssh_cidrs`. |

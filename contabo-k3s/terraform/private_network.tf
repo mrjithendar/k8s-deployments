@@ -1,5 +1,5 @@
 # A Contabo private network for the k3s nodes (var.private_network): the cluster's own traffic (API, kubelet, flannel's
-# WireGuard tunnels) then runs over it instead of the internet. Terraform owns the network and keeps every k3s node in
+# VXLAN) then runs over it instead of the internet. Terraform owns the network and keeps every k3s node in
 # it, new ones included. A server gets its private network card at a restart: ../ansible/private-network.yml restarts
 # a node that has none yet and gives the card its address. Contabo places a network in one data center of the region,
 # so every node has to be there too.

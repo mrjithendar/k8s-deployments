@@ -223,18 +223,20 @@ reconcile() {
 playbooks() { sed -n 's/^ansible-playbook -i terraform_provider.yml //p' "$work/steps.log" | tr '\n' '|'; }
 
 reconcile --yes --control-plane-only || fail "--control-plane-only: $(cat "$work/out.log")"
-want='drain-removed.yml -e {"desired_nodes": ["master-1","worker-1","worker-2"], "current_addresses": {}}|private-network.yml|prepare.yml|k3s.orchestration.site --limit server|k3s-rejoin.yml|load-balancer.yml|'
+want='drain-removed.yml -e {"desired_nodes": ["master-1","worker-1","worker-2"], "current_addresses": {}}|private-network.yml|prepare.yml|flannel-backend.yml --limit server|k3s.orchestration.site --limit server|k3s-rejoin.yml|load-balancer.yml|'
 [[ "$(playbooks)" == "$want" ]] || fail "--control-plane-only ran: $(playbooks)"
 grep -q '^terraform apply -input=false /' "$work/steps.log" || fail "--control-plane-only did not apply the plan"
 
 reconcile --yes || fail "all stages: $(cat "$work/out.log")"
-[[ "$(playbooks)" == "${want}k3s.orchestration.site --limit agent|verify.yml -e {\"desired_nodes\": [\"master-1\",\"worker-1\",\"worker-2\"]}|" ]] \
+[[ "$(playbooks)" == "${want}flannel-backend.yml --limit agent|k3s.orchestration.site --limit agent|verify.yml -e {\"desired_nodes\": [\"master-1\",\"worker-1\",\"worker-2\"]}|" ]] \
   || fail "all stages ran: $(playbooks)"
 
 reconcile --workers worker-2 || fail "--workers: $(cat "$work/out.log")"
-[[ "$(playbooks)" == 'k3s.orchestration.site --limit worker-2:&agent|' ]] || fail "--workers ran: $(playbooks)"
+[[ "$(playbooks)" == 'flannel-backend.yml --limit worker-2:&agent|k3s.orchestration.site --limit worker-2:&agent|' ]] \
+  || fail "--workers ran: $(playbooks)"
 ! grep -q -E '^terraform (plan|apply)' "$work/steps.log" || fail "--workers planned or applied"
-reconcile --workers worker-1,worker-2 && [[ "$(playbooks)" == 'k3s.orchestration.site --limit worker-1:worker-2:&agent|' ]] \
+reconcile --workers worker-1,worker-2 \
+  && [[ "$(playbooks)" == 'flannel-backend.yml --limit worker-1:worker-2:&agent|k3s.orchestration.site --limit worker-1:worker-2:&agent|' ]] \
   || fail "--workers with two: $(playbooks)"
 
 reconcile --edge || fail "--edge: $(cat "$work/out.log")"

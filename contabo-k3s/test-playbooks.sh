@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # CI only (.github/workflows/check-contabo-k3s.yml): installs ansible/requirements.yml, syntax-checks the playbooks and
-# runs prepare.yml, load-balancer.yml and edge.yml for real against THIS machine (firewall, SSH settings, HAProxy),
-# with made-up other servers, to check which rules they add and delete and what HAProxy sends. Needs a throwaway Ubuntu machine with passwordless sudo.
+# runs prepare.yml, load-balancer.yml, edge.yml and flannel-backend.yml for real against THIS machine (firewall, SSH
+# settings, HAProxy, flannel's interface), with made-up other servers, to check which rules they add and delete, what
+# HAProxy sends and when k3s is stopped. Needs a throwaway Ubuntu machine with passwordless sudo.
 set -euo pipefail
 [[ "${CI:-}" == true ]] || { echo "This rewrites the machine's firewall: run it in CI only." >&2; exit 1; }
 cd "$(dirname -- "${BASH_SOURCE[0]}")/ansible"
@@ -37,8 +38,8 @@ inventory() {
 
 inventory server 192.0.2.2 192.0.2.3
 ansible-playbook -i "$work/hosts.yml" --syntax-check \
-  prepare.yml drain-removed.yml load-balancer.yml edge.yml private-network.yml k3s-rejoin.yml verify.yml \
-  k3s.orchestration.site
+  prepare.yml drain-removed.yml load-balancer.yml edge.yml private-network.yml flannel-backend.yml k3s-rejoin.yml \
+  verify.yml k3s.orchestration.site
 
 play() { ansible-playbook -i "$work/hosts.yml" --limit this "$@"; }
 
@@ -117,4 +118,19 @@ wait "$gateway" || { echo "The stand-in gateway got nothing." >&2; exit 1; }
 # The PROXY protocol v2 signature: \r\n\r\n\0\r\nQUIT\n.
 [[ "$(head -c 12 "$work/received" | od -An -tx1 | tr -d ' \n')" == 0d0a0d0a000d0a515549540a ]] \
   || { echo "The gateway got no PROXY v2 header: $(head -c 16 "$work/received" | od -An -c)" >&2; exit 1; }
+# flannel-backend.yml on a worker that ran WireGuard: a stand-in k3s-agent service and a dummy flannel-wg interface.
+printf '[Service]\nExecStart=/bin/sleep infinity\n' | sudo tee /etc/systemd/system/k3s-agent.service >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl start k3s-agent
+sudo ip link add flannel-wg type dummy
+inventory agent 192.0.2.2
+# The server still asks for WireGuard: nothing changes.
+play flannel-backend.yml -e extra_server_args=--flannel-backend=wireguard-native
+ip link show flannel-wg >/dev/null 2>&1 || { echo "flannel-wg removed while WireGuard is still wanted." >&2; exit 1; }
+systemctl is-active --quiet k3s-agent || { echo "k3s-agent stopped while WireGuard is still wanted." >&2; exit 1; }
+# VXLAN now: k3s stopped, the interface gone; once more, nothing to do.
+play flannel-backend.yml
+! ip link show flannel-wg >/dev/null 2>&1 || { echo "flannel-wg is still there." >&2; exit 1; }
+! systemctl is-active --quiet k3s-agent || { echo "k3s-agent still runs." >&2; exit 1; }
+play flannel-backend.yml
 echo "Playbooks OK."

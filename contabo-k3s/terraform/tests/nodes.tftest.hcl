@@ -145,8 +145,9 @@ run "private_network" {
     condition = (strcontains(ansible_host.node["worker-1"].variables.extra_agent_args, "--node-ip=10.0.0.11")
       && strcontains(ansible_host.node["worker-1"].variables.extra_agent_args, "--node-external-ip=192.0.2.10")
       && strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--tls-san=10.0.0.11")
-    && !strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--flannel-external-ip"))
-    error_message = "k3s runs on the private address (tunnels too), and keeps the public one as the external address."
+      && !strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--flannel-external-ip")
+    && !strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--flannel-backend"))
+    error_message = "k3s runs on the private address, pod traffic over flannel's default VXLAN there (no WireGuard), and keeps the public one as the external address."
   }
   assert {
     condition = (ansible_host.node["worker-1"].variables.private_ip == "10.0.0.11"
@@ -166,9 +167,9 @@ run "public_addresses_without_private_network" {
 
   assert {
     condition = (length(contabo_private_network.k3s) == 0
-      && strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--flannel-external-ip")
+      && strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--flannel-backend=wireguard-native --flannel-external-ip")
     && !strcontains(ansible_host.node["worker-1"].variables.extra_agent_args, "--node-ip"))
-    error_message = "Without private_network: no network, and k3s keeps the public addresses."
+    error_message = "Without private_network: no network, and k3s keeps the public addresses, with pod traffic inside WireGuard."
   }
 }
 

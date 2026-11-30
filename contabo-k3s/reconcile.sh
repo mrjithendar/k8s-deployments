@@ -87,6 +87,7 @@ if [[ "$mode" == workers || "$mode" == check || "$mode" == edge ]]; then
   if [[ "$mode" == workers ]]; then
     echo "==> k3s on $names"
     # Only workers: a name that is not one matches no host, and Ansible stops there.
+    ansible-playbook -i terraform_provider.yml flannel-backend.yml --limit "${names//,/:}:&agent"
     exec ansible-playbook -i terraform_provider.yml k3s.orchestration.site --limit "${names//,/:}:&agent"
   fi
   echo "==> Check"
@@ -144,6 +145,7 @@ ansible-playbook -i terraform_provider.yml prepare.yml
 # The server first: a replaced master is a new cluster, and agents of the old one are reset before they are pointed
 # at it (their service would wait for ever).
 echo "==> k3s control plane"
+ansible-playbook -i terraform_provider.yml flannel-backend.yml --limit server
 ansible-playbook -i terraform_provider.yml k3s.orchestration.site --limit server
 
 echo "==> Agents of a previous control plane"
@@ -160,6 +162,7 @@ fi
 # The control plane is done (above): the workers only. Ansible refuses a --limit that matches no host.
 echo "==> k3s workers"
 if ansible -i terraform_provider.yml agent --list-hosts 2>/dev/null | grep -q '^ *hosts ([1-9]'; then
+  ansible-playbook -i terraform_provider.yml flannel-backend.yml --limit agent
   ansible-playbook -i terraform_provider.yml k3s.orchestration.site --limit agent
 else
   echo "No workers."

@@ -2,17 +2,21 @@
 # these resources, so there is no hosts file. Groups are the ones k3s-ansible expects (k3s_cluster > server, agent),
 # plus lb for the HAProxy server, which is not in the cluster.
 locals {
-  # Without var.private_network, nodes reach each other on their public addresses; with it, on their private ones.
-  # Either way pod traffic between nodes runs inside flannel's WireGuard tunnels, and --node-external-ip keeps the
-  # public address known to Kubernetes (the edge's HAProxy listens there on 80/443). --node-name makes the Kubernetes node name the key in local.nodes (the
-  # server's hostname is vmiNNNNNN), which ../ansible/drain-removed.yml relies on.
+  # With var.private_network, nodes reach each other on their private addresses, and pod traffic between nodes runs
+  # over flannel's default VXLAN, as on mk4 (the mesh's own traffic is mTLS anyway). Without it, on their public
+  # addresses, inside flannel's WireGuard tunnels. --node-external-ip keeps the public address known to Kubernetes
+  # (the edge's HAProxy listens there on 80/443). --node-name makes the Kubernetes node name the key in local.nodes
+  # (the server's hostname is vmiNNNNNN), which ../ansible/drain-removed.yml relies on. Switching between the two:
+  # ../ansible/flannel-backend.yml.
   k3s_args = { for name, node in local.nodes : name => join(" ", concat(
     ["--node-name=${name}", "--node-external-ip=${local.ipv4[name]}"],
     var.private_network ? ["--node-ip=${local.private_ip[name].ip}"] : [],
     node.role == "server" ? concat(
-      ["--tls-san=${local.ipv4[name]}", "--flannel-backend=wireguard-native"],
-      # Tunnels between the nodes' private addresses, or else their public ones.
-      var.private_network ? ["--tls-san=${local.private_ip[name].ip}"] : ["--flannel-external-ip"],
+      ["--tls-san=${local.ipv4[name]}"],
+      var.private_network ? ["--tls-san=${local.private_ip[name].ip}"] : [
+        "--flannel-backend=wireguard-native",
+        "--flannel-external-ip",
+      ],
       [
         # Keep workloads off the small control-plane node.
         "--node-taint=CriticalAddonsOnly=true:NoExecute",

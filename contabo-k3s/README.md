@@ -69,7 +69,8 @@ The node name is the Kubernetes node name. `reconcile.sh` runs, in order:
    restarted through Contabo (`restart-instance.sh`), one at a time; a card without its address gets it by netplan.
 5. **Firewall** (`ansible/prepare.yml`): SSH by key only, and ufw on every node with the node-to-node ports open to
    the current nodes' public and private addresses only. Rules of removed nodes and old administrator ranges are
-   deleted.
+   deleted. apt on the nodes waits up to 10 minutes for the package lock, which a new or reinstalled server's own
+   first-boot updates hold, instead of failing the k3s install.
 6. **k3s control plane**, then **agents of a previous control plane** (`ansible/k3s-rejoin.yml`): when the master was
    replaced, the cluster is new; a worker whose copy of the server CA differs has k3s uninstalled so that it joins
    afresh.

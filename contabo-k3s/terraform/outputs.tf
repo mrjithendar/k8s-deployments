@@ -1,9 +1,10 @@
 output "nodes" {
-  description = "Each node's role, Contabo instance id and public IPv4."
+  description = "Each node's role, Contabo instance id, public IPv4 and (with var.private_network) private IPv4."
   value = { for name, node in var.nodes : name => {
     role        = node.role
     instance_id = contabo_instance.node[name].id
     ipv4        = local.ipv4[name]
+    private_ip  = try(local.private_ip[name].ip, null)
   } }
 }
 

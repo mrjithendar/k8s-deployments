@@ -5,9 +5,23 @@ mock_provider "contabo" {
   }
   mock_resource "contabo_instance" {
     defaults = {
+      id = "101"
       ip_config = [{
         v4 = [{ ip = "192.0.2.10", gateway = "192.0.2.1", netmask_cidr = 24 }]
         v6 = []
+      }]
+    }
+  }
+
+  mock_resource "contabo_private_network" {
+    defaults = {
+      instances = [{
+        instance_id       = 101
+        name              = "vmi101"
+        display_name      = ""
+        status            = "ok"
+        error_message     = ""
+        private_ip_config = [{ v4 = [{ ip = "10.0.0.11", gateway = "10.0.0.1", netmask_cidr = 22 }] }]
       }]
     }
   }
@@ -32,12 +46,13 @@ variables {
     worker-2 = { role = "agent", instance_id = "201234567" }
     lb-1     = { role = "lb", plan = "V153" }
   }
-  load_balancer  = "haproxy"
-  cloudflare     = null
-  region         = "IND"
-  period         = 1
-  image_id       = "d64d5c6c-9dda-4e38-8174-0ee282474d8a"
-  ssh_public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA0000000000000000000000000000000000000000000"
+  load_balancer   = "haproxy"
+  cloudflare      = null
+  private_network = false
+  region          = "IND"
+  period          = 1
+  image_id        = "d64d5c6c-9dda-4e38-8174-0ee282474d8a"
+  ssh_public_key  = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA0000000000000000000000000000000000000000000"
 }
 
 run "servers_and_inventory" {
@@ -73,7 +88,7 @@ run "servers_and_inventory" {
   }
   assert {
     condition = (tolist(ansible_host.node["lb-1"].groups) == tolist(["lb"])
-    && sort(keys(ansible_host.node["lb-1"].variables)) == tolist(["ansible_host", "ansible_user"]))
+    && sort(keys(ansible_host.node["lb-1"].variables)) == tolist(["ansible_host", "ansible_user", "contabo_instance_id"]))
     error_message = "The HAProxy server is in group lb, with no k3s arguments."
   }
   assert {
@@ -98,6 +113,46 @@ run "haproxy_with_cloudflare_dns" {
       && cloudflare_dns_record.web["lb-1"].content == "192.0.2.10" && cloudflare_dns_record.web["lb-1"].proxied
     && length(cloudflare_load_balancer.web) == 0)
     error_message = "haproxy: the hostname is one proxied record for the HAProxy server, and no Cloudflare load balancer."
+  }
+}
+
+run "private_network" {
+  command = apply
+  variables {
+    private_network = true
+  }
+
+  assert {
+    condition     = contabo_private_network.k3s[0].instance_ids == toset([101])
+    error_message = "The k3s nodes are put in the network (the HAProxy server is not a k3s node)."
+  }
+  assert {
+    condition = (strcontains(ansible_host.node["worker-1"].variables.extra_agent_args, "--node-ip=10.0.0.11")
+      && strcontains(ansible_host.node["worker-1"].variables.extra_agent_args, "--node-external-ip=192.0.2.10")
+      && strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--tls-san=10.0.0.11")
+    && !strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--flannel-external-ip"))
+    error_message = "k3s runs on the private address (tunnels too), and keeps the public one for ServiceLB."
+  }
+  assert {
+    condition = (ansible_host.node["worker-1"].variables.private_ip == "10.0.0.11"
+      && ansible_host.node["worker-1"].variables.private_prefix == "22"
+    && !contains(keys(ansible_host.node["lb-1"].variables), "private_ip"))
+    error_message = "Ansible gets each k3s node's private address and prefix."
+  }
+  assert {
+    condition     = ansible_host.node["worker-1"].variables.contabo_instance_id == "101"
+    error_message = "Ansible gets the instance id, to restart a server through Contabo."
+  }
+}
+
+run "public_addresses_without_private_network" {
+  command = apply
+
+  assert {
+    condition = (length(contabo_private_network.k3s) == 0
+      && strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--flannel-external-ip")
+    && !strcontains(ansible_host.node["worker-1"].variables.extra_agent_args, "--node-ip"))
+    error_message = "Without private_network: no network, and k3s keeps the public addresses."
   }
 }
 

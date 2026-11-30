@@ -67,6 +67,12 @@ variable "load_balancer" {
   }
 }
 
+variable "private_network" {
+  description = "Put the k3s nodes in a Contabo private network that Terraform manages, and run the cluster's traffic over it. Every k3s node must be in the network's data center."
+  type        = bool
+  default     = false
+}
+
 variable "cloudflare" {
   description = "Cloudflare zone that publishes the web apps; null leaves DNS alone. When set, hostname points at the active load balancer: a proxied record per worker (dns), one for HAProxy, or a Cloudflare load balancer over the workers. Needs CLOUDFLARE_API_TOKEN."
   type = object({

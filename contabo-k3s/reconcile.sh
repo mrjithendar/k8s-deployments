@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Make the Contabo k3s cluster match contabo-k3s/terraform/nodes.auto.tfvars:
-# drain removed workers (and uninstall k3s from them) -> terraform apply (orders / cancels VPS, points the hostname at
-# the load balancer) -> firewall -> k3s on every node -> HAProxy -> check.
+# drain removed workers (and uninstall k3s from them) -> terraform apply (orders / cancels VPS, private network, points
+# the hostname at the load balancer) -> private network cards -> firewall -> k3s control plane -> reset agents of a
+# previous control plane -> k3s on every node -> HAProxy -> check.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 TF="$ROOT/terraform"
@@ -79,8 +80,19 @@ ansible-playbook -i terraform_provider.yml drain-removed.yml -e "{\"desired_node
 echo "==> terraform apply"
 terraform -chdir="$TF" apply -input=false ${replace[@]+"${replace[@]}"} ${approve[@]+"${approve[@]}"}
 
+echo "==> Private network cards (if the nodes are in a private network)"
+ansible-playbook -i terraform_provider.yml private-network.yml
+
 echo "==> Firewall"
 ansible-playbook -i terraform_provider.yml prepare.yml
+
+# The server first: a replaced master is a new cluster, and agents of the old one are reset before they are pointed
+# at it (their service would wait for ever).
+echo "==> k3s control plane"
+ansible-playbook -i terraform_provider.yml k3s.orchestration.site --limit server
+
+echo "==> Agents of a previous control plane"
+ansible-playbook -i terraform_provider.yml k3s-rejoin.yml
 
 echo "==> k3s"
 ansible-playbook -i terraform_provider.yml k3s.orchestration.site

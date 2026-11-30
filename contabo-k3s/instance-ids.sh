@@ -20,23 +20,11 @@ if [[ "${1:-}" == --resolve ]]; then
   set -- "${names[@]}"
 fi
 
-for v in CNTB_OAUTH2_CLIENT_ID CNTB_OAUTH2_CLIENT_SECRET CNTB_OAUTH2_USER CNTB_OAUTH2_PASS; do
-  [[ -n "${!v:-}" ]] || { echo "Set $v (Contabo Customer Control Panel, Account → Security / API)." >&2; exit 1; }
-done
-for tool in curl jq uuidgen; do
-  command -v "$tool" >/dev/null || { echo "Missing $tool on PATH." >&2; exit 1; }
-done
-
-# Credentials and token travel on stdin and in a header file, never on a command line another user could read.
-token="$(jq -rn '"grant_type=password&client_id=\(env.CNTB_OAUTH2_CLIENT_ID | @uri)"
-  + "&client_secret=\(env.CNTB_OAUTH2_CLIENT_SECRET | @uri)&username=\(env.CNTB_OAUTH2_USER | @uri)"
-  + "&password=\(env.CNTB_OAUTH2_PASS | @uri)"' \
-  | curl -fsS --data @- "${CNTB_OAUTH2_TOKEN_URL:-https://auth.contabo.com/auth/realms/contabo/protocol/openid-connect/token}" \
-  | jq -r '.access_token // empty')"
-[[ -n "$token" ]] || { echo "Contabo refused the credentials." >&2; exit 1; }
-
-servers="$(curl -fsS -G "${CNTB_API:-https://api.contabo.com}/v1/compute/instances" --data-urlencode size=100 \
-  -H @<(printf 'Authorization: Bearer %s\nx-request-id: %s\n' "$token" "$(uuidgen)"))"
+# shellcheck source-path=SCRIPTDIR source=contabo-api.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/contabo-api.sh"
+contabo_require
+token="$(contabo_token)"
+servers="$(contabo_get "$token" /v1/compute/instances size=100)"
 
 missing="$(jq -r --args '[.data[].name] as $found | $ARGS.positional - $found | join(" ")' "$@" <<<"$servers")"
 [[ -z "$missing" ]] || { echo "Not in this Contabo account: $missing" >&2; exit 1; }

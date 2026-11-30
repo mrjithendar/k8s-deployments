@@ -2,15 +2,21 @@
 # plan is a Contabo product id (the table under "Create a new instance" at api.contabo.com):
 #   V153  Cloud VPS 4: 4 vCPU,  8 GB RAM, 100 GB SSD
 #   V155  Cloud VPS 8: 8 vCPU, 24 GB RAM, 300 GB SSD
-# The workers are NVMe servers the API cannot order: bought in the Contabo control panel (in the region below) and
-# named here as the panel shows them; the workflow looks up their instance ids. Terraform takes them over and
-# REINSTALLS them.
+# Every node is bought in the Contabo control panel, at the same location as the others (one private network spans
+# one data center), and named here as the panel shows it; the workflow looks up the instance ids. Terraform takes
+# them over and REINSTALLS them.
+# master-1: buy a Cloud VPS 4 next to the workers, put its name in place of TODO, then run the workflow with
+# replace = master-1 and allow_cancel ticked: the master ordered earlier in India is cancelled, and this one, a new
+# control plane, takes its place (the workers are reset and join it).
 nodes = {
-  master-1 = { role = "server", plan = "V153" }
+  master-1 = { role = "server", instance_id = "vmi3800934" }
   worker-1 = { role = "agent", instance_id = "vmi3800877" }
   worker-2 = { role = "agent", instance_id = "vmi3800876" }
   worker-3 = { role = "agent", instance_id = "vmi3800875" }
 }
+
+# The k3s nodes' own traffic runs over a Contabo private network that Terraform creates and keeps every node in.
+private_network = true
 
 # How web traffic reaches the workers:
 #   "dns"         Cloudflare round-robin DNS: one proxied record per worker for the hostname below. Free, no health
@@ -26,9 +32,8 @@ cloudflare = {
   hostname   = "jithendar.com"
 }
 
-# Region of the servers ordered through the API (master-1): EU, US-central, US-east, US-west, SIN, UK, AUS, JPN or IND.
-# The workers were bought in the panel in EU, and every node should be in the same region. A server cannot move: to
-# change one's region, run the workflow with its name in "replace" (it is cancelled and ordered again here).
+# Region of the private network and of servers ordered through the API: EU, US-central, US-east, US-west, SIN, UK, AUS,
+# JPN or IND. The nodes were bought in the panel in EU.
 region = "EU"
 
 # Contract term of servers ordered through the API, in months: 1, 12 or 24. Longer terms cost less a month, but a

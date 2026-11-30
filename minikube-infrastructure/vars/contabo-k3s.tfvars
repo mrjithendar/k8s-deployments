@@ -23,16 +23,15 @@ cloudflare_proxied = true
 #   postgres_backups   needs a bucket of its own: sharing mk4's would overwrite mk4's backups and WAL archive.
 #   cloudflare_access  as on mk4, once the Zero Trust application exists.
 
-# The same databases and Valkey tenants as on mk4 (vars/mk4.tfvars says what each is for). They start empty here.
+# mk4's databases and Valkey tenants (vars/mk4.tfvars says what each is for), without RoboShop's (shipping, roboshop):
+# RoboShop does not move to this cluster. They start empty here.
 postgres_databases = {
   jithendar = { namespace = "jithendar" }
   moks      = { namespace = "moks-sre", extensions = ["vector"] }
-  shipping  = { namespace = "roboshop-ai" }
   litellm   = { namespace = "rag" }
 }
 
 redis_tenants = {
   practice = { namespace = "jithendar", databases = [1] }
-  roboshop = { namespace = "roboshop-ai", databases = [6] }
   litellm  = { namespace = "rag", databases = [8] }
 }

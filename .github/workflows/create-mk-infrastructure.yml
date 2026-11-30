@@ -196,13 +196,17 @@ jobs:
         if: ${{ !inputs.plan_only }}
         run: |
           set -euo pipefail
-          # Only this root's releases.
-          releases='^(metrics-server|cert-manager|letsencrypt-jithendar|istio-base|istio-cni|istiod|istio-ingressgateway|istio-edge|istio-mesh|kiali|prometheus|grafana|loki|otel-collector|jaeger|tempo|local-path-provisioner|cnpg|barman-cloud|postgres-cluster|postgres-access|argocd|gatekeeper|gatekeeper-library|gatekeeper-constraints|arc|arc-runners|keda)$'
-          { echo '### Helm releases'; echo '```'; helm list -A --filter "$releases"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          # Jaeger or Tempo (var.tempo), never both: the apply that installs Tempo uninstalls Jaeger.
-          expected=27
-          deployed=$(helm list -A --filter "$releases" --deployed -q | wc -l)
-          [[ "$deployed" -eq "$expected" ]] || { echo "::error::$deployed of $expected releases deployed"; helm list -A --filter "$releases"; exit 1; }
+          # Every release in the applied plan is deployed (Jaeger or Tempo, whichever var.tempo picks), compared by
+          # namespace/name: a fixed list goes stale (it missed valkey and redis-access).
+          plan_json=$(terraform -chdir=minikube-infrastructure show -json tf.tfplan)
+          want=$(jq -r '.planned_values.root_module.resources[] | select(.type == "helm_release")
+            | "\(.values.namespace)/\(.values.name)"' <<<"$plan_json" | sort)
+          unset plan_json
+          deployed=$(helm list -A --deployed -o json | jq -r '.[] | "\(.namespace)/\(.name)"' | sort)
+          { echo '### Helm releases'; echo '```'; helm list -A; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          missing=$(comm -23 <(echo "$want") <(echo "$deployed"))
+          [[ -z "$missing" ]] || { echo "::error::Not deployed: $(tr '\n' ' ' <<<"$missing")"; helm list -A; exit 1; }
+          echo "$(wc -l <<<"$want") releases deployed"
           # A freshly started pod (Kiali warms its caches) and a new route answer 503 for a while: retry for 3 min.
           # Behind Cloudflare Access these answer 302 (to the Access login) or 403: the route is still up. The public
           # Grafana (grafana_public, docs/grafana-public.md) answers 403 too: Cloudflare's human check, which curl cannot pass.

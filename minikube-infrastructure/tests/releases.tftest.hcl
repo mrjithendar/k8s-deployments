@@ -779,3 +779,13 @@ run "gateway_values_start_with_the_base" {
   }
   expect_failures = [var.ingressgateway_values_files]
 }
+
+# The state guard (cluster.tf): the state remembers the cluster its variables are for, with either variables file.
+run "state_remembers_its_cluster" {
+  command = plan
+
+  assert {
+    condition     = terraform_data.cluster.triggers_replace == var.kube_context
+    error_message = "terraform_data.cluster keeps kube_context, so another cluster's variables replace it and prevent_destroy stops the plan."
+  }
+}

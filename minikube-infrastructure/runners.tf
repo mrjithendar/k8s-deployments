@@ -11,6 +11,8 @@
 # TF_VAR_github_runners_app_id, TF_VAR_github_runners_app_installation_id, TF_VAR_github_runners_app_private_key).
 
 locals {
+  # Runners only where github_runners_config_url is set (mk4); other clusters have none (vars/contabo-k3s.tfvars).
+  runners = var.github_runners_config_url == null ? 0 : 1
   # Controller and scale set charts must be on the same version. Helm never upgrades the controller's CRDs: a new
   # version is an uninstall and reinstall (deploy/minikube/runners/README.md, "Upgrading ARC").
   arc_chart_version     = "0.15.1"
@@ -23,6 +25,8 @@ locals {
 # controller; privileged for the runners, whose Docker daemon (dind sidecar) is a privileged container (Gatekeeper's
 # privilegedContainers constraint excludes this namespace too; deploy/minikube/runners/README.md, "Docker").
 resource "kubernetes_namespace_v1" "runners_system" {
+  count = local.runners
+
   metadata {
     name = "runners-system"
     labels = {
@@ -33,6 +37,8 @@ resource "kubernetes_namespace_v1" "runners_system" {
 }
 
 resource "kubernetes_namespace_v1" "runners" {
+  count = local.runners
+
   metadata {
     name = "runners"
     labels = {
@@ -45,9 +51,11 @@ resource "kubernetes_namespace_v1" "runners" {
 # The scale set's githubConfigSecret. Runner pods run as ServiceAccount mk4-gha-rs-no-permission, which
 # cannot read it.
 resource "kubernetes_secret_v1" "runners_github_app" {
+  count = local.runners
+
   metadata {
     name      = "github-app"
-    namespace = kubernetes_namespace_v1.runners.metadata[0].name
+    namespace = kubernetes_namespace_v1.runners[0].metadata[0].name
     labels = {
       "app.kubernetes.io/part-of"    = "github-runners"
       "app.kubernetes.io/managed-by" = "terraform"
@@ -72,9 +80,11 @@ resource "kubernetes_secret_v1" "runners_github_app" {
 # Service or node on mk4, and not the Hetzner metadata service (169.254.169.254). Nothing may connect to them.
 # The same address ranges as the bge-m3 chart's download rule.
 resource "kubernetes_network_policy_v1" "runners" {
+  count = local.runners
+
   metadata {
     name      = "runners"
-    namespace = kubernetes_namespace_v1.runners.metadata[0].name
+    namespace = kubernetes_namespace_v1.runners[0].metadata[0].name
     labels = {
       "app.kubernetes.io/part-of" = "github-runners"
     }
@@ -114,8 +124,10 @@ resource "kubernetes_network_policy_v1" "runners" {
 }
 
 resource "helm_release" "arc_controller" {
+  count = local.runners
+
   name       = "arc"
-  namespace  = kubernetes_namespace_v1.runners_system.metadata[0].name
+  namespace  = kubernetes_namespace_v1.runners_system[0].metadata[0].name
   repository = local.arc_chart_repository
   chart      = "gha-runner-scale-set-controller"
   version    = local.arc_chart_version
@@ -128,8 +140,10 @@ resource "helm_release" "arc_controller" {
 # Helm waits for nothing here (the chart renders an AutoscalingRunnerSet, not pods): the deploy workflow checks the
 # listener pod afterwards, which only starts once GitHub has accepted the app's credentials.
 resource "helm_release" "arc_runners" {
+  count = local.runners
+
   name       = "arc-runners"
-  namespace  = kubernetes_namespace_v1.runners.metadata[0].name
+  namespace  = kubernetes_namespace_v1.runners[0].metadata[0].name
   repository = local.arc_chart_repository
   chart      = "gha-runner-scale-set"
   version    = local.arc_chart_version
@@ -137,11 +151,11 @@ resource "helm_release" "arc_runners" {
     file("${local.minikube}/runners/values.yaml"),
     yamlencode({
       githubConfigUrl    = var.github_runners_config_url
-      githubConfigSecret = kubernetes_secret_v1.runners_github_app.metadata[0].name
+      githubConfigSecret = kubernetes_secret_v1.runners_github_app[0].metadata[0].name
       runnerScaleSetName = local.runners_scale_set
       # Named, so the chart does not search the cluster for the controller while rendering.
       controllerServiceAccount = {
-        namespace = helm_release.arc_controller.namespace
+        namespace = helm_release.arc_controller[0].namespace
         name      = local.runners_controller_sa
       }
     }),
@@ -153,4 +167,30 @@ resource "helm_release" "arc_runners" {
   # The AutoscalingRunnerSet CRD comes with the controller; no runner pod starts before its NetworkPolicy, or before
   # Gatekeeper admits its privileged dind sidecar in this namespace.
   depends_on = [helm_release.arc_controller, kubernetes_network_policy_v1.runners, helm_release.gatekeeper_constraints]
+}
+
+# Addresses from before the runners became optional, so mk4's state keeps them.
+moved {
+  from = kubernetes_namespace_v1.runners_system
+  to   = kubernetes_namespace_v1.runners_system[0]
+}
+moved {
+  from = kubernetes_namespace_v1.runners
+  to   = kubernetes_namespace_v1.runners[0]
+}
+moved {
+  from = kubernetes_secret_v1.runners_github_app
+  to   = kubernetes_secret_v1.runners_github_app[0]
+}
+moved {
+  from = kubernetes_network_policy_v1.runners
+  to   = kubernetes_network_policy_v1.runners[0]
+}
+moved {
+  from = helm_release.arc_controller
+  to   = helm_release.arc_controller[0]
+}
+moved {
+  from = helm_release.arc_runners
+  to   = helm_release.arc_runners[0]
 }

@@ -1,4 +1,6 @@
-# Mock providers only: no cluster is contacted. Run: terraform init -backend=false && terraform test
+# Mock providers only: no cluster is contacted. mk4's variables:
+#   terraform init -backend=false && terraform test -var-file=vars/mk4.tfvars -filter=tests/releases.tftest.hcl
+# Contabo's are tested in contabo-k3s.tftest.hcl.
 mock_provider "helm" {}
 mock_provider "kubernetes" {
   # The gateway's logins (scripts/istio/gateway-basic-auth.py writes them on mk4).
@@ -34,7 +36,7 @@ run "pinned_releases" {
 
   assert {
     condition = (
-      helm_release.metrics_server.version == "3.14.0" &&
+      helm_release.metrics_server[0].version == "3.14.0" &&
       helm_release.cert_manager.version == "v1.20.4" &&
       helm_release.istio_base.version == helm_release.istiod.version &&
       helm_release.istiod.version == "1.30.7" &&
@@ -48,7 +50,7 @@ run "pinned_releases" {
 
   assert {
     condition = (
-      helm_release.metrics_server.namespace == "kube-system" &&
+      helm_release.metrics_server[0].namespace == "kube-system" &&
       helm_release.cert_manager.namespace == "cert-manager" &&
       helm_release.letsencrypt.namespace == "cert-manager" &&
       helm_release.istiod.namespace == "istio-system" &&
@@ -68,7 +70,7 @@ run "pinned_releases" {
 
   assert {
     condition = alltrue([for r in [
-      helm_release.metrics_server, helm_release.cert_manager, helm_release.prometheus, helm_release.grafana,
+      helm_release.metrics_server[0], helm_release.cert_manager, helm_release.prometheus, helm_release.grafana,
       helm_release.loki, helm_release.otel_collector, helm_release.jaeger[0],
     ] : r.take_ownership])
     error_message = "These objects were applied by Argo CD without a Helm release; the first apply must adopt them."
@@ -96,7 +98,7 @@ run "postgres_releases" {
       helm_release.cnpg_operator.namespace == "cnpg-system" &&
       helm_release.postgres_cluster.namespace == "postgres-db" &&
       helm_release.postgres_access.namespace == helm_release.postgres_cluster.namespace &&
-      helm_release.local_path_provisioner.namespace == "local-path-storage"
+      helm_release.local_path_provisioner[0].namespace == "local-path-storage"
     )
     error_message = "CloudNativePG chart versions are pinned; the cluster and its access chart share namespace postgres-db."
   }
@@ -373,43 +375,43 @@ run "github_runners" {
 
   assert {
     condition = (
-      helm_release.arc_controller.version == "0.15.1" &&
-      helm_release.arc_runners.version == helm_release.arc_controller.version &&
-      helm_release.arc_controller.namespace == "runners-system" &&
-      helm_release.arc_runners.namespace == "runners" &&
-      kubernetes_secret_v1.runners_github_app.metadata[0].namespace == helm_release.arc_runners.namespace &&
-      kubernetes_network_policy_v1.runners.metadata[0].namespace == helm_release.arc_runners.namespace
+      helm_release.arc_controller[0].version == "0.15.1" &&
+      helm_release.arc_runners[0].version == helm_release.arc_controller[0].version &&
+      helm_release.arc_controller[0].namespace == "runners-system" &&
+      helm_release.arc_runners[0].namespace == "runners" &&
+      kubernetes_secret_v1.runners_github_app[0].metadata[0].namespace == helm_release.arc_runners[0].namespace &&
+      kubernetes_network_policy_v1.runners[0].metadata[0].namespace == helm_release.arc_runners[0].namespace
     )
     error_message = "ARC is pinned, both charts on one version; the controller and the runners have their own namespaces, the app's Secret and the NetworkPolicy sit with the runners."
   }
 
   assert {
     condition = (
-      yamldecode(helm_release.arc_runners.values[1]).githubConfigUrl == "https://github.com/mrjithendar" &&
-      yamldecode(helm_release.arc_runners.values[1]).githubConfigSecret == "github-app" &&
-      yamldecode(helm_release.arc_runners.values[1]).runnerScaleSetName == "mk4" &&
-      yamldecode(helm_release.arc_runners.values[1]).controllerServiceAccount.namespace == "runners-system" &&
-      yamldecode(helm_release.arc_runners.values[1]).controllerServiceAccount.name == "arc-gha-rs-controller"
+      yamldecode(helm_release.arc_runners[0].values[1]).githubConfigUrl == "https://github.com/mrjithendar" &&
+      yamldecode(helm_release.arc_runners[0].values[1]).githubConfigSecret == "github-app" &&
+      yamldecode(helm_release.arc_runners[0].values[1]).runnerScaleSetName == "mk4" &&
+      yamldecode(helm_release.arc_runners[0].values[1]).controllerServiceAccount.namespace == "runners-system" &&
+      yamldecode(helm_release.arc_runners[0].values[1]).controllerServiceAccount.name == "arc-gha-rs-controller"
     )
     error_message = "Scale set mk4 registers for the organization mrjithendar with Secret github-app and the controller's ServiceAccount."
   }
 
   assert {
     condition = (
-      can(regex("^ghcr\\.io/mrjithendar/mk4-runner:[0-9.]+-[0-9a-f]{12}$", yamldecode(helm_release.arc_runners.values[0]).template.spec.containers[0].image)) &&
-      yamldecode(helm_release.arc_runners.values[0]).template.spec.initContainers[0].image == yamldecode(helm_release.arc_runners.values[0]).template.spec.containers[0].image &&
-      !can(yamldecode(helm_release.arc_runners.values[0]).containerMode)
+      can(regex("^ghcr\\.io/mrjithendar/mk4-runner:[0-9.]+-[0-9a-f]{12}$", yamldecode(helm_release.arc_runners[0].values[0]).template.spec.containers[0].image)) &&
+      yamldecode(helm_release.arc_runners[0].values[0]).template.spec.initContainers[0].image == yamldecode(helm_release.arc_runners[0].values[0]).template.spec.containers[0].image &&
+      !can(yamldecode(helm_release.arc_runners[0].values[0]).containerMode)
     )
     error_message = "Runners use the organization's pinned runner image (build-runner-image.yml), init container included; the dind layout is written out, not containerMode (whose docker:dind is unpinned)."
   }
 
   assert {
     condition = (
-      can(regex("^docker:[0-9.]+-dind$", yamldecode(helm_release.arc_runners.values[0]).template.spec.initContainers[1].image)) &&
-      yamldecode(helm_release.arc_runners.values[0]).template.spec.initContainers[1].securityContext.privileged &&
-      yamldecode(helm_release.arc_runners.values[0]).template.spec.initContainers[1].restartPolicy == "Always" &&
-      kubernetes_namespace_v1.runners.metadata[0].labels["pod-security.kubernetes.io/enforce"] == "privileged" &&
-      kubernetes_namespace_v1.runners_system.metadata[0].labels["pod-security.kubernetes.io/enforce"] == "baseline" &&
+      can(regex("^docker:[0-9.]+-dind$", yamldecode(helm_release.arc_runners[0].values[0]).template.spec.initContainers[1].image)) &&
+      yamldecode(helm_release.arc_runners[0].values[0]).template.spec.initContainers[1].securityContext.privileged &&
+      yamldecode(helm_release.arc_runners[0].values[0]).template.spec.initContainers[1].restartPolicy == "Always" &&
+      kubernetes_namespace_v1.runners[0].metadata[0].labels["pod-security.kubernetes.io/enforce"] == "privileged" &&
+      kubernetes_namespace_v1.runners_system[0].metadata[0].labels["pod-security.kubernetes.io/enforce"] == "baseline" &&
       contains(yamldecode(file("${local.minikube}/gatekeeper/constraints/values.yaml")).privilegedContainers.excludedNamespaces, "runners")
     )
     error_message = "Each runner pod has a pinned, privileged dind sidecar; only namespace runners admits it (Pod Security privileged, Gatekeeper exclusion), the controller's namespace stays baseline."
@@ -417,10 +419,10 @@ run "github_runners" {
 
   assert {
     condition = (
-      kubernetes_network_policy_v1.runners.spec[0].policy_types == tolist(["Ingress", "Egress"]) &&
-      length(kubernetes_network_policy_v1.runners.spec[0].ingress) == 0 &&
-      contains(kubernetes_network_policy_v1.runners.spec[0].egress[1].to[0].ip_block[0].except, "10.0.0.0/8") &&
-      contains(kubernetes_network_policy_v1.runners.spec[0].egress[1].to[0].ip_block[0].except, "169.254.0.0/16")
+      kubernetes_network_policy_v1.runners[0].spec[0].policy_types == tolist(["Ingress", "Egress"]) &&
+      length(kubernetes_network_policy_v1.runners[0].spec[0].ingress) == 0 &&
+      contains(kubernetes_network_policy_v1.runners[0].spec[0].egress[1].to[0].ip_block[0].except, "10.0.0.0/8") &&
+      contains(kubernetes_network_policy_v1.runners[0].spec[0].egress[1].to[0].ip_block[0].except, "169.254.0.0/16")
     )
     error_message = "Runner pods accept no connections and reach public addresses only (not mk4's networks or the metadata service)."
   }
@@ -729,4 +731,50 @@ run "tempo_retention_has_no_days" {
   }
 
   expect_failures = [var.tempo]
+}
+
+# mk4 stays as it was: Hetzner's load balancer with the PROXY protocol, Terraform's own metrics-server and local-path,
+# the runners, and its name in the state guard (cluster.tf).
+run "mk4_edge_and_addons" {
+  command = plan
+
+  assert {
+    condition = (
+      yamldecode(helm_release.istio_ingressgateway.values[1]).service.annotations["load-balancer.hetzner.cloud/name"] == "mk4-edge" &&
+      yamldecode(helm_release.istio_ingressgateway.values[1]).replicaCount == 2 &&
+      !can(yamldecode(helm_release.istio_ingressgateway.values[1]).kind) &&
+      yamldecode(helm_release.istio_edge.values[1]).proxyProtocol.enabled
+    )
+    error_message = "mk4's gateway is a two-replica Deployment behind load balancer mk4-edge, and the edge requires its PROXY protocol header."
+  }
+
+  assert {
+    condition = (
+      length(helm_release.metrics_server) == 1 &&
+      length(helm_release.local_path_provisioner) == 1 &&
+      length(helm_release.arc_runners) == 1 &&
+      terraform_data.cluster.triggers_replace == "mk4"
+    )
+    error_message = "mk4 keeps Terraform's metrics-server, local-path and runners, and the state remembers context mk4."
+  }
+}
+
+run "unknown_cluster_edge_refused" {
+  command = plan
+
+  variables {
+    cluster_edge = "metallb"
+  }
+
+  expect_failures = [var.cluster_edge]
+}
+
+run "unknown_k3s_addon_refused" {
+  command = plan
+
+  variables {
+    k3s_bundled_addons = ["traefik"]
+  }
+
+  expect_failures = [var.k3s_bundled_addons]
 }

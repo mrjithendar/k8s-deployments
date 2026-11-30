@@ -1,20 +1,32 @@
 name: Create minikube infrastructure
 
-# Applies minikube-infrastructure/ (Helm releases on mk4: metrics-server, cert-manager, Let's Encrypt, Istio (+ CNI, ingress gateway), Kiali,
+# Applies minikube-infrastructure/ (Helm releases: metrics-server, cert-manager, Let's Encrypt, Istio (+ CNI, ingress gateway), Kiali,
 # Prometheus, Grafana, Loki, OpenTelemetry Collector, Jaeger or Tempo, local-path storage, CloudNativePG + PostgreSQL, OPA Gatekeeper, the GitHub
-# Actions runners, KEDA) on pushes to master, or by hand with "plan only" to see
-# drift. Pull requests are checked by check-mk-infrastructure.yml.
+# Actions runners, KEDA) to one cluster: on pushes to master, or by hand (with "plan only" to see drift).
+# Pull requests are checked by check-mk-infrastructure.yml.
 # Off until repository variable MINIKUBE_TERRAFORM_APPLY is "true": set it after the one-time move of the live add-ons
 # off Argo CD (minikube-infrastructure/README.md), never before.
 #
-# Access, all set by scripts/setup-minikube-terraform-ci.sh:
-#   mk4    ServiceAccount kube-system/github-minikube-terraform; kubeconfig template .github/mk4-terraform-kubeconfig.yaml
-#          filled from MK4_API_SERVER, MK4_CA_DATA (variables) and MK4_TERRAFORM_TOKEN (secret of environment mk4).
-#   state  AWS role MK4_TERRAFORM_ROLE_ARN through GitHub OIDC (tools repository: infrastructure/github-minikube-terraform.tf):
-#          the S3 state object and its lock, nothing else.
+# Which cluster (minikube-infrastructure/README.md, "Clusters"): the "cluster" input when started by hand; on a push,
+# repository variable PLATFORM_PUSH_CLUSTER, mk4 when it is unset. Each cluster is a GitHub environment of the same
+# name (master only), with vars/<cluster>.tfvars and a state of its own:
+#   mk4           state terraform/k3s-mk4.tfstate               access: variables MK4_API_SERVER, MK4_CA_DATA and
+#                                                               secret MK4_TERRAFORM_TOKEN (environment mk4)
+#   contabo-k3s   state terraform/platform-contabo-k3s.tfstate  access: secrets CONTABO_K8S_API_SERVER, CONTABO_K8S_CA_DATA,
+#                                                               CONTABO_K8S_TERRAFORM_TOKEN (environment contabo-k3s), through
+#                                                               an SSH tunnel with its SSH_PRIVATE_KEY: the API is open to
+#                                                               ADMIN_CIDRS only, SSH to the key (contabo-k3s/README.md)
+# The token is ServiceAccount kube-system/github-minikube-terraform's; scripts/setup-minikube-terraform-ci.sh sets all of it.
+#   state  AWS role MK4_TERRAFORM_ROLE_ARN through GitHub OIDC (tools repository: infrastructure/github-minikube-terraform.tf),
+#          narrowed by a session policy to the cluster's state object and its lock.
 on:
   workflow_dispatch:
     inputs:
+      cluster:
+        description: The cluster to apply to (its own environment, vars/<cluster>.tfvars and state)
+        type: choice
+        options: [mk4, contabo-k3s]
+        default: mk4
       plan_only:
         description: Plan without applying
         type: boolean
@@ -35,22 +47,21 @@ on:
       - 'deploy/minikube/redis/**'
       - 'deploy/minikube/runners/**'
       - 'scripts/lib/retry-chart-fetch.sh'
-      - '.github/mk4-terraform-kubeconfig.yaml'
       - '.github/workflows/create-mk-infrastructure.yml'
 
 permissions:
   contents: read
 
-# Never cancel an active apply: Helm would leave a release pending.
+# Never cancel an active apply: Helm would leave a release pending. One queue per cluster.
 concurrency:
-  group: terraform-minikube-mk4
+  group: terraform-minikube-${{ inputs.cluster || vars.PLATFORM_PUSH_CLUSTER || 'mk4' }}
   cancel-in-progress: false
 
 jobs:
   terraform:
     if: github.ref == 'refs/heads/master' && vars.MINIKUBE_TERRAFORM_APPLY == 'true'
     runs-on: ubuntu-24.04-arm
-    environment: mk4
+    environment: ${{ inputs.cluster || vars.PLATFORM_PUSH_CLUSTER || 'mk4' }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -63,8 +74,10 @@ jobs:
       AWS_REGION: us-east-1
       TF_IN_AUTOMATION: 'true'
       TF_INPUT: 'false'
-      # The GitHub App the runner controller signs in as (minikube-infrastructure/runners.tf): secrets of environment
-      # mk4, so only master's deploy job sees the private key (deploy/minikube/runners/README.md, "Credentials").
+      CLUSTER: ${{ inputs.cluster || vars.PLATFORM_PUSH_CLUSTER || 'mk4' }}
+      # The GitHub App the runner controller signs in as (minikube-infrastructure/runners.tf), on clusters whose tfvars
+      # set github_runners_config_url (mk4): secrets of environment mk4, so only master's deploy job sees the private
+      # key (deploy/minikube/runners/README.md, "Credentials").
       TF_VAR_github_runners_app_id: ${{ secrets.RUNNERS_GITHUB_APP_ID }}
       TF_VAR_github_runners_app_installation_id: ${{ secrets.RUNNERS_GITHUB_APP_INSTALLATION_ID }}
       TF_VAR_github_runners_app_private_key: ${{ secrets.RUNNERS_GITHUB_APP_PRIVATE_KEY }}
@@ -82,48 +95,111 @@ jobs:
           terraform_version: 1.16.6
           terraform_wrapper: false
 
-      # Without the role ARN, configure-aws-credentials falls back to static keys and retries 12 times with
-      # "Could not load credentials from any providers".
-      - name: Check CI settings
+      # Everything that differs per cluster, checked before anything else. Without the role ARN,
+      # configure-aws-credentials falls back to static keys and retries 12 times with "Could not load credentials".
+      - name: Cluster settings
         env:
           MK4_TERRAFORM_ROLE_ARN: ${{ vars.MK4_TERRAFORM_ROLE_ARN }}
           MK4_API_SERVER: ${{ vars.MK4_API_SERVER }}
           MK4_CA_DATA: ${{ vars.MK4_CA_DATA }}
           MK4_TERRAFORM_TOKEN: ${{ secrets.MK4_TERRAFORM_TOKEN }}
+          CONTABO_K8S_API_SERVER: ${{ secrets.CONTABO_K8S_API_SERVER }}
+          CONTABO_K8S_CA_DATA: ${{ secrets.CONTABO_K8S_CA_DATA }}
+          CONTABO_K8S_TERRAFORM_TOKEN: ${{ secrets.CONTABO_K8S_TERRAFORM_TOKEN }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         run: |
+          set -euo pipefail
+          case "$CLUSTER" in
+            mk4)         state=terraform/k3s-mk4.tfstate               tests=releases     access=(MK4_API_SERVER MK4_CA_DATA MK4_TERRAFORM_TOKEN) ;;
+            contabo-k3s) state=terraform/platform-contabo-k3s.tfstate  tests=contabo-k3s  access=(CONTABO_K8S_API_SERVER CONTABO_K8S_CA_DATA CONTABO_K8S_TERRAFORM_TOKEN SSH_PRIVATE_KEY) ;;
+            *) echo "::error::Unknown cluster '$CLUSTER' (input cluster or variable PLATFORM_PUSH_CLUSTER): mk4 or contabo-k3s"; exit 1 ;;
+          esac
+          vars="vars/$CLUSTER.tfvars"
+          grep -qE "^kube_context *= *\"$CLUSTER\"" "minikube-infrastructure/$vars" \
+            || { echo "::error::minikube-infrastructure/$vars must set kube_context = \"$CLUSTER\""; exit 1; }
+          required=(MK4_TERRAFORM_ROLE_ARN "${access[@]}")
+          # The runners' GitHub App, only where the tfvars turn the runners on.
+          if grep -qE '^github_runners_config_url *=' "minikube-infrastructure/$vars"; then
+            required+=(TF_VAR_github_runners_app_id TF_VAR_github_runners_app_installation_id TF_VAR_github_runners_app_private_key)
+          fi
           missing=()
-          for v in MK4_TERRAFORM_ROLE_ARN MK4_API_SERVER MK4_CA_DATA MK4_TERRAFORM_TOKEN \
-                   TF_VAR_github_runners_app_id TF_VAR_github_runners_app_installation_id TF_VAR_github_runners_app_private_key; do
-            [[ -n "${!v}" ]] || missing+=("$v")
-          done
-          [[ ${#missing[@]} -eq 0 ]] || { echo "::error::Not set: ${missing[*]}. Run scripts/setup-minikube-terraform-ci.sh (TF_VAR_github_runners_app_*: secrets RUNNERS_GITHUB_APP_ID, RUNNERS_GITHUB_APP_INSTALLATION_ID, RUNNERS_GITHUB_APP_PRIVATE_KEY of environment mk4, deploy/minikube/runners/README.md)"; exit 1; }
+          for v in "${required[@]}"; do [[ -n "${!v:-}" ]] || missing+=("$v"); done
+          [[ ${#missing[@]} -eq 0 ]] || { echo "::error::Not set for $CLUSTER: ${missing[*]}. Run KUBE_CONTEXT=$CLUSTER scripts/setup-minikube-terraform-ci.sh (TF_VAR_github_runners_app_*: secrets RUNNERS_GITHUB_APP_ID, RUNNERS_GITHUB_APP_INSTALLATION_ID, RUNNERS_GITHUB_APP_PRIVATE_KEY of environment mk4, deploy/minikube/runners/README.md)"; exit 1; }
+          { echo "STATE_KEY=$state"; echo "TF_VARS=$vars"; echo "TF_TESTS=tests/$tests.tftest.hcl"; } >> "$GITHUB_ENV"
+          echo "### Cluster $CLUSTER: $vars, state $state" >> "$GITHUB_STEP_SUMMARY"
 
+      # The role is broader than this needs; the session policy limits the job to this cluster's state and its lock.
       - name: AWS credentials (state only)
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: ${{ vars.MK4_TERRAFORM_ROLE_ARN }}
           aws-region: us-east-1
+          inline-session-policy: >-
+            {"Version":"2012-10-17","Statement":[
+            {"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::jithendardharmapuri"},
+            {"Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],
+            "Resource":"arn:aws:s3:::jithendardharmapuri/${{ env.STATE_KEY }}"},
+            {"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject"],
+            "Resource":"arn:aws:s3:::jithendardharmapuri/${{ env.STATE_KEY }}.tflock"}]}
 
-      - name: Kubeconfig for mk4
+      # Written from the environment, never from arguments (no token in the process list). The context is named after
+      # the cluster, as kube_context in its tfvars.
+      # contabo-k3s: its firewall opens the API to ADMIN_CIDRS only, and GitHub's runners have no fixed address. SSH is
+      # open to the key (as for create-contabo-k3s.yml), so a local port is forwarded to the control plane's
+      # 127.0.0.1:6443, an address its certificate names; TLS is checked as usual. The tunnel lives until the job ends.
+      - name: Kubeconfig
         env:
           MK4_API_SERVER: ${{ vars.MK4_API_SERVER }}
           MK4_CA_DATA: ${{ vars.MK4_CA_DATA }}
           MK4_TERRAFORM_TOKEN: ${{ secrets.MK4_TERRAFORM_TOKEN }}
+          CONTABO_K8S_API_SERVER: ${{ secrets.CONTABO_K8S_API_SERVER }}
+          CONTABO_K8S_CA_DATA: ${{ secrets.CONTABO_K8S_CA_DATA }}
+          CONTABO_K8S_TERRAFORM_TOKEN: ${{ secrets.CONTABO_K8S_TERRAFORM_TOKEN }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          for v in MK4_API_SERVER MK4_CA_DATA MK4_TERRAFORM_TOKEN; do
-            [[ -n "${!v}" ]] || { echo "::error::$v is not set; run scripts/setup-minikube-terraform-ci.sh"; exit 1; }
-          done
-          (umask 077; perl -pe 's/\$\{(MK4_[A-Z_]+)\}/$ENV{$1}/g' .github/mk4-terraform-kubeconfig.yaml > "$RUNNER_TEMP/kubeconfig")
+          case "$CLUSTER" in
+            mk4)         api="$MK4_API_SERVER"         ca="$MK4_CA_DATA"         token="$MK4_TERRAFORM_TOKEN" ;;
+            contabo-k3s) api="$CONTABO_K8S_API_SERVER" ca="$CONTABO_K8S_CA_DATA" token="$CONTABO_K8S_TERRAFORM_TOKEN" ;;
+          esac
+          if [[ "$CLUSTER" == contabo-k3s ]]; then
+            host="${api#https://}"; host="${host%%/*}"; host="${host%:*}"
+            echo "::add-mask::$host"
+            (umask 077; printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/ssh-key")
+            ssh -i "$RUNNER_TEMP/ssh-key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+              -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" \
+              -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -f -N -L 127.0.0.1:16443:127.0.0.1:6443 "root@$host"
+            api=https://127.0.0.1:16443
+          fi
+          (umask 077; cat > "$RUNNER_TEMP/kubeconfig" <<EOF
+          apiVersion: v1
+          kind: Config
+          clusters:
+          - name: $CLUSTER
+            cluster:
+              server: $api
+              certificate-authority-data: $ca
+          users:
+          - name: github-minikube-terraform
+            user:
+              token: $token
+          contexts:
+          - name: $CLUSTER
+            context:
+              cluster: $CLUSTER
+              user: github-minikube-terraform
+          current-context: $CLUSTER
+          EOF
+          )
           echo "TF_VAR_kubeconfig_path=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
           echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
-          # Fail here, not mid-plan: the later kubectl checks hide errors, so an old MK4_API_SERVER (e.g. the deleted
+          # Fail here, not mid-plan: the later kubectl checks hide errors, so an old API address (e.g. the deleted
           # Minikube's jithendar.com:32771) only surfaced as "connection refused" inside terraform apply.
           KUBECONFIG="$RUNNER_TEMP/kubeconfig" kubectl --request-timeout=20s get --raw /version >/dev/null \
-            || { echo "::error::mk4 API $MK4_API_SERVER unreachable or rejected the token; re-run scripts/setup-minikube-terraform-ci.sh against the current cluster"; exit 1; }
+            || { echo "::error::The $CLUSTER API is unreachable or rejected the token; re-run KUBE_CONTEXT=$CLUSTER scripts/setup-minikube-terraform-ci.sh"; exit 1; }
 
       # The DNS-01 issuers need it; without it the wildcard Certificate never becomes Ready (README.md).
-      - name: Check prerequisites on mk4
+      - name: Check prerequisites on the cluster
         run: |
           set -euo pipefail
           left=$(kubectl --request-timeout=20s -n argocd get applications -o name 2>/dev/null \
@@ -131,21 +207,32 @@ jobs:
           [[ -z "$left" ]] || { echo "::error::Argo CD still owns: $left (minikube-infrastructure/README.md steps 1-4)"; exit 1; }
           kubectl --request-timeout=20s -n cert-manager get secret cloudflare-api-token -o name \
             || echo "::warning::Secret cert-manager/cloudflare-api-token missing: the wildcard certificate will stay pending"
+          # What Terraform reads or writes into but does not create (README.md, "A new cluster"): the applications'
+          # namespaces (it writes their database and Valkey Secrets there) and the gateway's logins.
+          missing=()
+          while read -r ns; do
+            kubectl --request-timeout=20s get namespace "$ns" -o name >/dev/null 2>&1 || missing+=("namespace $ns")
+          done < <(grep -oE 'namespace *= *"[^"]+"' "minikube-infrastructure/$TF_VARS" | cut -d'"' -f2 | sort -u)
+          kubectl --request-timeout=20s -n istio-ingress get secret gateway-basic-auth -o name >/dev/null 2>&1 \
+            || missing+=("Secret istio-ingress/gateway-basic-auth")
+          [[ ${#missing[@]} -eq 0 ]] || { echo "::error::Missing on $CLUSTER: ${missing[*]} (minikube-infrastructure/README.md, \"A new cluster\")"; exit 1; }
 
       - name: terraform format check
         run: terraform -chdir=minikube-infrastructure fmt -check -recursive
 
+      # The cluster's own state: the key in _versions.tf is mk4's, overridden here.
       - name: terraform init & validate
         run: |
-          terraform -chdir=minikube-infrastructure init -input=false -no-color
+          terraform -chdir=minikube-infrastructure init -input=false -no-color -backend-config="key=$STATE_KEY"
           terraform -chdir=minikube-infrastructure validate -no-color
 
       - name: terraform test
-        run: terraform -chdir=minikube-infrastructure test -no-color -var-file=vars/mk4.tfvars
+        run: terraform -chdir=minikube-infrastructure test -no-color -var-file="$TF_VARS" -filter="$TF_TESTS"
 
       # A plan of helm_release.postgres_cluster dry-runs its Cluster/Database objects and fails with
       # 'no matches for kind "Cluster"' until the CloudNativePG CRDs exist (README.md, "First install, in stages").
-      # Install the operator (and the local-path class its volumes use) on its own first.
+      # Install the operator (and the local-path class its volumes use) on its own first. terraform_data.cluster is
+      # targeted too, so this step also refuses another cluster's state (cluster.tf).
       # Also create namespace postgres-db up front (the release lives there). It was needed while experiments.manifest
       # was on (removed 2026-11-09: "Provider produced inconsistent result" for objects in new namespaces); kept as a
       # harmless ordering step. A no-op once the CRD and the namespace exist.
@@ -160,8 +247,8 @@ jobs:
           echo "::notice::CloudNativePG CRDs or namespace postgres-db missing: applying them first"
           scripts/lib/retry-chart-fetch.sh -- \
             terraform -chdir=minikube-infrastructure apply -input=false -no-color -auto-approve -lock-timeout=5m \
-            -var-file=vars/mk4.tfvars -target=helm_release.local_path_provisioner -target=helm_release.cnpg_operator \
-            -target=kubernetes_namespace_v1.postgres_db
+            -var-file="$TF_VARS" -target=terraform_data.cluster -target=helm_release.local_path_provisioner \
+            -target=helm_release.cnpg_operator -target=kubernetes_namespace_v1.postgres_db
           kubectl --request-timeout=20s wait --for=condition=Established --timeout=120s \
             crd/clusters.postgresql.cnpg.io crd/databases.postgresql.cnpg.io crd/poolers.postgresql.cnpg.io
 
@@ -173,7 +260,7 @@ jobs:
           set -euo pipefail
           umask 077
           scripts/lib/retry-chart-fetch.sh -- terraform -chdir=minikube-infrastructure plan -input=false -no-color -lock-timeout=5m \
-            -var-file=vars/mk4.tfvars -out=tf.tfplan | tee "$RUNNER_TEMP/plan.txt"
+            -var-file="$TF_VARS" -out=tf.tfplan | tee "$RUNNER_TEMP/plan.txt"
           { echo '### terraform plan'; echo '```'; grep -E '^  # |^Plan:|^No changes' "$RUNNER_TEMP/plan.txt" || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: terraform apply
@@ -186,7 +273,7 @@ jobs:
             set -euo pipefail
             if [[ -e "$1" ]]; then
               terraform -chdir=minikube-infrastructure plan -input=false -no-color -lock-timeout=5m \
-                -var-file=vars/mk4.tfvars -out=tf.tfplan
+                -var-file="$TF_VARS" -out=tf.tfplan
             fi
             touch "$1"
             terraform -chdir=minikube-infrastructure apply -input=false -no-color -lock-timeout=5m tf.tfplan
@@ -196,19 +283,34 @@ jobs:
         if: ${{ !inputs.plan_only }}
         run: |
           set -euo pipefail
-          # Only this root's releases.
-          releases='^(metrics-server|cert-manager|letsencrypt-jithendar|istio-base|istio-cni|istiod|istio-ingressgateway|istio-edge|istio-mesh|kiali|prometheus|grafana|loki|otel-collector|jaeger|tempo|local-path-provisioner|cnpg|barman-cloud|postgres-cluster|postgres-access|argocd|gatekeeper|gatekeeper-library|gatekeeper-constraints|arc|arc-runners|keda)$'
-          { echo '### Helm releases'; echo '```'; helm list -A --filter "$releases"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          # Jaeger or Tempo (var.tempo), never both: the apply that installs Tempo uninstalls Jaeger.
-          expected=27
-          deployed=$(helm list -A --filter "$releases" --deployed -q | wc -l)
-          [[ "$deployed" -eq "$expected" ]] || { echo "::error::$deployed of $expected releases deployed"; helm list -A --filter "$releases"; exit 1; }
+          # Every release in the applied plan is deployed (Jaeger or Tempo; metrics-server and local-path only where k3s
+          # runs none; runners only where the tfvars set them), compared by namespace/name.
+          plan_json=$(terraform -chdir=minikube-infrastructure show -json tf.tfplan)
+          want=$(jq -r '.planned_values.root_module.resources[] | select(.type == "helm_release")
+            | "\(.values.namespace)/\(.values.name)"' <<<"$plan_json" | sort)
+          runners=$(jq '[.planned_values.root_module.resources[] | select(.type == "helm_release" and .name == "arc_runners")] | length' <<<"$plan_json")
+          unset plan_json
+          deployed=$(helm list -A --deployed -o json | jq -r '.[] | "\(.namespace)/\(.name)"' | sort)
+          { echo '### Helm releases'; echo '```'; helm list -A; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          missing=$(comm -23 <(echo "$want") <(echo "$deployed"))
+          [[ -z "$missing" ]] || { echo "::error::Not deployed: $(tr '\n' ' ' <<<"$missing")"; helm list -A; exit 1; }
+          echo "$(wc -l <<<"$want") releases deployed"
+          # The routes through this cluster's own edge. On a ServiceLB cluster, through one of its nodes directly (DNS may
+          # still point at another cluster); the address stays out of the log.
+          resolve=()
+          if grep -qE '^cluster_edge *= *"servicelb"' "minikube-infrastructure/$TF_VARS"; then
+            node_ip=$(kubectl --request-timeout=20s get nodes -l svccontroller.k3s.cattle.io/enablelb=true \
+              -o jsonpath='{.items[0].status.addresses[?(@.type=="ExternalIP")].address}')
+            [[ -n "$node_ip" ]] || { echo "::error::No ServiceLB node with an external address"; exit 1; }
+            echo "::add-mask::$node_ip"
+            resolve=(--resolve "jithendar.com:443:$node_ip")
+          fi
           # A freshly started pod (Kiali warms its caches) and a new route answer 503 for a while: retry for 3 min.
           # Behind Cloudflare Access these answer 302 (to the Access login) or 403: the route is still up. The public
           # Grafana (grafana_public, docs/grafana-public.md) answers 403 too: Cloudflare's human check, which curl cannot pass.
           for path in grafana/api/health prometheus/-/ready kiali/; do
             for attempt in $(seq 1 18); do
-              code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "https://jithendar.com/$path" || true)
+              code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "${resolve[@]}" "https://jithendar.com/$path" || true)
               [[ "$code" =~ ^(200|302|401|403)$ ]] && break
               echo "https://jithendar.com/$path -> $code (attempt $attempt of 18), retrying in 10 s"
               sleep 10
@@ -218,19 +320,21 @@ jobs:
           done
           # Helm only waits for the controller. The scale set's listener starts once GitHub has accepted the app's
           # credentials and registered scale set mk4 (deploy/minikube/runners/README.md, "Checks").
-          listener='app.kubernetes.io/component=runner-scale-set-listener,actions.github.com/scale-set-name=mk4'
-          for attempt in $(seq 1 18); do
-            phase=$(kubectl --request-timeout=20s -n runners-system get pods -l "$listener" -o jsonpath='{.items[*].status.phase}' 2>/dev/null || true)
-            [[ "$phase" == Running ]] && break
-            echo "runner scale set listener: '${phase:-no pod}' (attempt $attempt of 18), retrying in 10 s"
-            sleep 10
-          done
-          if [[ "$phase" != Running ]]; then
-            echo "::error::The listener of runner scale set mk4 is not running after 3 minutes: GitHub may have refused the app's credentials"
-            kubectl --request-timeout=20s -n runners-system logs deploy/arc-gha-rs-controller --tail=40 | grep -iE 'error|fail' || true
-            exit 1
+          if [[ "$runners" -gt 0 ]]; then
+            listener='app.kubernetes.io/component=runner-scale-set-listener,actions.github.com/scale-set-name=mk4'
+            for attempt in $(seq 1 18); do
+              phase=$(kubectl --request-timeout=20s -n runners-system get pods -l "$listener" -o jsonpath='{.items[*].status.phase}' 2>/dev/null || true)
+              [[ "$phase" == Running ]] && break
+              echo "runner scale set listener: '${phase:-no pod}' (attempt $attempt of 18), retrying in 10 s"
+              sleep 10
+            done
+            if [[ "$phase" != Running ]]; then
+              echo "::error::The listener of runner scale set mk4 is not running after 3 minutes: GitHub may have refused the app's credentials"
+              kubectl --request-timeout=20s -n runners-system logs deploy/arc-gha-rs-controller --tail=40 | grep -iE 'error|fail' || true
+              exit 1
+            fi
+            echo "runner scale set mk4: listener Running"
           fi
-          echo "runner scale set mk4: listener Running"
           # Helm waits for KEDA's Deployments, not for the API server to accept its metrics API. Unavailable means every
           # HPA KEDA made reads no metric (deploy/minikube/keda/README.md, "Checking it").
           if ! kubectl --request-timeout=20s wait --for=condition=Available --timeout=120s apiservice/v1beta1.external.metrics.k8s.io; then
@@ -240,7 +344,9 @@ jobs:
           fi
           echo "KEDA: external metrics API Available"
 
-      # The plan and the kubeconfig hold credentials; do not leave them on the runner.
-      - name: remove plan and kubeconfig
+      # The plan, the kubeconfig and the SSH key hold credentials; do not leave them on the runner.
+      - name: remove plan, kubeconfig and tunnel
         if: always()
-        run: rm -f minikube-infrastructure/tf.tfplan "$RUNNER_TEMP/kubeconfig" "$RUNNER_TEMP/plan.txt"
+        run: |
+          pkill -f '127.0.0.1:16443:127.0.0.1:6443' || true
+          rm -f minikube-infrastructure/tf.tfplan "$RUNNER_TEMP/kubeconfig" "$RUNNER_TEMP/plan.txt" "$RUNNER_TEMP/ssh-key"

@@ -46,8 +46,9 @@ resource "helm_release" "istiod" {
 }
 
 # Istio ingress gateway (Envoy, injected from istiod's "gateway" template) in its own namespace. Values:
-# deploy/minikube/istio/ingressgateway.yaml. Service type LoadBalancer: Hetzner's cloud controller creates an LB11
-# (PROXY protocol) in front of it; jithendar.com's DNS points at that load balancer.
+# deploy/minikube/istio/ingressgateway.yaml, then ingressgateway-<cluster_edge>.yaml. Service type LoadBalancer:
+#   hetzner-lb  (mk4) Hetzner's cloud controller creates an LB11 (PROXY protocol) in front; DNS points at it.
+#   servicelb   k3s ServiceLB on the workers, one gateway on each; DNS (Cloudflare) points at the workers.
 resource "helm_release" "istio_ingressgateway" {
   name             = "istio-ingressgateway"
   namespace        = "istio-ingress"
@@ -55,7 +56,10 @@ resource "helm_release" "istio_ingressgateway" {
   repository       = "https://istio-release.storage.googleapis.com/charts"
   chart            = "gateway"
   version          = "1.30.7"
-  values           = [file("${local.minikube}/istio/ingressgateway.yaml")]
+  values = [
+    file("${local.minikube}/istio/ingressgateway.yaml"),
+    file("${local.minikube}/istio/ingressgateway-${var.cluster_edge}.yaml"),
+  ]
 
   wait    = true
   timeout = var.helm_timeout
@@ -102,7 +106,11 @@ resource "helm_release" "istio_edge" {
         audiences  = try(var.cloudflare_access.audiences, [])
       }
       public = var.grafana_public == null ? [] : ["/grafana"]
-    } }),
+      }
+      # Only behind Hetzner's load balancer, which sends the header. Elsewhere the connection's own address is the
+      # visitor's, and an accepted-but-optional header would let anyone claim an address (templates/proxy-protocol.yaml).
+      proxyProtocol = { enabled = var.cluster_edge == "hetzner-lb" }
+    }),
     local.chart_checksum["istio/edge"],
   ]
   set_sensitive = [for name in local.basic_auth_names : {

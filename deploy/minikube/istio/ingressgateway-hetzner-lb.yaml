@@ -1,0 +1,22 @@
+# On top of ingressgateway.yaml where var.cluster_edge = "hetzner-lb" (mk4, k3s on Hetzner Cloud;
+# minikube-infrastructure/istio.tf). The Hetzner cloud controller turns the Service into load balancer "mk4-edge"
+# (LB11) that sends 80/443 to the nodes with a PROXY protocol header, which the gateway reads (edge/, EnvoyFilter
+# proxy-protocol). jithendar.com and *.jithendar.com point at the load balancer's public IPv4.
+service:
+  annotations:
+    load-balancer.hetzner.cloud/name: mk4-edge
+    load-balancer.hetzner.cloud/type: lb11
+    load-balancer.hetzner.cloud/location: fsn1
+    # Targets the nodes on the private network (10.0.0.0/16), not their public IPs.
+    load-balancer.hetzner.cloud/use-private-ip: "true"
+    load-balancer.hetzner.cloud/uses-proxyprotocol: "true"
+    load-balancer.hetzner.cloud/disable-private-ingress: "true"
+    load-balancer.hetzner.cloud/ipv6-disabled: "false"
+# Two replicas on different nodes (with the PodDisruptionBudget in ingressgateway.yaml).
+replicaCount: 2
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector:
+      matchLabels: {istio: ingressgateway}

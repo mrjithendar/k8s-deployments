@@ -105,8 +105,15 @@ def test_clients_cannot_choose_their_address():
     first = of(docs, 'EnvoyFilter', 'proxy-protocol')['spec']['configPatches']
     assert {p['match']['listener']['portNumber'] for p in first} == {80, 443}
     assert all(p['patch']['operation'] == 'INSERT_FIRST' for p in first)
-    gateway_values = yaml.safe_load((ROOT / 'deploy/minikube/istio/ingressgateway.yaml').read_text())
-    assert 'numTrustedProxies' not in json.dumps(gateway_values)
+    for name in ('ingressgateway.yaml', 'ingressgateway-hetzner-lb.yaml', 'ingressgateway-servicelb.yaml'):
+        gateway_values = yaml.safe_load((ROOT / 'deploy/minikube/istio' / name).read_text())
+        assert 'numTrustedProxies' not in json.dumps(gateway_values), name
+
+
+def test_without_a_proxy_header_the_filter_is_gone_not_optional():
+    """var.cluster_edge "servicelb": nothing sends the header. An optional one would let anyone claim an address."""
+    assert not [d for d in render('--set', 'proxyProtocol.enabled=false') if d['metadata']['name'] == 'proxy-protocol']
+    assert VALUES['proxyProtocol'] == {'enabled': True, 'requireHeader': True}
 
 
 def test_the_proxy_header_is_required_and_nothing_targets_traefik():
@@ -176,8 +183,17 @@ def test_gateway_access_log_only_has_fields_alloy_keeps():
 
 
 def test_edge_and_control_plane_survive_one_node():
-    gateway = yaml.safe_load((ROOT / 'deploy/minikube/istio/ingressgateway.yaml').read_text())
-    assert gateway['replicaCount'] >= 2 and gateway['podDisruptionBudget'] == {'minAvailable': 1}
+    istio = ROOT / 'deploy/minikube/istio'
+    base = yaml.safe_load((istio / 'ingressgateway.yaml').read_text())
+    hetzner = yaml.safe_load((istio / 'ingressgateway-hetzner-lb.yaml').read_text())
+    servicelb = yaml.safe_load((istio / 'ingressgateway-servicelb.yaml').read_text())
+    # mk4 (hetzner-lb): two replicas behind the load balancer, never both drained at once.
+    assert hetzner['replicaCount'] >= 2 and base['podDisruptionBudget'] == {'minAvailable': 1}
+    # ServiceLB: a gateway on every node that publishes 80/443, so the connection keeps the visitor's address.
+    assert servicelb['kind'] == 'DaemonSet' and servicelb['service']['externalTrafficPolicy'] == 'Local'
+    assert servicelb['nodeSelector'] == {'svccontroller.k3s.cattle.io/enablelb': 'true'}
+    # What differs per edge is only in the edge's file (Helm cannot drop a key another values file set).
+    assert 'replicaCount' not in base and 'annotations' not in base['service'] and 'kind' not in base
     istiod = yaml.safe_load((ROOT / 'deploy/minikube/istio/istiod.yaml').read_text())
     assert istiod['pilot']['replicaCount'] >= 2
     kiali = yaml.safe_load((ROOT / 'deploy/minikube/istio/kiali.yaml').read_text())

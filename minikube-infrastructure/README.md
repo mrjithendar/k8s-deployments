@@ -1,18 +1,19 @@
-# minikube-infrastructure: cluster add-ons on mk4 (Terraform Helm releases)
+# minikube-infrastructure: cluster add-ons (Terraform Helm releases)
 
-Terraform root for the Minikube cluster `mk4`. The AWS account's Terraform (`infrastructure/`) is in the tools repository. One file per add-on, every add-on a
+Terraform root for the cluster add-ons of `mk4` (k3s on Hetzner) and `contabo-k3s` (k3s on Contabo), one state per
+cluster ([Clusters](#clusters)). The AWS account's Terraform (`infrastructure/`) is in the tools repository. One file per add-on, every add-on a
 `helm_release`. None of these are Argo CD Applications any more; the catalog in `deploy/minikube/applications` holds
 only the AppProject `mk-platform`.
 
 | File | Release | Chart | Namespace | Values / source |
 |---|---|---|---|---|
 | `traefik.tf` | `traefik` (only while `traefik_enabled`) | traefik `traefik` 42.0.0 (v3.7) | `traefik` | Being retired ([Leaving Traefik](../deploy/minikube/istio/README.md#leaving-traefik-once-in-this-order)); `deploy/minikube/traefik/values.yaml`; the live release is imported, not reinstalled (`adopt_existing_traefik`) |
-| `metrics-server.tf` | `metrics-server` | kubernetes-sigs `metrics-server` 3.14.0 | `kube-system` | `deploy/minikube/metrics-server/values.yaml` |
+| `metrics-server.tf` | `metrics-server` (not where k3s runs its own, `k3s_bundled_addons`) | kubernetes-sigs `metrics-server` 3.14.0 | `kube-system` | `deploy/minikube/metrics-server/values.yaml` |
 | `cert-manager.tf` | `cert-manager` | `oci://quay.io/jetstack/charts/cert-manager` v1.20.4, CRDs included | `cert-manager` | `deploy/minikube/cert-manager/values.yaml` |
 | `letsencrypt.tf` | `letsencrypt-jithendar` | local `deploy/minikube/cert-manager/issuers` | `cert-manager` | ClusterIssuers `letsencrypt-dns`, `letsencrypt-dns-staging` (DNS-01, Cloudflare); Certificate `jithendar/jithendar-com-wildcard` for `jithendar.com` + `*.jithendar.com` |
 | `istio.tf` | `istio-base`, `istio-cni`, `istiod` | istio-release `base`, `cni`, `istiod` 1.30.7 | `istio-system` | `deploy/minikube/istio/istiod.yaml` |
-| `istio.tf` | `istio-ingressgateway` | istio-release `gateway` 1.30.7 | `istio-ingress` | `deploy/minikube/istio/ingressgateway.yaml`; NodePort 31080 (HTTP) / 31443 (HTTPS), not forwarded from the host |
-| `istio.tf` | `istio-edge` | local `deploy/minikube/istio/edge` | `istio-ingress` | mk4's public edge: Gateway `public`, wildcard certificate, the jithendar.com routing table, logins (from Secret `gateway-basic-auth`), PROXY protocol, compression; Traefik hand-off while `traefik_enabled` ([README](../deploy/minikube/istio/README.md)) |
+| `istio.tf` | `istio-ingressgateway` | istio-release `gateway` 1.30.7 | `istio-ingress` | `deploy/minikube/istio/ingressgateway.yaml` and `ingressgateway-<cluster_edge>.yaml`: a two-replica Deployment behind Hetzner's load balancer (`hetzner-lb`), or a DaemonSet on k3s ServiceLB's nodes with `externalTrafficPolicy: Local` (`servicelb`); NodePort 31080 (HTTP) / 31443 (HTTPS) |
+| `istio.tf` | `istio-edge` | local `deploy/minikube/istio/edge` | `istio-ingress` | mk4's public edge: Gateway `public`, wildcard certificate, the jithendar.com routing table, logins (from Secret `gateway-basic-auth`), PROXY protocol (`hetzner-lb` only), compression; Traefik hand-off while `traefik_enabled` ([README](../deploy/minikube/istio/README.md)) |
 | `kiali.tf` | `kiali` | kiali `kiali-server` 2.34.0 | `istio-system` | `deploy/minikube/istio/kiali.yaml`; Secret `kiali-signing-key` |
 | `prometheus.tf` | `prometheus` | local `deploy/minikube/observability/prometheus` | `monitoring` | chart `values.yaml` |
 | `grafana.tf` | `grafana` | grafana-community `grafana` 14.0.1 | `monitoring` | `deploy/minikube/observability/grafana/values.yaml`; dashboards from [mrjithendar/monitoring](https://github.com/mrjithendar/monitoring), loaded by the dashboard sidecar from ConfigMaps in namespace `grafana-dashboards` (also Terraform's, with that repository's deploy ServiceAccount `github-dashboards-deployer`) |
@@ -20,18 +21,18 @@ only the AppProject `mk-platform`.
 | `otel-collector.tf` | `otel-collector` | local `deploy/minikube/observability/otel-collector` | `observability` | `collector.yaml` |
 | `jaeger.tf` | `jaeger` (only while `tempo` is unset) | local `deploy/minikube/observability/jaeger` | `observability` | `jaeger.yaml` |
 | `tempo.tf` | `tempo` (only while `tempo` is set) | grafana-community `tempo` 3.2.1 (Tempo 3.1.1) | `observability` | `deploy/minikube/observability/tempo/values.yaml`: traces in a private R2 bucket for `tempo.retention`, keys from Secret `observability/tempo-r2` (`scripts/tempo/r2-secret.sh`); replaces Jaeger, the collector's endpoint and Grafana's trace data source in the same apply ([README](../deploy/minikube/observability/tempo/README.md)) |
-| `local-path.tf` | `local-path-provisioner` | vendored `deploy/minikube/storage/local-path-provisioner` (rancher v0.0.37) | `local-path-storage` | `deploy/minikube/storage/local-path.yaml`; StorageClass `local-path` (node-pinned, Retain, not default) |
+| `local-path.tf` | `local-path-provisioner` (not where k3s runs its own, `k3s_bundled_addons`) | vendored `deploy/minikube/storage/local-path-provisioner` (rancher v0.0.37) | `local-path-storage` | `deploy/minikube/storage/local-path.yaml`; StorageClass `local-path` (node-pinned, Retain, not default) |
 | `postgres.tf` | `cnpg` | cnpg `cloudnative-pg` 0.29.1 (operator 1.30.1) | `cnpg-system` | `deploy/minikube/postgres/operator.yaml` |
 | `postgres.tf` | `postgres-cluster`, `postgres-access` | cnpg `cluster` 0.9.0; local `deploy/minikube/postgres/access` | `postgres-db` | `deploy/minikube/postgres/cluster.yaml` + per-application databases/roles/Secrets from `postgres_databases`; pgAdmin 4 (+ admin Secret `postgres-ui-admin`), TCP route, gateway allowlists (`postgres_allowed_ips`), NetworkPolicies, metrics Service |
 | `argocd.tf` | `argocd` | argo `argo-cd` 10.10.5 (Argo CD v3.5.5) | `argocd` | `deploy/minikube/argocd/values.yaml`: https://jithendar.com/argocd (VirtualService delegate of the edge routing table, sidecar NetworkPolicy); no Redis of its own, its cache is Valkey tenant `argocd` (database 7, Secret `argocd-redis-valkey`) |
 | `redis.tf` | `valkey`, `redis-access` | cloudpirates `valkey` 0.25.16 (Valkey 9.1, OCI); local `deploy/minikube/redis/access` | `redis` | `deploy/minikube/redis/values.yaml` + post-renderer `postrender-haproxy.sh`; per-application ACL users and Secrets from `redis_tenants`; STRICT mTLS + enforced AuthorizationPolicy, RedisInsight (gateway login `redis-ui-auth`), TCP route, gateway allowlists (`redis_allowed_ips`), NetworkPolicies, metrics Service |
 | `gatekeeper.tf` | `gatekeeper`, `gatekeeper-library`, `gatekeeper-constraints` | open-policy-agent `gatekeeper` 3.23.1; local `deploy/minikube/gatekeeper/library` and `constraints` | `gatekeeper-system` | `deploy/minikube/gatekeeper/values.yaml`: validating webhook (fails open) and audit; ConstraintTemplates vendored from gatekeeper-library; deny privileged, host namespaces, host network/ports, hostPath; warn on `:latest` and missing memory limits ([README](../deploy/minikube/gatekeeper/README.md)) |
-| `runners.tf` | `arc`, `arc-runners` | actions `gha-runner-scale-set-controller`, `gha-runner-scale-set` 0.15.1 (OCI, ghcr.io) | `runners-system`, `runners` | GitHub Actions runners for the organization mrjithendar (`github_runners_config_url`): controller and listener in `runners-system`; scale set `mk4` (`runs-on: mk4`) in `runners`, one ephemeral pod per job, internet-only NetworkPolicy, a privileged Docker daemon per runner pod (dind sidecar; Gatekeeper and Pod Security allow privileged in `runners` only); `deploy/minikube/runners/controller.yaml`, `values.yaml`; Secret `runners/github-app` from the GitHub App in CI secrets `RUNNERS_GITHUB_APP_*` of environment `mk4` ([README](../deploy/minikube/runners/README.md)) |
+| `runners.tf` | `arc`, `arc-runners` (only where `github_runners_config_url` is set: mk4) | actions `gha-runner-scale-set-controller`, `gha-runner-scale-set` 0.15.1 (OCI, ghcr.io) | `runners-system`, `runners` | GitHub Actions runners for the organization mrjithendar (`github_runners_config_url`): controller and listener in `runners-system`; scale set `mk4` (`runs-on: mk4`) in `runners`, one ephemeral pod per job, internet-only NetworkPolicy, a privileged Docker daemon per runner pod (dind sidecar; Gatekeeper and Pod Security allow privileged in `runners` only); `deploy/minikube/runners/controller.yaml`, `values.yaml`; Secret `runners/github-app` from the GitHub App in CI secrets `RUNNERS_GITHUB_APP_*` of environment `mk4` ([README](../deploy/minikube/runners/README.md)) |
 | `keda.tf` | `keda` | kedacore `keda` 2.21.1 (KEDA v2.21.1) | `keda` | `deploy/minikube/keda/values.yaml`: ScaledObjects and ScaledJobs (CRDs from the chart), APIService `v1beta1.external.metrics.k8s.io` for KEDA's HPAs, validating webhook (fails open); namespace (in the mesh) is Terraform's, the operator has a sidecar, the metrics API server and the webhook do not, port 9666 PERMISSIVE for the metrics API server ([README](../deploy/minikube/keda/README.md)) |
 
-`versions.tf` (providers, S3 backend), `variables.tf` (`kubeconfig_path` `~/.kube/config`, `kube_context` `mk4`,
-`helm_timeout` 600 s, `adopt_existing_traefik` false; `true` in mk4.tfvars), `vars/mk4.tfvars`, `tests/` (`terraform test`
-with mock providers).
+`_versions.tf` (providers, S3 backend), `_variables.tf` (`kubeconfig_path` `~/.kube/config`, `kube_context` `mk4`,
+`cluster_edge`, `k3s_bundled_addons`, `helm_timeout` 600 s, ...), `cluster.tf` (the state guard), `vars/<cluster>.tfvars`,
+`tests/` (`terraform test` with mock providers, one file per cluster's variables).
 
 The Loki, Jaeger, OpenTelemetry Collector and dashboard folders used to be Kustomize. They are local Helm charts now:
 the manifests moved unchanged into `templates/`, and each config file stays at the chart root, loaded verbatim into a
@@ -254,18 +255,61 @@ The existing `letsencrypt-prod` / `letsencrypt-staging` (HTTP-01) stay in the ji
 (`minikube/45-jithendar-letsencrypt.yaml`) only for Traefik's own certificate, until Traefik is uninstalled. The Istio
 gateway's wildcard certificate (`istio-ingress/jithendar-com`, edge chart) uses `letsencrypt-dns`.
 
+## Clusters
+
+One root, applied to each cluster with its own variables and its own state:
+
+| | `mk4` (Hetzner) | `contabo-k3s` (Contabo) |
+|---|---|---|
+| Variables | `vars/mk4.tfvars` | `vars/contabo-k3s.tfvars` |
+| State (bucket `jithendardharmapuri`) | `terraform/k3s-mk4.tfstate` (the key in `_versions.tf`) | `terraform/platform-contabo-k3s.tfstate` |
+| Public edge (`cluster_edge`) | `hetzner-lb`: load balancer `mk4-edge`, PROXY protocol required | `servicelb`: k3s ServiceLB on the workers, Cloudflare round-robin DNS to them, a gateway pod on every worker, no PROXY protocol |
+| metrics-server, local-path | Terraform's releases | k3s's own (`k3s_bundled_addons`) |
+| GitHub runners | scale set `mk4` | none |
+| CI environment | `mk4` | `contabo-k3s` |
+
+**The state guard** (`cluster.tf`): the state remembers its `kube_context`. A plan with another cluster's variables
+fails with "Instance cannot be destroyed ... terraform_data.cluster" before anything changes; init with the right
+state key. (Renamed a context on purpose: `terraform state rm terraform_data.cluster`.)
+
+**Why the gateway runs on every Contabo worker:** without the PROXY protocol the visitor's address is the connection's
+own, and k3s ServiceLB keeps it only with `externalTrafficPolicy: Local` on a node that runs a gateway pod. Anywhere
+else it arrives as `10.42.x`, and the edge refuses Cloudflare's header from such an address (403). Measured on
+contabo-k3s on 2026-11-30 (`deploy/minikube/istio/ingressgateway-servicelb.yaml`). During a gateway upgrade each worker
+is without its pod for a few seconds.
+
+### A new cluster
+
+Terraform writes Secrets into the applications' namespaces and reads the gateway's logins, but creates neither. Before
+the first apply, on the new cluster:
+
+1. The namespaces named in its `postgres_databases` and `redis_tenants` (contabo-k3s: `jithendar`, `moks-sre`, `rag`),
+   with the labels they have on mk4 (`istio-injection=enabled`, Pod Security).
+2. Secret `istio-ingress/gateway-basic-auth` (`scripts/istio/gateway-basic-auth.py`, or copied from mk4) and Secret
+   `cert-manager/cloudflare-api-token` (for the wildcard certificate).
+3. Leave `grafana_public` unset until Grafana's database holds the org "Public" (copied from mk4, or made by hand):
+   without it Grafana does not start and the apply fails.
+4. CI access: `KUBE_CONTEXT=contabo-k3s scripts/setup-minikube-terraform-ci.sh` ([CI](#ci)).
+5. **Actions → Create minikube infrastructure → cluster `contabo-k3s`, plan only**; read the plan, then run it again
+   without "plan only". The workflow checks 1 and 2 before it plans.
+
 ## Commands
 
-From the repository root, with AWS credentials for the state bucket and a kubeconfig that has the `mk4` context.
-State: `s3://jithendardharmapuri/terraform/k3s-mk4.tfstate` (same bucket as the tools repository's `infrastructure/`, own key).
+From the repository root, with AWS credentials for the state bucket and a kubeconfig that has the cluster's context.
+Same bucket as the tools repository's `infrastructure/`, one key per cluster ([Clusters](#clusters)).
 
 ```bash
-terraform -chdir=minikube-infrastructure init
+# mk4
+terraform -chdir=minikube-infrastructure init -reconfigure
 terraform -chdir=minikube-infrastructure plan -var-file=vars/mk4.tfvars
-terraform -chdir=minikube-infrastructure apply -var-file=vars/mk4.tfvars
+# contabo-k3s
+terraform -chdir=minikube-infrastructure init -reconfigure -backend-config=key=terraform/platform-contabo-k3s.tfstate
+terraform -chdir=minikube-infrastructure plan -var-file=vars/contabo-k3s.tfvars
 ```
 
-Checks without a cluster: `terraform init -backend=false && terraform validate && terraform test`, and
+Checks without a cluster: `terraform init -backend=false && terraform validate`, then
+`terraform test -var-file=vars/mk4.tfvars -filter=tests/releases.tftest.hcl` and
+`terraform test -var-file=vars/contabo-k3s.tfvars -filter=tests/contabo-k3s.tftest.hcl`, and
 `python3 -m pytest tests` from the repository root (renders every local chart).
 
 Fresh cluster order: `./deploy-minikube.sh`, then this root (with `adopt_existing_traefik = false`; Traefik first,
@@ -275,8 +319,8 @@ because the Loki and Prometheus charts use its Middleware CRD), then `./bootstra
 
 | Workflow | When | Runner | Does |
 |---|---|---|---|
-| `.github/workflows/check-mk-infrastructure.yml` | pull requests touching this folder, `deploy/minikube/{cert-manager,gatekeeper,istio,observability}`, the metrics-server values | GitHub-hosted, no secrets | fmt, validate, `terraform test`, `helm lint`/`template` of every local chart |
-| `.github/workflows/create-mk-infrastructure.yml` ("Deploy minikube infrastructure") | push to `master` (same paths), or by hand (`plan_only` to see drift) | GitHub-hosted, environment `mk4` | prerequisite checks (no leftover Argo CD apps, Cloudflare Secret), fmt, validate, test, plan (in the run summary), apply, then checks all 28 releases are `deployed`, /grafana, /prometheus, /kiali answer and the runner scale set's listener runs |
+| `.github/workflows/check-mk-infrastructure.yml` | pull requests touching this folder, `deploy/minikube/{cert-manager,gatekeeper,istio,observability}`, the metrics-server values | GitHub-hosted, no secrets | fmt, validate, `terraform test` with each cluster's variables, `helm lint`/`template` of every local chart |
+| `.github/workflows/create-mk-infrastructure.yml` ("Create minikube infrastructure") | push to `master` (same paths): the cluster in repository variable `PLATFORM_PUSH_CLUSTER` (`mk4` when unset); or by hand, choosing `cluster` (`plan_only` to see drift) | GitHub-hosted, the cluster's environment | prerequisite checks (no leftover Argo CD apps, Cloudflare Secret, the namespaces and Secret of [A new cluster](#a-new-cluster)), fmt, validate, test, plan (in the run summary), apply, then checks every release in the plan is `deployed`, /grafana, /prometheus, /kiali answer through that cluster's edge, and (mk4) the runner scale set's listener runs |
 
 Neither deploys Grafana dashboards: [mrjithendar/monitoring](https://github.com/mrjithendar/monitoring) holds every
 one and its own workflow applies them.
@@ -287,12 +331,17 @@ The deploy job runs only when repository variable `MINIKUBE_TERRAFORM_APPLY` is 
   `cluster-admin` (CRDs, ClusterRoles and webhooks need it). Its token is a secret of the environment `mk4`, which only
   `master` can deploy to, so pull request jobs never see it. API endpoint `MK4_API_SERVER`: the k3s API of the
   Hetzner master (`server:` of context `mk4`, port 6443); the old Minikube `https://jithendar.com:32771` is gone. Revoke: `kubectl --context mk4 -n kube-system delete secret github-minikube-terraform-token`.
-- **State:** AWS role `github-tools-minikube-terraform` through GitHub OIDC, only for
-  `repo:moks-tech/kubernetes:environment:mk4`, only the state object and its `.tflock`
+- **contabo-k3s:** the same ServiceAccount on that cluster. Its token, API address and CA are secrets of the
+  environment `contabo-k3s` (`CONTABO_K8S_TERRAFORM_TOKEN`, `CONTABO_K8S_API_SERVER`, `CONTABO_K8S_CA_DATA`): the
+  repository is public, and secrets keep the address out of run logs. The API is open to `ADMIN_CIDRS` only, so the
+  job reaches it through an SSH tunnel with that environment's `SSH_PRIVATE_KEY` (SSH is open to the key, as for
+  `create-contabo-k3s.yml`) to the control plane's `127.0.0.1:6443`, an address its certificate names.
+- **State:** AWS role `github-tools-minikube-terraform` through GitHub OIDC (trust: the organization's repositories,
+  checked 2026-11-30), narrowed by a session policy to the cluster's state object and its `.tflock`
   (tools repository: `infrastructure/github-minikube-terraform.tf`). No AWS key is stored. The role name keeps its
   old `github-tools-` prefix: renaming it would replace the role.
 
-Turning it on (once):
+Turning it on (once; for another cluster only step 2 with `KUBE_CONTEXT=<cluster>`, then [A new cluster](#a-new-cluster)):
 
 1. In the tools repository, merge to `master`: its `create-aws-infrastructure.yml` applies `infrastructure/`, which
    creates the role (or, if it exists, switches its trust to `repo:moks-tech/kubernetes:environment:mk4`).
@@ -300,8 +349,8 @@ Turning it on (once):
    releases need, creates the environment `mk4` (master only), stores the token and the variables `MK4_API_SERVER`,
    `MK4_CA_DATA`, `MK4_TERRAFORM_ROLE_ARN`. Needs `gh` signed in with admin on the repository.
 3. The move below, steps 1–6 (by hand, once). Step 6 can instead be the first CI run: do steps 1–5, then step 4 here.
-4. `gh variable set MINIKUBE_TERRAFORM_APPLY --repo moks-tech/kubernetes --body true`, then
-   `gh workflow run create-mk-infrastructure.yml --repo moks-tech/kubernetes -f plan_only=true` and read the plan in the
+4. `gh variable set MINIKUBE_TERRAFORM_APPLY --repo mrjithendar/k8s-deployments --body true`, then
+   `gh workflow run create-mk-infrastructure.yml --repo mrjithendar/k8s-deployments -f cluster=mk4 -f plan_only=true` and read the plan in the
    run summary before the first real apply.
 
 ## Moving the live mk4 add-ons from Argo CD (once)

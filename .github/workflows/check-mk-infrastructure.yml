@@ -21,7 +21,6 @@ on:
       - 'deploy/minikube/redis/**'
       - 'deploy/minikube/runners/**'
       - 'scripts/lib/retry-chart-fetch.sh'
-      - '.github/mk4-terraform-kubeconfig.yaml'
       - '.github/workflows/*-mk-infrastructure.yml'
 
 permissions:
@@ -61,9 +60,12 @@ jobs:
           terraform -chdir=minikube-infrastructure init -backend=false -input=false -no-color
           terraform -chdir=minikube-infrastructure validate -no-color
 
-      # Mock providers only; see minikube-infrastructure/tests.
+      # Mock providers only; see minikube-infrastructure/tests. Each cluster's variables with its own test file.
       - name: terraform test
-        run: terraform -chdir=minikube-infrastructure test -no-color -var-file=vars/mk4.tfvars
+        run: |
+          set -euo pipefail
+          terraform -chdir=minikube-infrastructure test -no-color -var-file=vars/mk4.tfvars -filter=tests/releases.tftest.hcl
+          terraform -chdir=minikube-infrastructure test -no-color -var-file=vars/contabo-k3s.tfvars -filter=tests/contabo-k3s.tftest.hcl
 
       # Local charts must render. Helm is preinstalled on GitHub's Ubuntu images.
       - name: helm lint & template (local charts)
@@ -76,6 +78,11 @@ jobs:
           { echo 'basicAuthUsers:'; for n in $names; do echo "  $n: \"ci:{SHA}AAAAAAAAAAAAAAAAAAAAAAAAAAA=\""; done; } > "$RUNNER_TEMP/edge-ci.yaml"
           helm lint deploy/minikube/istio/edge -f "$RUNNER_TEMP/edge-ci.yaml"
           helm template check deploy/minikube/istio/edge -f "$RUNNER_TEMP/edge-ci.yaml" > /dev/null
+          # Without the PROXY protocol (var.cluster_edge "servicelb"): its EnvoyFilter must be gone, not optional.
+          if helm template check deploy/minikube/istio/edge -f "$RUNNER_TEMP/edge-ci.yaml" --set proxyProtocol.enabled=false \
+               | grep -q 'envoy.filters.listener.proxy_protocol'; then
+            echo "::error::proxyProtocol.enabled=false still renders the PROXY protocol filter"; exit 1
+          fi
           for chart in cert-manager/issuers gatekeeper/library gatekeeper/constraints observability/prometheus observability/loki observability/jaeger \
                        observability/otel-collector; do
             helm lint "deploy/minikube/$chart"

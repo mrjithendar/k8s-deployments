@@ -58,7 +58,7 @@ Contabo has no load balancer product, so there are two, chosen by one line in `n
 | `load_balancer` | What carries the traffic | Needs |
 |---|---|---|
 | `"haproxy"` | The `lb` server runs HAProxy: TCP 80 and 443 to the workers, a worker leaving after 3 failed checks 5 s apart. | A node with role `lb` (one Cloud VPS 4). |
-| `"cloudflare"` | A Cloudflare load balancer over the workers' 80/443, with TCP health checks. | `cloudflare` set, Cloudflare's paid Load Balancing add-on, and `CLOUDFLARE_API_TOKEN`. |
+| `"cloudflare"` | A Cloudflare load balancer over the workers' 80/443, with TCP health checks every 60 s from the Cloudflare region nearest the servers (the base plan checks from one region; buy one endpoint per worker). | `cloudflare` set, Cloudflare's paid Load Balancing add-on, and `CLOUDFLARE_API_TOKEN`. |
 | `"none"` | Nothing: point DNS at `terraform output worker_ips` yourself. | |
 
 To switch, change the line and apply. The `lb` server can stay while Cloudflare is active: HAProxy keeps running on

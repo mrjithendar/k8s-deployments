@@ -10,6 +10,19 @@ locals {
   cf_record      = var.cloudflare != null && var.load_balancer == "haproxy" ? { web = var.cloudflare } : {}
   cf_balancer    = var.cloudflare != null && var.load_balancer == "cloudflare" ? { web = var.cloudflare } : {}
   cf_description = "${var.cluster_name} contabo-k3s (Terraform)"
+  # The Cloudflare health-check region nearest each Contabo region. The base Load Balancing plan checks from one
+  # region, and a pool without check_regions asks for all of them.
+  cf_check_region = {
+    "EU"         = "WEU"
+    "UK"         = "WEU"
+    "US-central" = "ENAM"
+    "US-east"    = "ENAM"
+    "US-west"    = "WNAM"
+    "SIN"        = "SEAS"
+    "AUS"        = "OC"
+    "JPN"        = "NEAS"
+    "IND"        = "SAS"
+  }
 }
 
 resource "cloudflare_dns_record" "web" {
@@ -37,11 +50,12 @@ resource "cloudflare_load_balancer_monitor" "web" {
 resource "cloudflare_load_balancer_pool" "workers" {
   for_each = local.cf_balancer
 
-  account_id  = each.value.account_id
-  name        = "${var.cluster_name}-workers"
-  description = local.cf_description
-  monitor     = cloudflare_load_balancer_monitor.web[each.key].id
-  origins     = [for name in local.workers : { name = name, address = local.ipv4[name], enabled = true }]
+  account_id    = each.value.account_id
+  name          = "${var.cluster_name}-workers"
+  description   = local.cf_description
+  monitor       = cloudflare_load_balancer_monitor.web[each.key].id
+  check_regions = [local.cf_check_region[var.region]]
+  origins       = [for name in local.workers : { name = name, address = local.ipv4[name], enabled = true }]
 }
 
 resource "cloudflare_load_balancer" "web" {

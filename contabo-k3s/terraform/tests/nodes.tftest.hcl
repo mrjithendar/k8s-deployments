@@ -120,6 +120,10 @@ run "cloudflare_load_balancing" {
     )
     error_message = "The pool holds the workers, checked over TCP 443."
   }
+  assert {
+    condition     = cloudflare_load_balancer_pool.workers["web"].check_regions == tolist(["SAS"])
+    error_message = "Health checks run from the one Cloudflare region nearest the servers (IND: SAS)."
+  }
 }
 
 run "haproxy_needs_an_lb_node" {

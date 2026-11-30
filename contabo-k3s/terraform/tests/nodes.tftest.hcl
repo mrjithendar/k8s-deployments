@@ -149,6 +149,7 @@ run "private_network" {
   assert {
     condition = (ansible_host.node["worker-1"].variables.private_ip == "10.0.0.11"
       && ansible_host.node["worker-1"].variables.private_prefix == "22"
+      && ansible_host.node["worker-1"].variables.private_network_status == "ok"
     && !contains(keys(ansible_host.node["lb-1"].variables), "private_ip"))
     error_message = "Ansible gets each k3s node's private address and prefix."
   }

@@ -21,12 +21,15 @@ resource "contabo_private_network" "k3s" {
 }
 
 locals {
-  # k3s node name => its private IPv4 and prefix length (null until Contabo reports one).
+  # k3s node name => its private IPv4, prefix length and Contabo's status for it in the network (null until Contabo
+  # reports one). The status says what the server still needs: "restart" (a restart adds its card), "reinstall"
+  # (only a reinstall does), "ok".
   private_ip = var.private_network ? {
     for name, node in local.nodes : name => try(one([
       for member in contabo_private_network.k3s[0].instances : {
         ip     = member.private_ip_config[0].v4[0].ip
         prefix = member.private_ip_config[0].v4[0].netmask_cidr
+        status = member.status
       } if tostring(member.instance_id) == contabo_instance.node[name].id
     ]), null) if node.role != "lb"
   } : {}

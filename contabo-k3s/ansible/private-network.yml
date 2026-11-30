@@ -1,8 +1,9 @@
 # The k3s nodes' private network cards, when Terraform has put them in a private network (host variables private_ip
 # and private_prefix). Contabo adds a server's card at a restart: a node in the network without a card yet is
 # restarted through the Contabo API (../restart-instance.sh), one node at a time, and the play waits until the server
-# has really booted again (a new boot id). If the card has no address once it is there, the address Contabo assigned
-# is set with netplan. Nodes without private_ip are left alone.
+# has really booted again (a new boot id). A node Contabo says needs a reinstall instead (private_network_status) stops
+# the run with that advice. If the card has no address once it is there, the address Contabo assigned is set with
+# netplan. Nodes without private_ip are left alone.
 - name: Private network
   hosts: k3s_cluster
   become: true
@@ -32,6 +33,21 @@
           ansible.builtin.shell: "{{ find_card }}"
           register: before
           changed_when: false
+
+        # Contabo's status for the server in the network (Terraform reads it at every apply). A restart cannot help a
+        # server that needs a reinstall: say so instead of restarting it.
+        - name: The server does not need a reinstall first
+          ansible.builtin.assert:
+            that: >-
+              (before.stdout | from_json).nic != '' or (before.stdout | from_json).has_ip == 'yes'
+              or private_network_status | default('') not in ['reinstall', 'reinstallation failed']
+            fail_msg: >-
+              Contabo says {{ inventory_hostname }} must be REINSTALLED to join the private network (status
+              "{{ private_network_status }}"); a restart does not add its card. Reinstall it in the Contabo control
+              panel (Ubuntu 24.04, user {{ ansible_user }}, the SSH key Terraform stored there), wait until it
+              runs, then run the workflow again. This wipes it: its pods move to the other workers, and it joins the
+              cluster again.
+            quiet: true
 
         - name: Note the current boot
           ansible.builtin.command: cat /proc/sys/kernel/random/boot_id

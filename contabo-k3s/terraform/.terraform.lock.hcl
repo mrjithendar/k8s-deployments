@@ -6,6 +6,7 @@ provider "registry.terraform.io/ansible/ansible" {
   constraints = "~> 1.3"
   hashes = [
     "h1:jMCeY7CN0WhdPmSC9EgRc5FA70tnLAJp0HYUTcNsAfs=",
+    "h1:tMTidL2GY1pv+5L2O2MSTd85h0t/EW0v+NQa19HwnRk=",
     "zh:013e3e21ccfd254d3a3e7f2db97d5b5a5df0707120dfad91e76fed84b0322e7a",
     "zh:020e13bae6321f76e3012c2124af73ed335b053e85d3eb531cccdcf591fb1a75",
     "zh:10e4a44a3ad1a814e3ec152c5fbc207d29d46f8e5ec338de1ba4d67ba1b37a57",
@@ -23,23 +24,25 @@ provider "registry.terraform.io/ansible/ansible" {
   ]
 }
 
-provider "registry.terraform.io/ovh/ovh" {
-  version     = "2.26.0"
-  constraints = "~> 2.25"
+provider "registry.terraform.io/contabo/contabo" {
+  version     = "0.1.44"
+  constraints = "~> 0.1.44"
   hashes = [
-    "h1:ooIAyQS36BO7QshZo60qAZhEyuxf+4ViW/AezFVvtwQ=",
-    "zh:013956fc41c14a79acd0de1e7fede1a2151b54419a8185dd960d9de1152892dd",
-    "zh:1bd64109feb0a4ffe4e619a3681ff49c1a062ce9c17e8488654752d865bf4b92",
-    "zh:328c696a4f6c7e2b9ef470d90cdf3119366831cc542cba5ee3779a6b10c9d90a",
-    "zh:51a75f8efe0afaa97ef5735aab0c88b8ecb73d3456dcdec4b791ca4b7ba5d850",
-    "zh:51e9b13a7f8d5ba3e7ef9d7c25ea1d9689deb6e2e587e56afc615dc5107b852f",
-    "zh:81db34d15377413e1c8371a74957830ec50bbcaae2cde81dbb50b50882c0ea47",
-    "zh:ae5328aa9db1556dcb32295d33c5ea70fb887247c9099009015f5a26c159512d",
-    "zh:b11fb62c617847fa4c5e5f2a756cd0cfa34243c6bbdaef5005805345916582aa",
-    "zh:b3dcdadc0276559ae7faa7eec961e79e355a78ab26f66be5f6cd2b7cdd482f13",
-    "zh:b52023c1b4f3856914857db1a39458e13fd9848100250fed625e8d2c5d78a6c6",
-    "zh:c2a9a63ca280c85e26e849aa90caf740f1d7b033380d1971112259388997267c",
-    "zh:f5d391feb0b932c5aaf2828906ae2a01c3bed328107ec01dfb50a46d9c401ded",
-    "zh:f6a5d0bfc5c8731530d5d582c9f3964a4942ca4002dcd09b4f98bd52a2e304d3",
+    "h1:aml95knEW4J7IUXzV3IxkGVTl4U67dCpHCRGovOzNUw=",
+    "h1:oJR05p5Qz+rTDEcq0ohM5xAQbxy00IST+1Gv/sySp9I=",
+    "zh:17c8b6b22de03d0cb9f147d3c45b6ebef3bc9fa6529736dcc117955349826883",
+    "zh:19bcf3660ac7545103cf999e0066442f9d6350db9654e1496726520cef287246",
+    "zh:1e4159d6db6c9c0778c790c29d6c38c8a015ba4d8b153fabb26f030db40ba4df",
+    "zh:498f00d9f85e9de5b071aa2f2fd3e155b612f927a1fafbda338dbaa516be859a",
+    "zh:4a1aef50dffad5535f49f6ede05acf882ee5ae7dd5263f2f3f2bd492b46fded5",
+    "zh:4b0bba687504a82427d3a974ccb55760b535176cad62a0b1502906aab9421116",
+    "zh:7f0769f845a8fec2bb9a6816487b4d283e60ff2cc030ea64afdfb513c74aaf85",
+    "zh:8889c2c3422a86fde80b87ecf2b3fcb9dec19bf0b8194ee491c3c2be0226f078",
+    "zh:8c2b35ac6e2834b2f99f3092286afa912804295eefbae4e01316b0eb1a9c41ad",
+    "zh:93db4dcfa3bbef54199ba78c22318ef295df0629be85cf83a5868576cdd3de6a",
+    "zh:a1d240695b4d5761eaad9ff794b6215005e5c9f2a9a0b5f10d45ff8a5dc417d8",
+    "zh:d1d0ac68df62d788fa0cac270caa53d5036d87e9ac4ef00721ff3a9a99a5f917",
+    "zh:f645f290b5e45daedc1917e6616ec4580cf4db0327f14b28552486723276911e",
+    "zh:fe414de5a144f455796bdbd3151fb30d67ed7de4077c6e21c017ed087b5ae43b",
   ]
 }

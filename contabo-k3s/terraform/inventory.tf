@@ -1,9 +1,9 @@
 # The Ansible inventory, kept in this state: ../ansible/terraform_provider.yml (cloud.terraform.terraform_provider) reads
 # these resources, so there is no hosts file. Groups are the ones k3s-ansible expects: k3s_cluster > server, agent.
 locals {
-  # OVHcloud VPS have no private network: nodes reach each other on their public addresses, with pod traffic inside
-  # flannel's WireGuard tunnels. --node-name makes the Kubernetes node name the key in var.nodes (the VPS hostname
-  # is vps-xxxxxxxx), which ../ansible/drain-removed.yml relies on.
+  # No private network (Contabo sells one as an add-on): nodes reach each other on their public addresses, with pod
+  # traffic inside flannel's WireGuard tunnels. --node-name makes the Kubernetes node name the key in var.nodes (the
+  # server's hostname is vmiNNNNNN), which ../ansible/drain-removed.yml relies on.
   k3s_args = { for name, node in var.nodes : name => join(" ", concat(
     ["--node-name=${name}", "--node-external-ip=${local.ipv4[name]}"],
     node.role == "server" ? [

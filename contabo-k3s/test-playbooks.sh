@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CI only (.github/workflows/check-ovh-k3s.yml): installs ansible/requirements.yml, syntax-checks the playbooks and
+# CI only (.github/workflows/check-contabo-k3s.yml): installs ansible/requirements.yml, syntax-checks the playbooks and
 # runs prepare.yml for real against THIS machine's firewall and SSH settings, with made-up other nodes, to check
 # which rules it adds and deletes. Needs a throwaway Ubuntu machine with passwordless sudo.
 set -euo pipefail

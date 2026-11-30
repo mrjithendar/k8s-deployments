@@ -1,0 +1,141 @@
+# k3s on Contabo VPS
+
+One small control-plane node and any number of workers on Contabo VPS, driven by one variables file. Terraform
+orders the servers and records them as the Ansible inventory; Ansible installs the firewall and k3s. There is no
+hosts file.
+
+> **Status: not applied yet.** No server has been ordered, and nothing here has run against Contabo's API. Run a
+> plan and read it before the first apply.
+
+## Add or remove a node
+
+Edit [`terraform/nodes.auto.tfvars`](terraform/nodes.auto.tfvars):
+
+```hcl
+nodes = {
+  master-1 = { role = "server", plan = "V153" } # Cloud VPS 4
+  worker-1 = { role = "agent", plan = "V155" }  # Cloud VPS 8
+  worker-2 = { role = "agent", plan = "V155" }
+  worker-3 = { role = "agent", plan = "V155" }
+}
+region = "IND"
+period = 1
+```
+
+Then deploy: [from GitHub](#from-github) (after merging), or from your machine:
+
+```bash
+./reconcile.sh --plan   # what would be ordered or cancelled; changes nothing
+./reconcile.sh          # do it (Terraform asks before applying; --yes skips the question)
+```
+
+The key is the Kubernetes node name. `reconcile.sh` runs, in order:
+
+1. **Drain** (`ansible/drain-removed.yml`): workers in the cluster that are no longer in the file are drained,
+   k3s is uninstalled from them, and they are deleted from the cluster. Control-plane nodes are never drained.
+2. **`terraform apply`**: orders a server for each new entry and cancels the server of each removed one.
+3. **Firewall** (`ansible/prepare.yml`): SSH by key only, and ufw on every node with the node-to-node ports open to
+   the current node list only. Rules of removed nodes and old administrator ranges are deleted.
+4. **k3s** (`k3s.orchestration.site` from [k3s-ansible](https://github.com/k3s-io/k3s-ansible)): idempotent, so
+   existing nodes are left alone and new ones join.
+5. **Check** (`ansible/verify.yml`): every node in the file is Ready.
+
+## How Contabo differs
+
+- **Removing a server cancels it.** Contabo keeps it running, and billed, until its contract ends. That is why the
+  drain step uninstalls k3s from it: otherwise its agent would register the node again.
+- **Contract term.** `period` is 1, 12 or 24 months for new servers. Longer terms cost less a month and are paid
+  for to the end, even after the server is removed from the file.
+- **Plans and regions cannot change in place.** Editing a node's `plan` or the `region` changes nothing on existing
+  servers (Terraform warns). To resize or move a node, add one under a new name, apply, remove the old one, apply.
+- **No reinstalls by accident.** Changing the image, SSH key or login would reinstall (wipe) every server, so
+  Terraform applies them to new servers only. A new SSH key reaches existing servers only if you install it.
+- **Servers bought in the control panel** can be taken over: add `instance_id = "<id>"` to the node's entry. The
+  server is reinstalled with the image and key here.
+
+## From GitHub
+
+[`create-contabo-k3s.yml`](../.github/workflows/create-contabo-k3s.yml) (**Actions → Create Contabo k3s**) runs
+only when started by hand on `master`. `plan` changes nothing; `apply` orders paid servers. It refuses to cancel a
+server unless `allow_cancel` is ticked. This repository is public, so the run logs hide addresses and ids: take them
+from the Contabo control panel.
+
+### Once: environment and secrets
+
+```bash
+R=mrjithendar/k8s-deployments
+# Environment contabo-k3s, usable from master only.
+gh api -X PUT repos/$R/environments/contabo-k3s \
+  -F 'deployment_branch_policy[protected_branches]=false' -F 'deployment_branch_policy[custom_branch_policies]=true'
+gh api -X POST repos/$R/environments/contabo-k3s/deployment-branch-policies -f name=master
+```
+
+| Secret of environment `contabo-k3s` | Value |
+|---|---|
+| `CONTABO_CLIENT_ID`, `CONTABO_CLIENT_SECRET` | Contabo Customer Control Panel → Account → Security (API). |
+| `CONTABO_API_USER`, `CONTABO_API_PASSWORD` | Same page: the API user (your login email) and the API password you set there. |
+| `K3S_TOKEN` | Any long random string. Keep a copy, and never change it once the cluster exists. |
+| `SSH_PRIVATE_KEY` | A private key **without a passphrase**. New servers get its public half; Ansible logs in with it. |
+| `ADMIN_CIDRS` | Optional but advised: your address, e.g. `203.0.113.4/32` (comma separated). Unset, the Kubernetes API is open to the internet. |
+
+Set one with `gh secret set NAME --env contabo-k3s -R $R` (it asks for the value), or in **Settings → Environments
+→ contabo-k3s**. The AWS role for the state is the existing variable `MK4_TERRAFORM_ROLE_ARN`; the workflow limits
+its session to this cluster's state object.
+
+### kubectl access
+
+The workflow keeps no kubeconfig (a public repository's artifacts can be downloaded). Copy it from the server, into
+its own file:
+
+```bash
+(umask 077; ssh -i ~/.ssh/<key> root@<server-address> cat /etc/rancher/k3s/k3s.yaml \
+  | sed 's/127.0.0.1/<server-address>/; s/: default$/: contabo-k3s/' > ~/.kube/contabo-k3s.yaml)
+KUBECONFIG=~/.kube/contabo-k3s.yaml kubectl get nodes
+```
+
+## Running from your own machine
+
+| Need | How |
+|---|---|
+| Tools | `terraform` (1.10+), `ansible-playbook` (2.16+) with Python `netaddr`, `jq`. The collections in `ansible/requirements.yml` are installed by `reconcile.sh`. |
+| Contabo API | `CNTB_OAUTH2_CLIENT_ID`, `CNTB_OAUTH2_CLIENT_SECRET`, `CNTB_OAUTH2_USER`, `CNTB_OAUTH2_PASS` in the environment (the four values above). |
+| State | AWS credentials for the S3 bucket in `terraform/_versions.tf` (key `terraform/contabo-k3s.tfstate`). |
+| Join secret | `export K3S_TOKEN=...`, the same value as the workflow's secret. |
+| SSH | The key loaded (`ssh-add ~/.ssh/<key>`) and `export TF_VAR_ssh_public_key="$(ssh-keygen -y -f ~/.ssh/<key>)"`. |
+| Access | `export ADMIN_CIDRS=203.0.113.4/32`, the same value as the secret: each run sets the API rules to what it was given. |
+
+This run also adds a `k3s-ansible` context to your kubeconfig and makes it current.
+
+## What to know
+
+- **Plans.** `plan` is a Contabo product id; the table is under "Create a new instance" at
+  [api.contabo.com](https://api.contabo.com/). V153 is Cloud VPS 4 (4 vCPU, 8 GB RAM, 100 GB SSD); V155 is Cloud
+  VPS 8 (8 vCPU, 24 GB RAM, 300 GB SSD). The NVMe variants are the Cloud VPS Plus plans (V159 to V164).
+- **Image.** `image_id` is Contabo's standard Ubuntu 24.04 image (`ubuntu-24.04` in `cntb get images`).
+- **Network.** No private network (Contabo sells one as an add-on). Nodes use their public addresses; pod traffic
+  runs inside flannel's WireGuard tunnels (`--flannel-backend=wireguard-native`), and ufw limits the node ports to the
+  nodes. k3s-ansible's own firewall rules are off (`manage_firewall: false`): they open those ports to everyone.
+- **SSH** is open to the internet, keys only, because GitHub's runners have no fixed address. Ansible logs in as
+  `root` (`ssh_user`).
+- **Load balancing.** Contabo has no managed load balancer here. k3s's ServiceLB publishes the edge on ports 80 and
+  443 of every worker (only workers carry its node label); put `terraform output worker_ips` behind proxied
+  Cloudflare records. Traefik is disabled: this repository installs its own edge. This repository's gateway expects a
+  PROXY protocol header, which nothing adds here, so it needs its own settings before it can serve traffic.
+- **One control-plane node.** If it is down, running workloads keep serving but nothing is rescheduled. Back up
+  `/var/lib/rancher/k3s/server` on it. The variables refuse zero or several servers.
+- **Removing a worker** needs the cluster to have room for its pods; the drain waits five minutes per node and the
+  run stops if it cannot finish, before anything is cancelled.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `terraform/nodes.auto.tfvars` | The node list, region, contract term and image. The only file to edit day to day. |
+| `terraform/nodes.tf` | One `contabo_instance` per node, the SSH key secret, and the plan/region drift check. |
+| `terraform/inventory.tf` | `ansible_host` / `ansible_group` resources: the inventory, with each node's k3s arguments. |
+| `terraform/tests/` | `terraform test` with mock providers. |
+| `ansible/terraform_provider.yml` | Dynamic inventory that reads those resources from the Terraform state. |
+| `ansible/prepare.yml`, `ansible/drain-removed.yml`, `ansible/verify.yml` | SSH and firewall; drain and k3s removal of removed workers; check that the nodes are Ready. |
+| `ansible/group_vars/k3s_cluster.yml` | k3s version, join secret and `ADMIN_CIDRS` (from the environment), `ssh_cidrs`. |
+| `reconcile.sh` | The five steps above. `--help` lists what it needs. |
+| `test-playbooks.sh` | Pull-request test of the playbooks and firewall rules, on a throwaway runner. |

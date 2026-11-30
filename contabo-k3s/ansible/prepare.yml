@@ -1,7 +1,7 @@
 # SSH settings and host firewall for every node, before k3s is installed. The nodes talk over public addresses, so the
 # node-to-node ports are open to the other nodes only. This playbook owns the SSH, API and node-to-node rules: it adds
 # what ssh_cidrs, admin_cidrs and the inventory ask for, then deletes those that no longer apply (a removed node's
-# address, which OVHcloud gives to someone else; an administrator range that changed).
+# address, which the provider gives to someone else; an administrator range that changed).
 - name: Prepare the nodes
   hosts: k3s_cluster
   become: true
@@ -21,7 +21,7 @@
       ansible.builtin.wait_for_connection:
         timeout: 600
 
-    # OVHcloud emails a password for each new server. This play has connected with a key, so passwords can go.
+    # A new server may still accept its root password. This play has connected with a key, so passwords can go.
     # The file sorts before cloud-init's: sshd keeps the first value it reads.
     - name: Turn off SSH password login
       ansible.builtin.copy:

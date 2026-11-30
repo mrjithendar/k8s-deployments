@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Make the OVHcloud k3s cluster match ovh-k3s/terraform/nodes.auto.tfvars:
-# drain removed workers -> terraform apply (orders / terminates VPS) -> firewall -> k3s on every node -> check.
+# Make the Contabo k3s cluster match contabo-k3s/terraform/nodes.auto.tfvars:
+# drain removed workers (and uninstall k3s from them) -> terraform apply (orders / cancels VPS) -> firewall -> k3s on
+# every node -> check.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 TF="$ROOT/terraform"
@@ -8,18 +9,19 @@ ANSIBLE="$ROOT/ansible"
 
 usage() {
   cat <<'USAGE'
-Usage: ovh-k3s/reconcile.sh [--plan] [--yes]
+Usage: contabo-k3s/reconcile.sh [--plan] [--yes]
 
-  --plan   Show the Terraform plan and stop. Nothing is drained, ordered or terminated.
+  --plan   Show the Terraform plan and stop. Nothing is drained, ordered or cancelled.
   --yes    Apply without Terraform's confirmation prompt.
 
-Edit ovh-k3s/terraform/nodes.auto.tfvars, then run this. Needs terraform, ansible-playbook (with Python netaddr)
-and jq, plus:
-  OVH_ENDPOINT, OVH_APPLICATION_KEY, OVH_APPLICATION_SECRET, OVH_CONSUMER_KEY   OVHcloud API
-  AWS credentials                                                               the S3 state
-  K3S_TOKEN                                                                     the cluster join secret
-  ADMIN_CIDRS (optional)                                                        who may reach the Kubernetes API
-Applying orders and terminates paid servers, and the load balancer if load_balancer is set.
+Edit contabo-k3s/terraform/nodes.auto.tfvars, then run this. Needs terraform, ansible-playbook (with Python
+netaddr) and jq, plus:
+  CNTB_OAUTH2_CLIENT_ID, CNTB_OAUTH2_CLIENT_SECRET, CNTB_OAUTH2_USER, CNTB_OAUTH2_PASS   Contabo API
+  TF_VAR_ssh_public_key         the public half of the key loaded in ssh-agent (ssh-keygen -y -f <key>)
+  AWS credentials               the S3 state
+  K3S_TOKEN                     the cluster join secret
+  ADMIN_CIDRS (optional)        who may reach the Kubernetes API
+Applying orders paid servers, and cancels removed ones (billed until their contract ends).
 USAGE
 }
 
@@ -45,6 +47,7 @@ if $plan_only; then
 fi
 
 : "${K3S_TOKEN:?Set K3S_TOKEN (the cluster join secret).}"
+: "${TF_VAR_ssh_public_key:?Set TF_VAR_ssh_public_key (ssh-keygen -y -f <private key>).}"
 
 # The names wanted after this run, from the variables rather than the state (the state still lists removed nodes).
 desired="$(echo 'jsonencode(keys(var.nodes))' | terraform -chdir="$TF" console | jq -c 'fromjson')"

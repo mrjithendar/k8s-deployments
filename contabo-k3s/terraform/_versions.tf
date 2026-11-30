@@ -1,6 +1,7 @@
-# k3s nodes on Contabo VPS, one per entry of var.nodes (nodes.auto.tfvars), and the Ansible inventory that
-# ../ansible reads from this state (inventory.tf). Separate from minikube-infrastructure/ (Helm releases): own state.
-# Applying ORDERS and CANCELS paid servers. Run through ../reconcile.sh, which drains removed nodes first.
+# k3s nodes on Contabo VPS, the servers in the Contabo account whose plans var.plans lists (nodes.tf), and the Ansible
+# inventory that ../ansible reads from this state (inventory.tf). Separate from minikube-infrastructure/ (Helm
+# releases): own state. Applying REINSTALLS servers new to the cluster and CANCELS servers that left it. Run through
+# ../reconcile.sh, which drains removed nodes first.
 terraform {
   required_version = ">= 1.10, < 2.0"
   required_providers {
@@ -17,6 +18,11 @@ terraform {
     ansible = {
       source  = "ansible/ansible"
       version = "~> 1.3"
+    }
+    # data "external" "servers": the servers in the Contabo account (../discover-nodes.sh).
+    external = {
+      source  = "hashicorp/external"
+      version = "~> 2.3"
     }
   }
 

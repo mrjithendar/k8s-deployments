@@ -9,7 +9,7 @@ resource "contabo_private_network" "k3s" {
   name         = "${var.cluster_name}-k3s"
   description  = local.cf_description
   region       = var.region
-  instance_ids = [for name, node in var.nodes : tonumber(contabo_instance.node[name].id) if node.role != "lb"]
+  instance_ids = [for name, node in local.nodes : tonumber(contabo_instance.node[name].id) if node.role != "lb"]
 
   lifecycle {
     postcondition {
@@ -23,7 +23,7 @@ resource "contabo_private_network" "k3s" {
 locals {
   # k3s node name => its private IPv4 and prefix length (null until Contabo reports one).
   private_ip = var.private_network ? {
-    for name, node in var.nodes : name => try(one([
+    for name, node in local.nodes : name => try(one([
       for member in contabo_private_network.k3s[0].instances : {
         ip     = member.private_ip_config[0].v4[0].ip
         prefix = member.private_ip_config[0].v4[0].netmask_cidr

@@ -1,11 +1,12 @@
-# Before terraform apply: take every worker that is in the cluster but no longer in var.nodes out of it, while its
-# server still exists. desired_nodes is the list of names in nodes.auto.tfvars (reconcile.sh). Control-plane nodes
-# are never touched. With no state yet (first run) the server group is empty and nothing runs.
+# Before terraform apply: take every worker that is in the cluster but no longer a node out of it, while its server
+# still exists. desired_nodes is the plan's list of k3s nodes (reconcile.sh). Control-plane nodes are never touched.
+# With no state yet (first run) the server group is empty and nothing runs.
 # Contabo only CANCELS a removed server: it keeps running until its contract ends, so k3s is uninstalled from it,
 # or its agent would register the node again.
-# current_addresses (reconcile.sh, optional): node name -> public address as Contabo reports it now. The inventory has
-# the addresses of the last apply, and this runs before the apply that updates them.
-- name: Drain workers removed from nodes.auto.tfvars
+# current_addresses (reconcile.sh, optional): node name -> public address as Contabo reports it now (the plan's
+# refreshed state). The inventory has the addresses of the last apply, and this runs before the apply that updates
+# them.
+- name: Drain workers that left the cluster
   hosts: server
   become: true
   gather_facts: false

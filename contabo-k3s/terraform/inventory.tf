@@ -4,9 +4,9 @@
 locals {
   # Without var.private_network, nodes reach each other on their public addresses; with it, on their private ones.
   # Either way pod traffic between nodes runs inside flannel's WireGuard tunnels, and --node-external-ip keeps the
-  # public address for ServiceLB's 80/443. --node-name makes the Kubernetes node name the key in var.nodes (the
+  # public address for ServiceLB's 80/443. --node-name makes the Kubernetes node name the key in local.nodes (the
   # server's hostname is vmiNNNNNN), which ../ansible/drain-removed.yml relies on.
-  k3s_args = { for name, node in var.nodes : name => join(" ", concat(
+  k3s_args = { for name, node in local.nodes : name => join(" ", concat(
     ["--node-name=${name}", "--node-external-ip=${local.ipv4[name]}"],
     var.private_network ? ["--node-ip=${local.private_ip[name].ip}"] : [],
     node.role == "server" ? concat(
@@ -27,7 +27,7 @@ locals {
 }
 
 resource "ansible_host" "node" {
-  for_each = var.nodes
+  for_each = local.nodes
 
   name   = each.key
   groups = [each.value.role]

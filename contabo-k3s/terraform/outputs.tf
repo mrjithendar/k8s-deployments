@@ -1,11 +1,16 @@
 output "nodes" {
   description = "Each node's role, Contabo instance id, public IPv4 and (with var.private_network) private IPv4."
-  value = { for name, node in var.nodes : name => {
+  value = { for name, node in local.nodes : name => {
     role        = node.role
     instance_id = contabo_instance.node[name].id
     ipv4        = local.ipv4[name]
     private_ip  = try(local.private_ip[name].ip, null)
   } }
+}
+
+output "k3s_nodes" {
+  description = "Names of the k3s nodes (every node but HAProxy's), known when planning: ../reconcile.sh drains the others."
+  value       = sort([for name, node in local.nodes : name if node.role != "lb"])
 }
 
 output "worker_ips" {

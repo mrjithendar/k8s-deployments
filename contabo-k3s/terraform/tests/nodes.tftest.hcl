@@ -38,19 +38,27 @@ mock_provider "cloudflare" {
 
 mock_provider "ansible" {}
 
+# The servers ../discover-nodes.sh would find. Each is instance 101, the id every mocked contabo_instance gets.
+mock_provider "external" {
+  mock_data "external" {
+    defaults = {
+      result = {
+        master-1 = "{\"instance_id\":\"101\",\"role\":\"server\"}"
+        worker-1 = "{\"instance_id\":\"101\",\"role\":\"agent\"}"
+        worker-2 = "{\"instance_id\":\"101\",\"role\":\"agent\"}"
+        lb-1     = "{\"instance_id\":\"101\",\"role\":\"lb\"}"
+      }
+    }
+  }
+}
+
 # Every variable is set here: terraform test also reads nodes.auto.tfvars, whose real values must not change the tests.
 variables {
-  nodes = {
-    master-1 = { role = "server", plan = "V153" }
-    worker-1 = { role = "agent", plan = "V155" }
-    worker-2 = { role = "agent", instance_id = "201234567" }
-    lb-1     = { role = "lb", plan = "V153" }
-  }
+  plans           = { V153 = "server", V166 = "agent", V155 = "lb" }
   load_balancer   = "haproxy"
   cloudflare      = null
   private_network = false
   region          = "IND"
-  period          = 1
   image_id        = "d64d5c6c-9dda-4e38-8174-0ee282474d8a"
   ssh_public_key  = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA0000000000000000000000000000000000000000000"
 }
@@ -59,22 +67,27 @@ run "servers_and_inventory" {
   command = apply
 
   assert {
-    condition = (contabo_instance.node["master-1"].product_id == "V153"
-    && contabo_instance.node["worker-1"].product_id == "V155" && contabo_instance.node["lb-1"].product_id == "V153")
-    error_message = "Each ordered node gets its own plan."
+    condition = (data.external.servers.query.region == "IND" && data.external.servers.query.cluster == "jithendar"
+    && jsondecode(data.external.servers.query.plans) == { V153 = "server", V166 = "agent", V155 = "lb" })
+    error_message = "discover-nodes.sh is asked for the servers of the region, with each plan's role."
   }
   assert {
-    condition = alltrue([for i in contabo_instance.node : i.region == "IND" && i.period == 1
-    && i.default_user == "root" && i.image_id == "d64d5c6c-9dda-4e38-8174-0ee282474d8a"])
-    error_message = "Region, term, login and image apply to every server."
+    condition = (sort(keys(contabo_instance.node)) == tolist(["lb-1", "master-1", "worker-1", "worker-2"])
+    && alltrue([for i in contabo_instance.node : i.existing_instance_id == "101"]))
+    error_message = "Every server found is taken over by its instance id."
+  }
+  assert {
+    condition = alltrue([for name, i in contabo_instance.node : i.display_name == "jithendar-${name}"
+    && i.region == "IND" && i.default_user == "root" && i.image_id == "d64d5c6c-9dda-4e38-8174-0ee282474d8a"])
+    error_message = "Each server gets its node name as display name (the name sticks to it), the login and the image."
   }
   assert {
     condition     = alltrue([for i in contabo_instance.node : i.ssh_keys == tolist([4242])])
     error_message = "Every server gets the SSH key secret."
   }
   assert {
-    condition     = contabo_instance.node["worker-2"].existing_instance_id == "201234567"
-    error_message = "instance_id takes over a server bought in the control panel."
+    condition     = output.k3s_nodes == tolist(["master-1", "worker-1", "worker-2"])
+    error_message = "k3s_nodes lists every node but HAProxy's."
   }
   assert {
     condition = (ansible_host.node["worker-1"].variables.ansible_host == "192.0.2.10"
@@ -212,13 +225,16 @@ run "cloudflare_load_balancing" {
 
 run "haproxy_needs_an_lb_node" {
   command = plan
-  variables {
-    nodes = {
-      master-1 = { role = "server", plan = "V153" }
-      worker-1 = { role = "agent", plan = "V155" }
+  override_data {
+    target = data.external.servers
+    values = {
+      result = {
+        master-1 = "{\"instance_id\":\"101\",\"role\":\"server\"}"
+        worker-1 = "{\"instance_id\":\"101\",\"role\":\"agent\"}"
+      }
     }
   }
-  expect_failures = [var.load_balancer]
+  expect_failures = [data.external.servers]
 }
 
 run "cloudflare_needs_its_settings" {
@@ -229,40 +245,58 @@ run "cloudflare_needs_its_settings" {
   expect_failures = [var.load_balancer]
 }
 
-run "placeholder_instance_id_is_refused" {
+run "exactly_one_control_plane" {
   command = plan
-  variables {
-    nodes = {
-      master-1 = { role = "server", plan = "V153" }
-      worker-1 = { role = "agent", instance_id = "TODO" }
-      lb-1     = { role = "lb", plan = "V153" }
+  override_data {
+    target = data.external.servers
+    values = {
+      result = {
+        master-1 = "{\"instance_id\":\"101\",\"role\":\"server\"}"
+        master-2 = "{\"instance_id\":\"102\",\"role\":\"server\"}"
+        lb-1     = "{\"instance_id\":\"101\",\"role\":\"lb\"}"
+      }
     }
   }
-  expect_failures = [var.nodes]
+  expect_failures = [data.external.servers]
 }
 
-run "server_name_is_not_an_instance_id" {
+run "no_control_plane_is_refused" {
   command = plan
-  variables {
-    nodes = {
-      master-1 = { role = "server", plan = "V153" }
-      worker-1 = { role = "agent", instance_id = "vmi1234567" }
-      lb-1     = { role = "lb", plan = "V153" }
+  override_data {
+    target = data.external.servers
+    values = {
+      result = {
+        worker-1 = "{\"instance_id\":\"101\",\"role\":\"agent\"}"
+        lb-1     = "{\"instance_id\":\"101\",\"role\":\"lb\"}"
+      }
     }
   }
-  expect_failures = [var.nodes]
+  expect_failures = [data.external.servers]
 }
 
-run "node_needs_plan_or_instance_id" {
+# The earlier runs applied worker-1 as server 101. Now another server carries that name: the plan stops.
+run "a_name_keeps_its_server" {
   command = plan
-  variables {
-    nodes = {
-      master-1 = { role = "server", plan = "V153" }
-      worker-1 = { role = "agent" }
-      lb-1     = { role = "lb", plan = "V153" }
+  override_data {
+    target = data.external.servers
+    values = {
+      result = {
+        master-1 = "{\"instance_id\":\"101\",\"role\":\"server\"}"
+        worker-1 = "{\"instance_id\":\"102\",\"role\":\"agent\"}"
+        worker-2 = "{\"instance_id\":\"101\",\"role\":\"agent\"}"
+        lb-1     = "{\"instance_id\":\"101\",\"role\":\"lb\"}"
+      }
     }
   }
-  expect_failures = [var.nodes]
+  expect_failures = [contabo_instance.node]
+}
+
+run "plans_are_checked" {
+  command = plan
+  variables {
+    plans = { V153 = "master", cloud-vps-6 = "agent" }
+  }
+  expect_failures = [var.plans]
 }
 
 run "unknown_region_is_refused" {
@@ -271,14 +305,6 @@ run "unknown_region_is_refused" {
     region = "SYD"
   }
   expect_failures = [var.region]
-}
-
-run "unknown_term_is_refused" {
-  command = plan
-  variables {
-    period = 3
-  }
-  expect_failures = [var.period]
 }
 
 run "public_key_is_checked" {

@@ -9,8 +9,8 @@
 # Records for the hostname that were not made here (another cluster's, say) are left alone: with "dns" they stay in
 # the rotation beside the workers until they are deleted at Cloudflare.
 locals {
-  lb_node = one([for name, node in var.nodes : name if node.role == "lb"])
-  workers = sort([for name, node in var.nodes : name if node.role == "agent"])
+  lb_node = one([for name, node in local.nodes : name if node.role == "lb"])
+  workers = sort([for name, node in local.nodes : name if node.role == "agent"])
   # The nodes whose addresses get an A record for the hostname, one record each.
   cf_record = var.cloudflare == null ? [] : (
     var.load_balancer == "dns" ? local.workers :

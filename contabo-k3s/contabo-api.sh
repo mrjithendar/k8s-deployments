@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Sourced by instance-ids.sh and restart-instance.sh: calls to the Contabo API with the CNTB_* credentials
+# Sourced by discover-nodes.sh and restart-instance.sh: calls to the Contabo API with the CNTB_* credentials
 # (CNTB_OAUTH2_CLIENT_ID, CNTB_OAUTH2_CLIENT_SECRET, CNTB_OAUTH2_USER, CNTB_OAUTH2_PASS: the values of the workflow's
 # CONTABO_* secrets). Credentials and the token travel on stdin and in a header file, never on a command line another
 # user of the machine could read. Needs curl, jq and uuidgen.

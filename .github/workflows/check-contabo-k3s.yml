@@ -3,7 +3,7 @@ name: Check Contabo k3s
 # Pull requests touching contabo-k3s/: Terraform format, validate and test with mock providers (no backend, no Contabo
 # or AWS access: this repository is public, so pull request code never gets credentials), the scripts parse, and the
 # playbooks run as far as they can without servers (the firewall one for real, on the runner itself).
-# Nothing here orders a server. Applying is create-contabo-k3s.yml or contabo-k3s/reconcile.sh, started by a person.
+# Nothing here touches a server. Applying is create-contabo-k3s.yml or contabo-k3s/reconcile.sh, started by a person.
 on:
   workflow_dispatch:
   pull_request:
@@ -51,10 +51,10 @@ jobs:
         run: |
           bash -n contabo-k3s/reconcile.sh
           bash contabo-k3s/reconcile.sh --help > /dev/null
-          bash -n contabo-k3s/instance-ids.sh
+          bash -n contabo-k3s/discover-nodes.sh
 
-      - name: instance-ids.sh against a fake Contabo API
-        run: bash contabo-k3s/test-instance-ids.sh
+      - name: discover-nodes.sh and restart-instance.sh against a fake Contabo API
+        run: bash contabo-k3s/test-contabo-scripts.sh
 
   playbooks:
     runs-on: ubuntu-24.04-arm

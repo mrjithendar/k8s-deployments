@@ -1,9 +1,12 @@
 name: Create Contabo k3s
 
-# Makes the Contabo k3s cluster match contabo-k3s/terraform/nodes.auto.tfvars. By hand only, from master:
-#   plan    shows what would be ordered or cancelled; changes nothing
-#   apply   runs contabo-k3s/reconcile.sh (drain, terraform apply, firewall, k3s, check). ORDERS PAID SERVERS.
-# A removed server is CANCELLED: Contabo keeps it running, and billed, until its contract ends.
+# Makes the Contabo k3s cluster match the servers in the Contabo account: the ones in the region of
+# contabo-k3s/terraform/nodes.auto.tfvars whose plan is listed there (that file says how to add or remove one).
+# By hand only, from master:
+#   plan    shows which servers would be taken over or cancelled; changes nothing
+#   apply   runs contabo-k3s/reconcile.sh on that plan (drain, terraform apply, firewall, k3s, check)
+# A server new to the cluster is REINSTALLED. A server that left it is CANCELLED: Contabo keeps it running, and billed,
+# until its contract ends.
 #
 # Secrets of environment contabo-k3s (contabo-k3s/README.md, "From GitHub"):
 #   CONTABO_CLIENT_ID, CONTABO_CLIENT_SECRET, CONTABO_API_USER, CONTABO_API_PASSWORD   Contabo API
@@ -12,8 +15,8 @@ name: Create Contabo k3s
 #   ADMIN_CIDRS       optional: who may reach the Kubernetes API, e.g. 203.0.113.4/32 (unset: everyone)
 #   CLOUDFLARE_API_TOKEN   only when cloudflare is set in nodes.auto.tfvars (the hostname of the web apps)
 # load_balancer in nodes.auto.tfvars picks Cloudflare round-robin DNS, Cloudflare Load Balancing or HAProxy.
-# Servers bought in the control panel can be named there by their vmiNNNNNNN name: the run looks up their instance ids.
-# Nothing needs to run on a workstation: edit nodes.auto.tfvars (on github.com is fine), then start this workflow.
+# Nothing needs to run on a workstation: buy or rename servers in the Contabo control panel, edit nodes.auto.tfvars
+# on github.com if need be, then start this workflow.
 # State: AWS role MK4_TERRAFORM_ROLE_ARN through GitHub OIDC, narrowed below to this cluster's state and lock.
 #
 # This repository is public, and so are its run logs: addresses and Contabo ids are masked (env REDACT).
@@ -21,27 +24,27 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: plan only shows the changes; apply ORDERS PAID SERVERS
+        description: plan only shows the changes; apply makes them
         type: choice
         options: [plan, apply]
         default: plan
+      allow_new_servers:
+        description: Let apply take over servers new to the cluster (they are REINSTALLED)
+        type: boolean
+        default: false
       allow_cancel:
-        description: Let apply cancel servers (a node removed from nodes.auto.tfvars, or replaced)
+        description: Let apply cancel servers that left the cluster
         type: boolean
         default: false
       allow_dns_takeover:
         description: Let apply point a hostname that already has DNS records elsewhere at this cluster
         type: boolean
         default: false
-      replace:
-        description: Servers to rebuild, by node name, comma separated (e.g. master-1). Cancelled and ordered again with today's region and plan; needs allow_cancel
-        type: string
-        default: ''
 
 permissions:
   contents: read
 
-# Never cancel a running apply: a server could be ordered and not recorded in the state.
+# Never cancel a running apply: a server could be taken over and not recorded in the state.
 concurrency:
   group: terraform-contabo-k3s
   cancel-in-progress: false
@@ -61,9 +64,10 @@ jobs:
     env:
       TF_IN_AUTOMATION: 'true'
       TF_INPUT: 'false'
-      # sed program for every line Terraform and Ansible print: IPv4, global IPv6, Contabo host names, [id=...], and
-      # Cloudflare account, zone and object ids (32 hex digits).
-      REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/\[id=[^]]*\]/[id=hidden]/g; s/[0-9a-f]{32}/<hidden>/g'
+      # sed program for every line Terraform and Ansible print: IPv4, global IPv6, Contabo host names, [id=...],
+      # Contabo instance ids (9 or 10 digits, the host name's number behind a prefix), and Cloudflare account, zone and
+      # object ids (32 hex digits).
+      REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/\[id=[^]]*\]/[id=hidden]/g; s/\b[0-9]{9,10}\b/<id>/g; s/[0-9a-f]{32}/<hidden>/g'
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -147,54 +151,44 @@ jobs:
           CNTB_OAUTH2_USER: ${{ secrets.CONTABO_API_USER }}
           CNTB_OAUTH2_PASS: ${{ secrets.CONTABO_API_PASSWORD }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          REPLACE_NODES: ${{ inputs.replace }}
         run: |
           set -euo pipefail
           umask 077
           tf() { terraform -chdir=contabo-k3s/terraform "$@"; }
-          replace=()
-          IFS=', ' read -r -a replace_names <<<"$REPLACE_NODES"
-          for name in ${replace_names[@]+"${replace_names[@]}"}; do
-            [[ "$name" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || { echo "::error::Not a node name in replace: $name"; exit 1; }
-            replace+=("-replace=contabo_instance.node[\"$name\"]")
-          done
-          # vmiNNNNNNN names in instance_id become instance ids (in this runner's copy of the file only).
-          bash contabo-k3s/instance-ids.sh --resolve contabo-k3s/terraform/nodes.auto.tfvars 2>&1 | sed -u -E "$REDACT"
           tf init -input=false -no-color
-          tf plan -input=false -no-color -lock-timeout=5m ${replace[@]+"${replace[@]}"} -out="$RUNNER_TEMP/tfplan" 2>&1 \
-            | sed -u -E "$REDACT"
+          # The plan reads the servers from the Contabo account (contabo-k3s/discover-nodes.sh). The apply step applies
+          # this very plan, so the checks below hold for what is applied.
+          tf plan -input=false -no-color -lock-timeout=5m -out="$RUNNER_TEMP/tfplan" 2>&1 | sed -u -E "$REDACT"
           tf show -json "$RUNNER_TEMP/tfplan" > "$RUNNER_TEMP/plan.json"
           servers() {
-            # A server taken over by instance_id is created in Terraform's terms, but not bought.
             jq -r --arg action "$1" '[.resource_changes[]? | select(.type == "contabo_instance" and .mode == "managed"
-              and (.change.actions | index($action)))
-              | .index + (if $action == "create" and ((.change.after.existing_instance_id // "") != "") then " (take over)"
-                          else "" end)] | join(", ")' "$RUNNER_TEMP/plan.json"
+              and (.change.actions | index($action))) | .index] | join(", ")' "$RUNNER_TEMP/plan.json"
           }
-          # Rebuilding a server taken over by instance_id would cancel it and then take the same server over again.
-          adopted="$(jq -r '[.resource_changes[]? | select(.type == "contabo_instance" and .mode == "managed"
-            and (.change.actions | index("delete")) and ((.change.before.existing_instance_id // "") != "")
-            and (.change.actions | index("create"))) | .index] | join(", ")' "$RUNNER_TEMP/plan.json")"
-          [[ -z "$adopted" ]] || { echo "::error::$adopted was bought in the control panel (instance_id): replace cannot rebuild it. Reinstall it in the panel instead."; exit 1; }
-          # Replacing a server with a take-over of that same server would cancel it and keep using it until it ends.
-          same="$(jq -r '[.resource_changes[]? | select(.type == "contabo_instance" and .mode == "managed"
-            and (.change.actions | index("delete")) and (.change.actions | index("create"))
-            and ((.change.after.existing_instance_id // "") == (.change.before.id // "-"))) | .index] | join(", ")' "$RUNNER_TEMP/plan.json")"
-          [[ -z "$same" ]] || { echo "::error::$same: instance_id names the server being replaced, so it would be cancelled and taken over again. Put the new server's name in instance_id."; exit 1; }
-          order="$(servers create)"
+          # A server cancelled under one node name and taken over under another (its display name changed to another
+          # node's) would be wiped, then kept until its contract ends.
+          same="$(jq -r '[.resource_changes[]? | select(.type == "contabo_instance" and .mode == "managed")] as $c
+            | [$c[] | select(.change.actions | index("delete")) | .change.before.id] as $cancelled
+            | [$c[] | select((.change.actions | index("create"))
+                and ((.change.after.existing_instance_id // "") as $id | any($cancelled[]; . == $id)))
+              | .index] | join(", ")' "$RUNNER_TEMP/plan.json")"
+          [[ -z "$same" ]] || { echo "::error::$same: this server would be cancelled under its old node name and taken over again under this one. Give it back its display name in the Contabo control panel."; exit 1; }
+          adopt="$(servers create)"
           cancel="$(servers delete)"
           cloudflare="$(jq -r '[.resource_changes[]? | select(.mode == "managed" and (.type | startswith("cloudflare_"))
             and .change.actions != ["no-op"]) | "\(.type | ltrimstr("cloudflare_")) \(.change.actions | join("+"))"]
             | join(", ")' "$RUNNER_TEMP/plan.json")"
           {
             echo '### Contabo servers'
-            echo "- **Order:** ${order:-none}"
+            echo "- **Take over (reinstall):** ${adopt:-none}"
             echo "- **Cancel:** ${cancel:-none} (a cancelled server runs, and is billed, until its contract ends)"
             echo "- **Cloudflare:** ${cloudflare:-no change}"
           } | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "cancel=$cancel" >> "$GITHUB_OUTPUT"
+          {
+            echo "adopt=$adopt"
+            echo "cancel=$cancel"
+          } >> "$GITHUB_OUTPUT"
 
-          # Before anything is ordered: can CLOUDFLARE_API_TOKEN do what this plan asks of Cloudflare? Read requests
+          # Before anything changes: can CLOUDFLARE_API_TOKEN do what this plan asks of Cloudflare? Read requests
           # only; each refusal names the permission the token lacks.
           cf_can() { # cf_can <api path> <what it needs>
             local code
@@ -238,8 +232,15 @@ jobs:
             fi
           fi
 
-      # Before reconcile.sh, which drains first. A replaced server (one half created, or adopted by instance_id)
-      # counts: Terraform cancels it and orders a new one.
+      # Before reconcile.sh, which drains first.
+      - name: Stop before taking over servers
+        if: inputs.action == 'apply' && steps.plan.outputs.adopt != '' && !inputs.allow_new_servers
+        env:
+          ADOPT: ${{ steps.plan.outputs.adopt }}
+        run: |
+          echo "::error::This apply would take over and REINSTALL the server(s) found for: $ADOPT. Run again with allow_new_servers if they are meant for this cluster; otherwise give them a display name in the Contabo control panel that does not start with the cluster name."
+          exit 1
+
       - name: Stop before cancelling servers
         if: inputs.action == 'apply' && steps.plan.outputs.cancel != '' && !inputs.allow_cancel
         env:
@@ -266,10 +267,9 @@ jobs:
           K3S_TOKEN: ${{ secrets.K3S_TOKEN }}
           ADMIN_CIDRS: ${{ secrets.ADMIN_CIDRS }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          REPLACE_NODES: ${{ inputs.replace }}
         run: |
           set -euo pipefail
-          bash contabo-k3s/reconcile.sh --yes 2>&1 | sed -u -E "$REDACT"
+          bash contabo-k3s/reconcile.sh --yes --plan-file "$RUNNER_TEMP/tfplan" 2>&1 | sed -u -E "$REDACT"
 
       # The plan, the key and the kubeconfig k3s-ansible copies here are credentials.
       - name: remove plan, key and kubeconfig

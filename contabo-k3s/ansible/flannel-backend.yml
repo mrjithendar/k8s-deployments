@@ -1,0 +1,30 @@
+# Before k3s is installed or restarted on a node: switching flannel from WireGuard to VXLAN (var.private_network in
+# ../terraform/inventory.tf). A node that ran the WireGuard backend keeps its flannel-wg interface, and the routes
+# through it to the other nodes' pod networks, after k3s comes back on VXLAN; they would compete with VXLAN's. On such a
+# node k3s is stopped and the interface removed, and the k3s install that follows starts it again (k3s-ansible starts
+# a stopped server and restarts every agent). Nothing happens on a node without flannel-wg, or while the server's
+# arguments still ask for WireGuard.
+- name: Leave flannel's WireGuard backend
+  hosts: k3s_cluster
+  become: true
+  gather_facts: false
+  vars:
+    wireguard: "{{ 'wireguard-native' in hostvars[groups['server'][0]]['extra_server_args'] | default('') }}"
+  tasks:
+    - name: Look for the WireGuard interface
+      ansible.builtin.command: ip -o link show flannel-wg
+      register: wg
+      changed_when: false
+      failed_when: false
+      when: not wireguard
+
+    - name: Stop k3s
+      ansible.builtin.service:
+        name: "{{ 'k3s' if inventory_hostname in groups['server'] else 'k3s-agent' }}"
+        state: stopped
+      when: not wireguard and wg.rc == 0
+
+    - name: Remove the WireGuard interface and its routes
+      ansible.builtin.command: ip link delete flannel-wg
+      when: not wireguard and wg.rc == 0
+      changed_when: true

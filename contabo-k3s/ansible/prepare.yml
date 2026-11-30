@@ -73,7 +73,7 @@
         from_ip: "{{ item }}"
       loop: "{{ api_cidrs }}"
 
-    - name: Allow everything from the other nodes (API 6443, kubelet 10250, flannel WireGuard 51820/udp)
+    - name: Allow everything from the other nodes (API, kubelet, flannel's VXLAN or WireGuard)
       community.general.ufw:
         rule: allow
         from_ip: "{{ item }}"

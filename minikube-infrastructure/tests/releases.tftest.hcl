@@ -34,7 +34,7 @@ run "pinned_releases" {
 
   assert {
     condition = (
-      helm_release.metrics_server.version == "3.14.0" &&
+      alltrue([for r in helm_release.metrics_server : r.version == "3.14.0"]) &&
       helm_release.cert_manager.version == "v1.20.4" &&
       helm_release.istio_base.version == helm_release.istiod.version &&
       helm_release.istiod.version == "1.30.7" &&
@@ -48,7 +48,7 @@ run "pinned_releases" {
 
   assert {
     condition = (
-      helm_release.metrics_server.namespace == "kube-system" &&
+      alltrue([for r in helm_release.metrics_server : r.namespace == "kube-system"]) &&
       helm_release.cert_manager.namespace == "cert-manager" &&
       helm_release.letsencrypt.namespace == "cert-manager" &&
       helm_release.istiod.namespace == "istio-system" &&
@@ -67,10 +67,10 @@ run "pinned_releases" {
   }
 
   assert {
-    condition = alltrue([for r in [
-      helm_release.metrics_server, helm_release.cert_manager, helm_release.prometheus, helm_release.grafana,
+    condition = alltrue([for r in concat(helm_release.metrics_server, [
+      helm_release.cert_manager, helm_release.prometheus, helm_release.grafana,
       helm_release.loki, helm_release.otel_collector, helm_release.jaeger[0],
-    ] : r.take_ownership])
+    ]) : r.take_ownership])
     error_message = "These objects were applied by Argo CD without a Helm release; the first apply must adopt them."
   }
 
@@ -765,10 +765,10 @@ run "contabo_gateway_and_runners" {
     condition = (
       length(helm_release.istio_ingressgateway.values) == 2 &&
       yamldecode(helm_release.istio_ingressgateway.values[1]).service.type == "NodePort" &&
-      yamldecode(helm_release.istio_ingressgateway.values[1]).service.annotations == null &&
+      !can(yamldecode(helm_release.istio_ingressgateway.values[1]).service.annotations) &&
       yamldecode(helm_release.arc_runners.values[1]).runnerScaleSetName == "contabo-k3s"
     )
-    error_message = "On the Contabo cluster the gateway is NodePorts without Hetzner's annotations, and the runners register as contabo-k3s."
+    error_message = "On the Contabo cluster the gateway is NodePorts (no null annotations: the chart's schema refuses them), and the runners register as contabo-k3s."
   }
 }
 
@@ -787,5 +787,30 @@ run "state_remembers_its_cluster" {
   assert {
     condition     = terraform_data.cluster.triggers_replace == var.kube_context
     error_message = "terraform_data.cluster keeps kube_context, so another cluster's variables replace it and prevent_destroy stops the plan."
+  }
+}
+
+# metrics-server: Helm's on mk4; none where k3s runs its own (the Contabo cluster).
+run "metrics_server_where_k3s_runs_none" {
+  command = plan
+  variables {
+    metrics_server = true
+  }
+
+  assert {
+    condition     = length(helm_release.metrics_server) == 1
+    error_message = "With metrics_server, Terraform installs metrics-server."
+  }
+}
+
+run "no_metrics_server_where_k3s_runs_its_own" {
+  command = plan
+  variables {
+    metrics_server = false
+  }
+
+  assert {
+    condition     = length(helm_release.metrics_server) == 0
+    error_message = "Without metrics_server (k3s's own runs), Terraform installs none."
   }
 }

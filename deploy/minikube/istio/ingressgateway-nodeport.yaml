@@ -3,7 +3,8 @@
 # workers, so the gateway's Service is plain NodePorts 31080/31443 (the ports of ingressgateway.yaml), and HAProxy on
 # each worker (contabo-k3s/ansible/edge.yml) listens on 80/443 and forwards there with the PROXY protocol v2 header the
 # gateway requires (edge/, EnvoyFilter proxy-protocol): the same contract as mk4's Hetzner load balancer.
+# ingressgateway.yaml's load-balancer.hetzner.cloud/* annotations stay on the Service: nothing reads them here (there
+# is no Hetzner cloud controller), and they cannot be removed from an override: maps merge, and null fails the
+# chart's schema ("/service/annotations: got null, want object").
 service:
   type: NodePort
-  # null removes the Hetzner load balancer's annotations of ingressgateway.yaml ({} would keep them: maps merge).
-  annotations: null

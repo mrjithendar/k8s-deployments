@@ -41,6 +41,10 @@ for tool in terraform ansible-playbook jq; do
   command -v "$tool" >/dev/null || { echo "Missing $tool on PATH." >&2; exit 1; }
 done
 
+# Servers bought in the control panel may be named by their vmiNNNNNNN name; Terraform needs their instance ids.
+# This rewrites the names in nodes.auto.tfvars (in CI, the runner's copy of the file).
+"$ROOT/instance-ids.sh" --resolve "$TF/nodes.auto.tfvars"
+
 terraform -chdir="$TF" init -input=false >/dev/null
 
 if $plan_only; then

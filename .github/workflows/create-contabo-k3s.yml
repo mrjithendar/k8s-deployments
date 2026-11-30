@@ -12,6 +12,8 @@ name: Create Contabo k3s
 #   ADMIN_CIDRS       optional: who may reach the Kubernetes API, e.g. 203.0.113.4/32 (unset: everyone)
 #   CLOUDFLARE_API_TOKEN   only when cloudflare is set in nodes.auto.tfvars (the hostname of the web apps)
 # load_balancer in nodes.auto.tfvars picks HAProxy (a server with role lb) or Cloudflare Load Balancing.
+# Servers bought in the control panel can be named there by their vmiNNNNNNN name: the run looks up their instance ids.
+# Nothing needs to run on a workstation: edit nodes.auto.tfvars (on github.com is fine), then start this workflow.
 # State: AWS role MK4_TERRAFORM_ROLE_ARN through GitHub OIDC, narrowed below to this cluster's state and lock.
 #
 # This repository is public, and so are its run logs: addresses and Contabo ids are masked (env REDACT).
@@ -25,6 +27,10 @@ on:
         default: plan
       allow_cancel:
         description: Let apply cancel servers (a node removed from nodes.auto.tfvars, or replaced)
+        type: boolean
+        default: false
+      allow_dns_takeover:
+        description: Let apply point a hostname that already has DNS records elsewhere at this cluster
         type: boolean
         default: false
 
@@ -138,6 +144,8 @@ jobs:
           set -euo pipefail
           umask 077
           tf() { terraform -chdir=contabo-k3s/terraform "$@"; }
+          # vmiNNNNNNN names in instance_id become instance ids (in this runner's copy of the file only).
+          bash contabo-k3s/instance-ids.sh --resolve contabo-k3s/terraform/nodes.auto.tfvars 2>&1 | sed -u -E "$REDACT"
           tf init -input=false -no-color
           tf plan -input=false -no-color -lock-timeout=5m -out="$RUNNER_TEMP/tfplan" 2>&1 | sed -u -E "$REDACT"
           tf show -json "$RUNNER_TEMP/tfplan" > "$RUNNER_TEMP/plan.json"
@@ -158,6 +166,25 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
           echo "cancel=$cancel" >> "$GITHUB_OUTPUT"
 
+          # A hostname this plan starts serving (record or load balancer) that already has A, AAAA or CNAME records
+          # not made here serves traffic elsewhere today: apply would move it to this cluster.
+          read -r host zone < <(jq -r '[.resource_changes[]? | select(.mode == "managed"
+              and (.type == "cloudflare_load_balancer" or .type == "cloudflare_dns_record")
+              and (.change.actions | index("create"))) | "\(.change.after.name) \(.change.after.zone_id)"]
+              | first // ""' "$RUNNER_TEMP/plan.json") || true
+          if [[ -n "${host:-}" ]]; then
+            elsewhere="$(curl -fsS -G "https://api.cloudflare.com/client/v4/zones/$zone/dns_records" \
+                --data-urlencode "name=$host" --data-urlencode per_page=100 \
+                -H @<(printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN") \
+              | jq '[.result[] | select(.type == "A" or .type == "AAAA" or .type == "CNAME")
+                  | select((.comment // "") | test("contabo-k3s \\(Terraform\\)") | not)] | length')"
+            if [[ "$elsewhere" -gt 0 ]]; then
+              echo "takeover=$host" >> "$GITHUB_OUTPUT"
+              echo "- **Takes over $host:** it has $elsewhere DNS record(s) serving elsewhere today; apply stops unless allow_dns_takeover is ticked" \
+                | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
       # Before reconcile.sh, which drains first. A replaced server (one half created, or adopted by instance_id)
       # counts: Terraform cancels it and orders a new one.
       - name: Stop before cancelling servers
@@ -166,6 +193,14 @@ jobs:
           CANCEL: ${{ steps.plan.outputs.cancel }}
         run: |
           echo "::error::This apply would cancel: $CANCEL. Run again with allow_cancel if that is intended."
+          exit 1
+
+      - name: Stop before taking over a hostname in use
+        if: inputs.action == 'apply' && steps.plan.outputs.takeover != '' && !inputs.allow_dns_takeover
+        env:
+          HOST: ${{ steps.plan.outputs.takeover }}
+        run: |
+          echo "::error::$HOST already has DNS records serving elsewhere. This apply would send its visitors to this cluster. Use another hostname in nodes.auto.tfvars, or run again with allow_dns_takeover if that is intended."
           exit 1
 
       - name: Apply (reconcile.sh)

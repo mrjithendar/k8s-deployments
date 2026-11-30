@@ -418,9 +418,10 @@ jobs:
       - name: terraform init (this cluster's state)
         run: terraform -chdir="$INFRA" init -input=false -no-color -backend-config="key=$INFRA_STATE"
 
-      # What the stack reads but does not make (mk4 has them by hand): the applications' namespaces for their
-      # database and Valkey credentials, cert-manager's Cloudflare token, and the gateway's logins (all locked until the
-      # applications' own login Secrets exist here). Each is created or updated; nothing else changes.
+      # What the stack reads or writes into but does not make (mk4 has them by hand): the applications' namespaces for
+      # their database and Valkey credentials, roboshop-ai (the OpenTelemetry collector's alias Service lives there),
+      # cert-manager's Cloudflare token, and the gateway's logins (all locked until the applications' own login Secrets
+      # exist here). Each is created when missing or updated; nothing else changes.
       - name: Prerequisites on the cluster
         env:
           CERT_TOKEN: ${{ secrets.CERT_MANAGER_CLOUDFLARE_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
@@ -428,7 +429,7 @@ jobs:
           set -euo pipefail
           apps="$(echo 'jsonencode(sort(distinct(concat([for d in values(var.postgres_databases) : d.namespace], [for t in values(var.redis_tenants) : t.namespace]))))' \
             | terraform -chdir="$INFRA" console -var-file="$INFRA_VARS" | jq -r 'fromjson[]')"
-          for ns in istio-ingress cert-manager $apps; do
+          for ns in istio-ingress cert-manager roboshop-ai $apps; do
             kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
           done
           kubectl -n cert-manager create secret generic cloudflare-api-token \
@@ -457,6 +458,30 @@ jobs:
           message="k3s's own ${left[*]} still run here: an apply with scope \"cluster and infrastructure\" turns them off (its cluster stage) before this job"
           if [[ "$ACTION" == apply ]]; then echo "::error::$message. Run that."; exit 1; fi
           echo "::warning::$message."
+
+      # Gatekeeper first, and its webhook answering, before the rest: its check-ignore-label webhook (failurePolicy Fail)
+      # refuses every namespace create or update while it has no ready pod, which on a first install failed Grafana and
+      # KEDA's namespace mid-apply. mk4 never met this: Gatekeeper was there long before the rest.
+      - name: Gatekeeper's webhook answers
+        if: inputs.action == 'apply'
+        run: |
+          set -euo pipefail
+          if ! kubectl --request-timeout=20s -n gatekeeper-system get deployment gatekeeper-controller-manager -o name >/dev/null 2>&1; then
+            scripts/lib/retry-chart-fetch.sh -- \
+              terraform -chdir="$INFRA" apply -input=false -no-color -auto-approve -lock-timeout=5m -var-file="$INFRA_VARS" \
+              -target=helm_release.gatekeeper 2>&1 | sed -u -E "$REDACT"
+          fi
+          for attempt in $(seq 1 30); do
+            ready="$(kubectl --request-timeout=20s -n gatekeeper-system get endpoints gatekeeper-webhook-service \
+              -o jsonpath='{.subsets[*].addresses[*].ip}' 2>/dev/null || true)"
+            [[ -n "$ready" ]] && { echo "Gatekeeper's webhook has a ready pod"; exit 0; }
+            echo "Gatekeeper's webhook has no ready pod (attempt $attempt of 30), retrying in 10 s"
+            sleep 10
+          done
+          echo "::error::Gatekeeper's webhook has had no ready pod for 5 minutes; every namespace change would fail"
+          kubectl --request-timeout=20s -n gatekeeper-system get pods -o wide | sed -u -E "$REDACT" || true
+          kubectl --request-timeout=20s -n gatekeeper-system get events --sort-by=.lastTimestamp | tail -20 | sed -u -E "$REDACT" || true
+          exit 1
 
       # As in create-mk-infrastructure.yml: the CloudNativePG CRDs (and local-path storage) before the rest, which
       # dry-runs Cluster objects.

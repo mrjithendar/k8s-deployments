@@ -765,10 +765,10 @@ run "contabo_gateway_and_runners" {
     condition = (
       length(helm_release.istio_ingressgateway.values) == 2 &&
       yamldecode(helm_release.istio_ingressgateway.values[1]).service.type == "NodePort" &&
-      yamldecode(helm_release.istio_ingressgateway.values[1]).service.annotations == null &&
+      !can(yamldecode(helm_release.istio_ingressgateway.values[1]).service.annotations) &&
       yamldecode(helm_release.arc_runners.values[1]).runnerScaleSetName == "contabo-k3s"
     )
-    error_message = "On the Contabo cluster the gateway is NodePorts without Hetzner's annotations, and the runners register as contabo-k3s."
+    error_message = "On the Contabo cluster the gateway is NodePorts (no null annotations: the chart's schema refuses them), and the runners register as contabo-k3s."
   }
 }
 

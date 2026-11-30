@@ -1,13 +1,21 @@
 # The hostname of the web apps, at Cloudflare, pointed at whichever load balancer var.load_balancer chooses. Nothing
 # here exists unless var.cloudflare is set, and then CLOUDFLARE_API_TOKEN must be (DNS edit; with "cloudflare" also
 # Load Balancers edit on the zone and Load Balancing: Monitors and Pools edit on the account).
+#   dns         round-robin DNS, free: one proxied A record per worker. Cloudflare picks one per request and retries
+#               another when a worker does not answer; there are no health checks.
 #   haproxy     a proxied A record for the HAProxy server (role lb), which spreads TCP 80/443 over the workers
 #   cloudflare  a Cloudflare load balancer over the workers' 80/443, with TCP health checks (a paid Cloudflare add-on)
-# Both keep Cloudflare in front, so the gateway reads the visitor's address from CF-Connecting-IP in either mode.
+# All keep Cloudflare in front, so the gateway reads the visitor's address from CF-Connecting-IP in every mode.
+# Records for the hostname that were not made here (another cluster's, say) are left alone: with "dns" they stay in
+# the rotation beside the workers until they are deleted at Cloudflare.
 locals {
-  lb_node        = one([for name, node in var.nodes : name if node.role == "lb"])
-  workers        = sort([for name, node in var.nodes : name if node.role == "agent"])
-  cf_record      = var.cloudflare != null && var.load_balancer == "haproxy" ? { web = var.cloudflare } : {}
+  lb_node = one([for name, node in var.nodes : name if node.role == "lb"])
+  workers = sort([for name, node in var.nodes : name if node.role == "agent"])
+  # The nodes whose addresses get an A record for the hostname, one record each.
+  cf_record = var.cloudflare == null ? [] : (
+    var.load_balancer == "dns" ? local.workers :
+    var.load_balancer == "haproxy" ? [for name in [local.lb_node] : name if name != null] : []
+  )
   cf_balancer    = var.cloudflare != null && var.load_balancer == "cloudflare" ? { web = var.cloudflare } : {}
   cf_description = "${var.cluster_name} contabo-k3s (Terraform)"
   # The Cloudflare health-check region nearest each Contabo region. The base Load Balancing plan checks from one
@@ -26,15 +34,15 @@ locals {
 }
 
 resource "cloudflare_dns_record" "web" {
-  for_each = local.cf_record
+  for_each = toset(local.cf_record)
 
-  zone_id = each.value.zone_id
-  name    = each.value.hostname
+  zone_id = var.cloudflare.zone_id
+  name    = var.cloudflare.hostname
   type    = "A"
-  content = local.ipv4[local.lb_node]
+  content = local.ipv4[each.key]
   proxied = true
   ttl     = 1
-  comment = local.cf_description
+  comment = "${local.cf_description}: ${each.key}"
 }
 
 resource "cloudflare_load_balancer_monitor" "web" {

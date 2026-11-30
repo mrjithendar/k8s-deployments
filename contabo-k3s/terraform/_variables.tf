@@ -45,13 +45,17 @@ variable "nodes" {
 }
 
 variable "load_balancer" {
-  description = "What spreads web traffic over the workers: \"haproxy\" (the node with role lb), \"cloudflare\" (Cloudflare Load Balancing, needs var.cloudflare) or \"none\"."
+  description = "What spreads web traffic over the workers: \"dns\" (Cloudflare round-robin DNS, free, needs var.cloudflare), \"haproxy\" (the node with role lb), \"cloudflare\" (Cloudflare Load Balancing, needs var.cloudflare) or \"none\"."
   type        = string
   default     = "none"
 
   validation {
-    condition     = contains(["haproxy", "cloudflare", "none"], var.load_balancer)
-    error_message = "load_balancer must be \"haproxy\", \"cloudflare\" or \"none\"."
+    condition     = contains(["dns", "haproxy", "cloudflare", "none"], var.load_balancer)
+    error_message = "load_balancer must be \"dns\", \"haproxy\", \"cloudflare\" or \"none\"."
+  }
+  validation {
+    condition     = var.load_balancer != "dns" || var.cloudflare != null
+    error_message = "load_balancer = \"dns\" needs var.cloudflare (zone and hostname)."
   }
   validation {
     condition     = var.load_balancer != "haproxy" || length([for n in values(var.nodes) : n if n.role == "lb"]) == 1
@@ -64,7 +68,7 @@ variable "load_balancer" {
 }
 
 variable "cloudflare" {
-  description = "Cloudflare zone that publishes the web apps; null leaves DNS alone. When set, hostname points at the active load balancer: a proxied record for HAProxy, or a Cloudflare load balancer over the workers. Needs CLOUDFLARE_API_TOKEN."
+  description = "Cloudflare zone that publishes the web apps; null leaves DNS alone. When set, hostname points at the active load balancer: a proxied record per worker (dns), one for HAProxy, or a Cloudflare load balancer over the workers. Needs CLOUDFLARE_API_TOKEN."
   type = object({
     account_id = string # Cloudflare account id (Load Balancing monitors and pools live in the account)
     zone_id    = string # zone of the hostname

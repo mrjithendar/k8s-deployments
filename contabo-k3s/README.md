@@ -20,7 +20,7 @@ nodes = {
   worker-3 = { role = "agent", instance_id = "vmi1234569" }
   lb-1     = { role = "lb", plan = "V153" }              # HAProxy
 }
-load_balancer = "haproxy"
+load_balancer = "dns"
 region        = "EU"
 period        = 1
 ```
@@ -53,10 +53,11 @@ The key is the Kubernetes node name. `reconcile.sh` runs, in order:
 
 ## Load balancer
 
-Contabo has no load balancer product, so there are two, chosen by one line in `nodes.auto.tfvars`:
+Contabo has no load balancer product, so the choice is one line in `nodes.auto.tfvars`:
 
 | `load_balancer` | What carries the traffic | Needs |
 |---|---|---|
+| `"dns"` (set now) | Cloudflare round-robin DNS: one proxied A record per worker. Cloudflare picks one per request and retries another when a worker does not answer; no health checks. Free. Records for the hostname not made here (such as another cluster's) stay in the rotation until deleted at Cloudflare. | `cloudflare` set and `CLOUDFLARE_API_TOKEN` with Zone → DNS → Edit. |
 | `"haproxy"` | The `lb` server runs HAProxy: TCP 80 and 443 to the workers, a worker leaving after 3 failed checks 5 s apart. | A node with role `lb` (one Cloud VPS 4). |
 | `"cloudflare"` | A Cloudflare load balancer over the workers' 80/443, with TCP health checks every 60 s from the Cloudflare region nearest the servers (the base plan checks from one region; buy one endpoint per worker). | `cloudflare` set, Cloudflare's paid Load Balancing add-on, and `CLOUDFLARE_API_TOKEN`. |
 | `"none"` | Nothing: point DNS at `terraform output worker_ips` yourself. | |

@@ -31,13 +31,13 @@ locals {
   ipv4 = { for name in keys(var.nodes) : name => contabo_instance.node[name].ip_config[0].v4[0].ip }
 }
 
-# A warning, not an error: editing a node's plan or the region changes nothing on existing servers. A server taken
-# over by instance_id has whatever plan it was bought with, so only its region is compared.
+# A warning, not an error: editing a node's plan changes nothing on an existing server. Only ordered servers are
+# compared (one taken over has whatever plan it was bought with). The region cannot be compared: the provider does not
+# read it back, so the state only repeats the configuration.
 check "servers_match_nodes_file" {
   assert {
     condition = alltrue([for name, node in var.nodes :
-      (node.instance_id != null || contabo_instance.node[name].product_id == node.plan)
-    && contabo_instance.node[name].region == var.region])
-    error_message = "A server's plan or region differs from nodes.auto.tfvars. Contabo cannot change either in place, so nothing was changed: to resize or move a node, add one under a new name and remove the old one."
+    node.instance_id != null || contabo_instance.node[name].product_id == node.plan])
+    error_message = "A server's plan differs from nodes.auto.tfvars. Contabo cannot change it in place, so nothing was changed: run the Create Contabo k3s workflow with the node's name in \"replace\" to rebuild it."
   }
 }

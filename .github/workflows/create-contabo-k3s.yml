@@ -33,6 +33,10 @@ on:
         description: Let apply point a hostname that already has DNS records elsewhere at this cluster
         type: boolean
         default: false
+      replace:
+        description: Servers to rebuild, by node name, comma separated (e.g. master-1). Cancelled and ordered again with today's region and plan; needs allow_cancel
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -109,7 +113,10 @@ jobs:
           set -euo pipefail
           install -d -m 700 ~/.ssh
           (umask 077; printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/k3s)
-          public="$(ssh-keygen -y -P '' -f ~/.ssh/k3s)" \
+          # Type and key only: the comment (often user@host of the machine that made the key) would reach the logs.
+          public="$(ssh-keygen -y -P '' -f ~/.ssh/k3s | awk '{print $1, $2}')" \
+            || { echo "::error::SSH_PRIVATE_KEY is not a private key without a passphrase"; exit 1; }
+          [[ "$public" == ssh-* || "$public" == ecdsa-* ]] \
             || { echo "::error::SSH_PRIVATE_KEY is not a private key without a passphrase"; exit 1; }
           # Each run is a new machine, so a node's host key is accepted on first sight.
           {
@@ -140,14 +147,22 @@ jobs:
           CNTB_OAUTH2_USER: ${{ secrets.CONTABO_API_USER }}
           CNTB_OAUTH2_PASS: ${{ secrets.CONTABO_API_PASSWORD }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          REPLACE_NODES: ${{ inputs.replace }}
         run: |
           set -euo pipefail
           umask 077
           tf() { terraform -chdir=contabo-k3s/terraform "$@"; }
+          replace=()
+          IFS=', ' read -r -a replace_names <<<"$REPLACE_NODES"
+          for name in ${replace_names[@]+"${replace_names[@]}"}; do
+            [[ "$name" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || { echo "::error::Not a node name in replace: $name"; exit 1; }
+            replace+=("-replace=contabo_instance.node[\"$name\"]")
+          done
           # vmiNNNNNNN names in instance_id become instance ids (in this runner's copy of the file only).
           bash contabo-k3s/instance-ids.sh --resolve contabo-k3s/terraform/nodes.auto.tfvars 2>&1 | sed -u -E "$REDACT"
           tf init -input=false -no-color
-          tf plan -input=false -no-color -lock-timeout=5m -out="$RUNNER_TEMP/tfplan" 2>&1 | sed -u -E "$REDACT"
+          tf plan -input=false -no-color -lock-timeout=5m ${replace[@]+"${replace[@]}"} -out="$RUNNER_TEMP/tfplan" 2>&1 \
+            | sed -u -E "$REDACT"
           tf show -json "$RUNNER_TEMP/tfplan" > "$RUNNER_TEMP/plan.json"
           servers() {
             # A server taken over by instance_id is created in Terraform's terms, but not bought.
@@ -156,6 +171,11 @@ jobs:
               | .index + (if $action == "create" and ((.change.after.existing_instance_id // "") != "") then " (take over)"
                           else "" end)] | join(", ")' "$RUNNER_TEMP/plan.json"
           }
+          # Rebuilding a server taken over by instance_id would cancel it and then take the same server over again.
+          adopted="$(jq -r '[.resource_changes[]? | select(.type == "contabo_instance" and .mode == "managed"
+            and (.change.actions | index("delete")) and ((.change.before.existing_instance_id // "") != "")
+            and (.change.actions | index("create"))) | .index] | join(", ")' "$RUNNER_TEMP/plan.json")"
+          [[ -z "$adopted" ]] || { echo "::error::$adopted was bought in the control panel (instance_id): replace cannot rebuild it. Reinstall it in the panel instead."; exit 1; }
           order="$(servers create)"
           cancel="$(servers delete)"
           cloudflare="$(jq -r '[.resource_changes[]? | select(.mode == "managed" and (.type | startswith("cloudflare_"))
@@ -216,6 +236,7 @@ jobs:
           K3S_TOKEN: ${{ secrets.K3S_TOKEN }}
           ADMIN_CIDRS: ${{ secrets.ADMIN_CIDRS }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          REPLACE_NODES: ${{ inputs.replace }}
         run: |
           set -euo pipefail
           bash contabo-k3s/reconcile.sh --yes 2>&1 | sed -u -E "$REDACT"

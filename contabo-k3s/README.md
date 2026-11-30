@@ -21,7 +21,7 @@ nodes = {
   lb-1     = { role = "lb", plan = "V153" }              # HAProxy
 }
 load_balancer = "haproxy"
-region        = "IND"
+region        = "EU"
 period        = 1
 ```
 
@@ -85,7 +85,10 @@ cloudflare = { account_id = "<account id>", zone_id = "<zone id>", hostname = "a
 - **Contract term.** `period` is 1, 12 or 24 months for new servers. Longer terms cost less a month and are paid
   for to the end, even after the server is removed from the file.
 - **Plans and regions cannot change in place.** Editing a node's `plan` or the `region` changes nothing on existing
-  servers (Terraform warns). To resize or move a node, add one under a new name, apply, remove the old one, apply.
+  servers (Terraform warns about a plan; it cannot see a region). To resize or move a server ordered here, edit the
+  file, then run the workflow with the node's name in `replace` and `allow_cancel` ticked: the old server is
+  cancelled and a new one ordered. Servers bought in the panel cannot be rebuilt this way; buy them in the right
+  region and plan. Keep every node in one region: the nodes talk over public addresses.
 - **No reinstalls by accident.** Changing the image, SSH key or login would reinstall (wipe) every server, so
   Terraform applies them to new servers only. A new SSH key reaches existing servers only if you install it.
 - **Servers bought in the control panel** can be taken over: add `instance_id = "<id>"` to the node's entry. The
@@ -96,11 +99,13 @@ cloudflare = { account_id = "<account id>", zone_id = "<zone id>", hostname = "a
 [`create-contabo-k3s.yml`](../.github/workflows/create-contabo-k3s.yml) (**Actions → Create Contabo k3s**) runs
 only when started by hand on `master`. `plan` changes nothing; `apply` orders paid servers. Nothing has to run on your
 own machine: edit `terraform/nodes.auto.tfvars` (on github.com is fine), keep the secrets below set, and start the
-workflow. Two boxes guard `apply`:
+workflow. Two boxes guard `apply`, and one field rebuilds servers:
 
 - `allow_cancel`: without it, a plan that cancels a server stops.
 - `allow_dns_takeover`: without it, a plan that points a hostname which already has DNS records elsewhere (A, AAAA or
   CNAME not made here, such as a live site) at this cluster stops. The plan's summary names the hostname.
+- `replace`: node names, comma separated (e.g. `master-1`). Each server is cancelled and ordered again with the
+  file's current region and plan; it needs `allow_cancel`. Servers taken over by `instance_id` are refused.
 
 This repository is public, so the run logs hide addresses, server names and ids: take them from the Contabo control
 panel.

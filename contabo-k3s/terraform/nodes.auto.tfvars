@@ -2,9 +2,9 @@
 # plan is a Contabo product id (the table under "Create a new instance" at api.contabo.com):
 #   V153  Cloud VPS 4: 4 vCPU,  8 GB RAM, 100 GB SSD
 #   V155  Cloud VPS 8: 8 vCPU, 24 GB RAM, 300 GB SSD
-# The workers are Cloud VPS 8 with 150 GB NVMe, which the API cannot order: bought in the Contabo control panel (same
-# region as below) and named here as the panel shows them; the workflow looks up their instance ids. Terraform takes
-# them over and REINSTALLS them.
+# The workers are NVMe servers the API cannot order: bought in the Contabo control panel (in the region below) and
+# named here as the panel shows them; the workflow looks up their instance ids. Terraform takes them over and
+# REINSTALLS them.
 nodes = {
   master-1 = { role = "server", plan = "V153" }
   worker-1 = { role = "agent", instance_id = "vmi3800877" }
@@ -23,8 +23,10 @@ cloudflare = {
   hostname   = "jithendar.com"
 }
 
-# Region of every node: EU, US-central, US-east, US-west, SIN, UK, AUS, JPN or IND (India).
-region = "IND"
+# Region of the servers ordered through the API (master-1): EU, US-central, US-east, US-west, SIN, UK, AUS, JPN or IND.
+# The workers were bought in the panel in EU, and every node should be in the same region. A server cannot move: to
+# change one's region, run the workflow with its name in "replace" (it is cancelled and ordered again here).
+region = "EU"
 
 # Contract term of servers ordered through the API, in months: 1, 12 or 24. Longer terms cost less a month, but a
 # removed server is cancelled only at the end of its term and billed until then.

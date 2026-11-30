@@ -254,7 +254,11 @@ it logs in as user `kube-tunnel` ([`ansible/api-tunnel.yml`](ansible/api-tunnel.
 
 Run it once the cluster and its infrastructure exist (they make the namespaces, Argo CD and the dashboards'
 ServiceAccount), again after the control plane is rebuilt (new address, new CA, no `kube-tunnel` yet), and after
-adding a repository to `ci-access.yml`. Until then those deploys stop with "not set" or cannot connect.
+adding a repository or an RBAC file to `ci-access.yml`. Until then those deploys stop with "not set" or cannot connect.
+
+The RBAC files also cover what a person applied by hand on mk4 and a repository's own CI must not apply. For
+jithendar.com that is `kubernetes/flow-runs-10-access.yaml` (the flow-run pods' and the SEO agent's ServiceAccounts
+and the agent's Role). Without it, its deploy stops with "ServiceAccount jithendar/flow-runner does not exist".
 
 ## Running from your own machine
 

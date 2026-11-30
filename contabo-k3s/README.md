@@ -15,9 +15,9 @@ Edit [`terraform/nodes.auto.tfvars`](terraform/nodes.auto.tfvars):
 ```hcl
 nodes = {
   master-1 = { role = "server", plan = "V153" }          # Cloud VPS 4, ordered through the API
-  worker-1 = { role = "agent", instance_id = "TODO" }    # Cloud VPS 8 with 150 GB NVMe, bought in the panel
-  worker-2 = { role = "agent", instance_id = "TODO" }
-  worker-3 = { role = "agent", instance_id = "TODO" }
+  worker-1 = { role = "agent", instance_id = "vmi1234567" } # Cloud VPS 8 with 150 GB NVMe, bought in the panel
+  worker-2 = { role = "agent", instance_id = "vmi1234568" }
+  worker-3 = { role = "agent", instance_id = "vmi1234569" }
   lb-1     = { role = "lb", plan = "V153" }              # HAProxy
 }
 load_balancer = "haproxy"
@@ -27,10 +27,10 @@ period        = 1
 
 A node has `plan` (Terraform orders it) or `instance_id` (Terraform takes over a server bought in the control panel
 and **reinstalls** it). The workers use `instance_id` because Contabo's API cannot order Cloud VPS 8 with 150 GB NVMe:
-buy them in the control panel in the same region, then replace each `TODO` with the server's instance id. Until then
-every plan stops with that message, so nothing is ordered by mistake. The panel shows each server's name
-(`vmiNNNNNNN`), not its instance id; `./instance-ids.sh vmi1234567 ...` prints the ids (it needs the four `CNTB_*`
-variables of [Running from your own machine](#running-from-your-own-machine)).
+buy them in the control panel in the same region, then put each server's name as the panel shows it (`vmiNNNNNNN`)
+or its instance id in place of `TODO`. Until then every plan stops on the `TODO`, so nothing is ordered by mistake.
+The workflow and `reconcile.sh` look names up with `instance-ids.sh --resolve` before Terraform runs (Terraform needs
+the instance id, a different number); `./instance-ids.sh vmi1234567 ...` prints them too.
 
 Then deploy: [from GitHub](#from-github) (after merging), or from your machine:
 
@@ -94,9 +94,16 @@ cloudflare = { account_id = "<account id>", zone_id = "<zone id>", hostname = "a
 ## From GitHub
 
 [`create-contabo-k3s.yml`](../.github/workflows/create-contabo-k3s.yml) (**Actions → Create Contabo k3s**) runs
-only when started by hand on `master`. `plan` changes nothing; `apply` orders paid servers. It refuses to cancel a
-server unless `allow_cancel` is ticked. This repository is public, so the run logs hide addresses and ids: take them
-from the Contabo control panel.
+only when started by hand on `master`. `plan` changes nothing; `apply` orders paid servers. Nothing has to run on your
+own machine: edit `terraform/nodes.auto.tfvars` (on github.com is fine), keep the secrets below set, and start the
+workflow. Two boxes guard `apply`:
+
+- `allow_cancel`: without it, a plan that cancels a server stops.
+- `allow_dns_takeover`: without it, a plan that points a hostname which already has DNS records elsewhere (A, AAAA or
+  CNAME not made here, such as a live site) at this cluster stops. The plan's summary names the hostname.
+
+This repository is public, so the run logs hide addresses, server names and ids: take them from the Contabo control
+panel.
 
 ### Once: environment and secrets
 
@@ -179,5 +186,5 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
 | `ansible/load-balancer.yml`, `ansible/templates/haproxy.cfg.j2` | HAProxy on the `lb` server. |
 | `ansible/group_vars/` | `k3s_cluster.yml`: k3s version, join secret, `ADMIN_CIDRS` (from the environment). `lb.yml`: who may reach HAProxy, PROXY protocol. `all.yml`: `ssh_cidrs`. |
 | `reconcile.sh` | The six steps above. `--help` lists what it needs. |
-| `instance-ids.sh` | Instance ids of servers bought in the control panel, by name. |
+| `instance-ids.sh`, `test-instance-ids.sh` | Instance ids of servers bought in the control panel, by name (`--resolve` rewrites the names in a tfvars file); its test against a fake API. |
 | `test-playbooks.sh` | Pull-request test of the playbooks, firewall rules and HAProxy, on a throwaway runner. |

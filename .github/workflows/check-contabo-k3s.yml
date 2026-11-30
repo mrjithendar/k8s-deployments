@@ -53,6 +53,9 @@ jobs:
           bash contabo-k3s/reconcile.sh --help > /dev/null
           bash -n contabo-k3s/instance-ids.sh
 
+      - name: instance-ids.sh against a fake Contabo API
+        run: bash contabo-k3s/test-instance-ids.sh
+
   playbooks:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10

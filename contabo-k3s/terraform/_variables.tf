@@ -35,7 +35,7 @@ variable "nodes" {
   }
   validation {
     condition     = alltrue([for n in values(var.nodes) : n.instance_id == null ? true : !startswith(n.instance_id, "vmi")])
-    error_message = "instance_id is the server's instance id, not its name (vmiNNNNNNN, as the control panel shows it). Look the ids up with contabo-k3s/instance-ids.sh <name>..."
+    error_message = "instance_id is still a server name (vmiNNNNNNN). The Create Contabo k3s workflow and reconcile.sh replace names with instance ids before Terraform runs; run Terraform through one of them, or look the ids up with contabo-k3s/instance-ids.sh <name>..."
   }
   validation {
     condition = alltrue([for n in values(var.nodes) :

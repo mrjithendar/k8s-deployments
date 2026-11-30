@@ -427,6 +427,25 @@ jobs:
       - name: terraform init (this cluster's state)
         run: terraform -chdir="$INFRA" init -input=false -no-color -backend-config="key=$INFRA_STATE"
 
+      # Where var.metrics_server is false, k3s runs its own metrics-server. The applies before that variable existed
+      # installed Helm's metrics-server under the same names, and its state entry would now move to [0] and be
+      # destroyed. Destroying it runs helm uninstall, which would delete objects k3s's metrics-server also uses. The
+      # targeted applies below also refuse to run while that move is pending. So Terraform forgets the entry and
+      # nothing in the cluster changes. Helm's release record stays in kube-system: never helm uninstall it.
+      - name: Forget Helm's metrics-server where k3s runs its own
+        env:
+          ACTION: ${{ inputs.action }}
+        run: |
+          set -euo pipefail
+          [[ "$(echo 'var.metrics_server' | terraform -chdir="$INFRA" console -var-file="$INFRA_VARS")" == false ]] || exit 0
+          mapfile -t entries < <(terraform -chdir="$INFRA" state list | grep -E '^helm_release\.metrics_server(\[0\])?$' || true)
+          [[ ${#entries[@]} -gt 0 ]] || exit 0
+          if [[ "$ACTION" != apply ]]; then
+            echo "::warning::An apply removes ${entries[*]} from Terraform's state without uninstalling it (k3s runs its own metrics-server here). Until then, this plan shows it as destroyed."
+            exit 0
+          fi
+          terraform -chdir="$INFRA" state rm -lock-timeout=5m "${entries[@]}" 2>&1 | sed -u -E "$REDACT"
+
       # What the stack reads or writes into but does not make (mk4 has them by hand): the applications' namespaces for
       # their database and Valkey credentials, roboshop-ai (the OpenTelemetry collector's alias Service lives there),
       # cert-manager's Cloudflare token, Grafana's admin login (monitoring-auth, also the gateway's /prometheus login),

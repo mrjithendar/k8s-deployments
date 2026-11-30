@@ -1,64 +1,82 @@
 # k3s on Contabo VPS
 
-One small control-plane node, any number of workers and an optional HAProxy load balancer on Contabo VPS, driven by
-one variables file. Terraform orders the servers (or takes over ones bought in the control panel), points the web
-apps' hostname at the load balancer, and records the servers as the Ansible inventory; Ansible installs the firewall,
-k3s and HAProxy. There is no hosts file.
+One small control-plane node, any number of workers and an optional HAProxy load balancer on Contabo VPS. The servers
+are bought in the Contabo control panel; there is no list of them in this repository. At every plan Terraform reads
+them from the Contabo account and takes their plan as their role, takes new ones over, points the web apps' hostname
+at the load balancer, and records the servers as the Ansible inventory; Ansible installs the firewall, k3s and
+HAProxy. There is no hosts file.
 
-> **Status: not applied yet.** No server has been ordered, and nothing here has run against Contabo's API. Run a
-> plan and read it before the first apply.
+> **Status:** applied once (2026-11-30), with the nodes still listed by hand. Reading them from the account
+> (`discover-nodes.sh`), the private network and the network-card restarts have not run against Contabo yet: run a
+> plan and read it first.
 
 ## Add or remove a node
 
-Edit [`terraform/nodes.auto.tfvars`](terraform/nodes.auto.tfvars):
+Nothing is listed by hand. [`terraform/nodes.auto.tfvars`](terraform/nodes.auto.tfvars) says which Contabo plans
+(product ids) are nodes, and as what:
 
 ```hcl
-nodes = {
-  master-1 = { role = "server", plan = "V153" }          # Cloud VPS 4, ordered through the API
-  worker-1 = { role = "agent", instance_id = "vmi1234567" } # Cloud VPS 8 with 150 GB NVMe, bought in the panel
-  worker-2 = { role = "agent", instance_id = "vmi1234568" }
-  worker-3 = { role = "agent", instance_id = "vmi1234569" }
-  lb-1     = { role = "lb", plan = "V153" }              # HAProxy
+plans = {
+  V153 = "server" # Cloud VPS 4: the k3s control plane (exactly one)
+  V166 = "agent"  # Cloud VPS 6 NVMe: the workers
 }
-load_balancer = "dns"
-region        = "EU"
-period        = 1
+region = "EU"
 ```
 
-A node has `plan` (Terraform orders it) or `instance_id` (Terraform takes over a server bought in the control panel
-and **reinstalls** it). The workers use `instance_id` because Contabo's API cannot order Cloud VPS 8 with 150 GB NVMe:
-buy them in the control panel in the same region, then put each server's name as the panel shows it (`vmiNNNNNNN`)
-or its instance id in place of `TODO`. Until then every plan stops on the `TODO`, so nothing is ordered by mistake.
-The workflow and `reconcile.sh` look names up with `instance-ids.sh --resolve` before Terraform runs (Terraform needs
-the instance id, a different number); `./instance-ids.sh vmi1234567 ...` prints them too.
+At every plan, Terraform's `external` data source runs [`discover-nodes.sh`](discover-nodes.sh), which lists the
+servers in the Contabo account through its API (the Contabo provider has no data source that lists servers). A server
+is a node when:
+
+- it is in `region` and is not cancelled,
+- its plan is a key of `plans`, whose value is its role (`server`, `agent`, or `lb` for HAProxy), and
+- its display name in the control panel is empty, its `vmiNNNNNNN` name, or starts with `jithendar-`
+  (`cluster_name`). A new server must also be running.
+
+There must be exactly one `server`; the plan stops otherwise and says how many it found.
+
+- **Add a node:** buy a server with one of those plans in the control panel, at the same location as the others (a
+  private network spans one data center), wait until it runs, and run the workflow with `allow_new_servers`. Terraform
+  takes it over, which **reinstalls** it, and writes its node name into its display name (`jithendar-worker-4`).
+- **Node names** come from that display name, so a node keeps its name. A new server gets the lowest free number for
+  its role (`master-N`, `worker-N`, `lb-N`) that no server in the account carries, cancelled ones included.
+- **Remove a node:** give it a display name that does not start with `jithendar-` and run the workflow with
+  `allow_cancel`: it is drained, then cancelled. Do not cancel it in the panel yourself; Terraform cancels it after the
+  drain.
+- **Keep a server out of the cluster,** such as one bought for something else: give it such a display name before
+  the next run. The workflow also stops before taking over any server unless `allow_new_servers` is ticked, and its
+  summary names the new nodes.
+- **Change the control plane:** buy the new server, then rename the old one out, in the same run. The new one starts
+  a new cluster, and the workers are reset and join it.
 
 Then deploy: [from GitHub](#from-github) (after merging), or from your machine:
 
 ```bash
-./reconcile.sh --plan   # what would be ordered or cancelled; changes nothing
-./reconcile.sh          # do it (Terraform asks before applying; --yes skips the question)
+./reconcile.sh --plan   # what would be taken over or cancelled; changes nothing
+./reconcile.sh          # do it (asks before applying; --yes skips the question)
 ```
 
-The key is the Kubernetes node name. `reconcile.sh` runs, in order:
+The node name is the Kubernetes node name. `reconcile.sh` runs, in order:
 
-1. **Drain** (`ansible/drain-removed.yml`): workers in the cluster that are no longer in the file are drained,
-   k3s is uninstalled from them, and they are deleted from the cluster. Control-plane nodes are never drained.
-   It reaches the servers on the addresses Contabo reports now (a refresh-only plan), not the ones the last apply
+1. **`terraform plan`**, which reads the servers (the workflow makes it, checks it, and passes it on with
+   `--plan-file`).
+2. **Drain** (`ansible/drain-removed.yml`): workers in the cluster that are no longer nodes are drained, k3s is
+   uninstalled from them, and they are deleted from the cluster. Control-plane nodes are never drained. It reaches
+   the servers on the addresses Contabo reports now (the plan's refreshed state), not the ones the last apply
    stored, so a server that moved data center or was reinstalled with a new address is still found.
-2. **`terraform apply`**: orders a server for each new entry and cancels the server of each removed one, keeps the
-   k3s nodes in the private network, and points the hostname at the load balancer.
-3. **Private network cards** (`ansible/private-network.yml`): a node in the network without its card yet is
+3. **`terraform apply`** of that plan: takes over each new server, cancels each server that left, keeps the k3s
+   nodes in the private network, and points the hostname at the load balancer.
+4. **Private network cards** (`ansible/private-network.yml`): a node in the network without its card yet is
    restarted through Contabo (`restart-instance.sh`), one at a time; a card without its address gets it by netplan.
-4. **Firewall** (`ansible/prepare.yml`): SSH by key only, and ufw on every node with the node-to-node ports open to
+5. **Firewall** (`ansible/prepare.yml`): SSH by key only, and ufw on every node with the node-to-node ports open to
    the current nodes' public and private addresses only. Rules of removed nodes and old administrator ranges are
    deleted.
-5. **k3s control plane**, then **agents of a previous control plane** (`ansible/k3s-rejoin.yml`): when the master was
+6. **k3s control plane**, then **agents of a previous control plane** (`ansible/k3s-rejoin.yml`): when the master was
    replaced, the cluster is new; a worker whose copy of the server CA differs has k3s uninstalled so that it joins
    afresh.
-6. **k3s** (`k3s.orchestration.site` from [k3s-ansible](https://github.com/k3s-io/k3s-ansible)): idempotent, so
+7. **k3s** (`k3s.orchestration.site` from [k3s-ansible](https://github.com/k3s-io/k3s-ansible)): idempotent, so
    existing nodes are left alone and new ones join.
-7. **HAProxy** (`ansible/load-balancer.yml`) on the node with role `lb`, if there is one.
-8. **Check** (`ansible/verify.yml`): every node in the file is Ready, and HAProxy runs.
+8. **HAProxy** (`ansible/load-balancer.yml`) on the node with role `lb`, if there is one.
+9. **Check** (`ansible/verify.yml`): every node is Ready, and HAProxy runs.
 
 ## Load balancer
 
@@ -67,7 +85,7 @@ Contabo has no load balancer product, so the choice is one line in `nodes.auto.t
 | `load_balancer` | What carries the traffic | Needs |
 |---|---|---|
 | `"dns"` (set now) | Cloudflare round-robin DNS: one proxied A record per worker. Cloudflare picks one per request and retries another when a worker does not answer; no health checks. Free. Records for the hostname not made here (such as another cluster's) stay in the rotation until deleted at Cloudflare. | `cloudflare` set and `CLOUDFLARE_API_TOKEN` with Zone → DNS → Edit. |
-| `"haproxy"` | The `lb` server runs HAProxy: TCP 80 and 443 to the workers, a worker leaving after 3 failed checks 5 s apart. | A node with role `lb` (one Cloud VPS 4). |
+| `"haproxy"` | The `lb` server runs HAProxy: TCP 80 and 443 to the workers, a worker leaving after 3 failed checks 5 s apart. | A plan with role `lb` in `plans` (one no other node has), and one such server. |
 | `"cloudflare"` | A Cloudflare load balancer over the workers' 80/443, with TCP health checks every 60 s from the Cloudflare region nearest the servers (the base plan checks from one region; buy one endpoint per worker). | `cloudflare` set, Cloudflare's paid Load Balancing add-on, and `CLOUDFLARE_API_TOKEN`. |
 | `"none"` | Nothing: point DNS at `terraform output worker_ips` yourself. | |
 
@@ -92,37 +110,31 @@ cloudflare = { account_id = "<account id>", zone_id = "<zone id>", hostname = "a
 
 - **Removing a server cancels it.** Contabo keeps it running, and billed, until its contract ends. That is why the
   drain step uninstalls k3s from it: otherwise its agent would register the node again.
-- **Contract term.** `period` is 1, 12 or 24 months for new servers. Longer terms cost less a month and are paid
-  for to the end, even after the server is removed from the file.
-- **Plans and regions cannot change in place.** Editing a node's `plan` or the `region` changes nothing on existing
-  servers (Terraform warns about a plan; it cannot see a region). To resize or move a server ordered here, edit the
-  file, then run the workflow with the node's name in `replace` and `allow_cancel` ticked: the old server is
-  cancelled and a new one ordered. Servers bought in the panel cannot be rebuilt this way; buy them in the right
-  region and plan. Keep every node in one region: the nodes talk over public addresses.
+- **Plan, region and term are chosen in the control panel** when a server is bought, and cannot change in place. To
+  resize or move a node, buy the new server and rename the old one out.
 - **No reinstalls by accident.** Changing the image, SSH key or login would reinstall (wipe) every server, so
-  Terraform applies them to new servers only. A new SSH key reaches existing servers only if you install it.
-- **Servers bought in the control panel** can be taken over: add `instance_id = "<id>"` to the node's entry. The
-  server is reinstalled with the image and key here.
+  Terraform applies them to servers it takes over only. A new SSH key reaches existing servers only if you install it.
+- **The provider cannot list servers,** and fails to read one that is gone. Hence the external data source, and
+  removal through Terraform rather than a cancellation in the panel.
 
 ## From GitHub
 
 [`create-contabo-k3s.yml`](../.github/workflows/create-contabo-k3s.yml) (**Actions → Create Contabo k3s**) runs
-only when started by hand on `master`. `plan` changes nothing; `apply` orders paid servers. Nothing has to run on your
-own machine: edit `terraform/nodes.auto.tfvars` (on github.com is fine), keep the secrets below set, and start the
-workflow. Two boxes guard `apply`, and one field rebuilds servers:
+only when started by hand on `master`. `plan` changes nothing; `apply` applies the plan it just showed. Nothing has to
+run on your own machine: buy or rename servers in the Contabo control panel, edit `terraform/nodes.auto.tfvars` on
+github.com if need be, keep the secrets below set, and start the workflow. Three boxes guard `apply`:
 
+- `allow_new_servers`: without it, a plan that takes over (reinstalls) a server stops. The summary names them.
 - `allow_cancel`: without it, a plan that cancels a server stops.
 - `allow_dns_takeover`: without it, a plan that points a hostname which already has DNS records elsewhere (A, AAAA or
   CNAME not made here, such as a live site) at this cluster stops. The plan's summary names the hostname.
-- `replace`: node names, comma separated (e.g. `master-1`). Each server is cancelled and ordered again with the
-  file's current region and plan; it needs `allow_cancel`. Servers taken over by `instance_id` are refused.
 
 When the plan changes anything at Cloudflare, it first checks that `CLOUDFLARE_API_TOKEN` may read the zone's DNS
-records, its load balancers and the account's monitors, and names any permission the token lacks, before anything is
-ordered.
+records, its load balancers and the account's monitors, and names any permission the token lacks, before anything
+changes. A plan that would cancel a server under one node name and take it over under another stops too.
 
-This repository is public, so the run logs hide addresses, server names and ids: take them from the Contabo control
-panel.
+This repository is public, so the run logs hide addresses, server names and instance ids: take them from the Contabo
+control panel.
 
 ### Once: environment and secrets
 
@@ -139,7 +151,7 @@ gh api -X POST repos/$R/environments/contabo-k3s/deployment-branch-policies -f n
 | `CONTABO_CLIENT_ID`, `CONTABO_CLIENT_SECRET` | Contabo Customer Control Panel → Account → Security (API). |
 | `CONTABO_API_USER`, `CONTABO_API_PASSWORD` | Same page: the API user (your login email) and the API password you set there. |
 | `K3S_TOKEN` | Any long random string. Keep a copy, and never change it once the cluster exists. |
-| `SSH_PRIVATE_KEY` | A private key **without a passphrase**. New servers get its public half; Ansible logs in with it. |
+| `SSH_PRIVATE_KEY` | A private key **without a passphrase**. Servers taken over get its public half; Ansible logs in with it. |
 | `ADMIN_CIDRS` | Optional but advised: your address, e.g. `203.0.113.4/32` (comma separated). Unset, the Kubernetes API is open to the internet. |
 | `CLOUDFLARE_API_TOKEN` | Only with `cloudflare` set: see [Load balancer](#load-balancer) for its permissions. |
 
@@ -162,7 +174,7 @@ KUBECONFIG=~/.kube/contabo-k3s.yaml kubectl get nodes
 
 | Need | How |
 |---|---|
-| Tools | `terraform` (1.10+), `ansible-playbook` (2.16+) with Python `netaddr`, `jq`. The collections in `ansible/requirements.yml` are installed by `reconcile.sh`. |
+| Tools | `terraform` (1.10+), `ansible-playbook` (2.16+) with Python `netaddr`, `curl`, `jq`, `uuidgen`. The collections in `ansible/requirements.yml` are installed by `reconcile.sh`. |
 | Contabo API | `CNTB_OAUTH2_CLIENT_ID`, `CNTB_OAUTH2_CLIENT_SECRET`, `CNTB_OAUTH2_USER`, `CNTB_OAUTH2_PASS` in the environment (the four values above). |
 | State | AWS credentials for the S3 bucket in `terraform/_versions.tf` (key `terraform/contabo-k3s.tfstate`). |
 | Join secret | `export K3S_TOKEN=...`, the same value as the workflow's secret. |
@@ -174,9 +186,9 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
 
 ## What to know
 
-- **Plans.** `plan` is a Contabo product id; the table is under "Create a new instance" at
-  [api.contabo.com](https://api.contabo.com/). V153 is Cloud VPS 4 (4 vCPU, 8 GB RAM, 100 GB SSD); V155 is Cloud
-  VPS 8 (8 vCPU, 24 GB RAM, 300 GB SSD). The NVMe variants are the Cloud VPS Plus plans (V159 to V164).
+- **Plans.** The keys of `plans` are Contabo product ids; the table is under "Create a new instance" at
+  [api.contabo.com](https://api.contabo.com/). V153 is Cloud VPS 4 (4 vCPU, 8 GB RAM, 100 GB SSD); V166 is Cloud
+  VPS 6 NVMe, the workers' plan.
 - **Image.** `image_id` is Contabo's standard Ubuntu 24.04 image (`ubuntu-24.04` in `cntb get images`).
 - **Network.** With `private_network = true`, Terraform creates a Contabo private network (`<cluster_name>-k3s`) and
   keeps every k3s node in it. k3s then uses the private addresses (`--node-ip`; the agents join the server there, and
@@ -191,7 +203,7 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
   label); the load balancer sends traffic there. Traefik is disabled: this repository installs its own edge. This
   repository's gateway expects a PROXY protocol header, so it needs its own settings here (see Load balancer).
 - **One control-plane node.** If it is down, running workloads keep serving but nothing is rescheduled. Back up
-  `/var/lib/rancher/k3s/server` on it. The variables refuse zero or several servers.
+  `/var/lib/rancher/k3s/server` on it. The plan stops with zero or several.
 - **Removing a worker** needs the cluster to have room for its pods; the drain waits five minutes per node and the
   run stops if it cannot finish, before anything is cancelled.
 
@@ -199,8 +211,8 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
 
 | Path | Contents |
 |---|---|
-| `terraform/nodes.auto.tfvars` | The node list, load balancer choice, region, contract term and image. The only file to edit day to day. |
-| `terraform/nodes.tf` | One `contabo_instance` per node, the SSH key secret, and the plan/region drift check. |
+| `terraform/nodes.auto.tfvars` | Which plans are nodes and their roles, the region, load balancer choice and image. |
+| `terraform/nodes.tf` | The servers read from the account (`data "external" "servers"`), one `contabo_instance` per node, the SSH key secret. |
 | `terraform/cloudflare.tf` | The hostname's DNS records (round robin or HAProxy) or Cloudflare load balancer, monitor and pool. |
 | `terraform/private_network.tf` | The Contabo private network of the k3s nodes, and their private addresses. |
 | `terraform/inventory.tf` | `ansible_host` / `ansible_group` resources: the inventory, with each node's k3s arguments. |
@@ -210,6 +222,6 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
 | `ansible/private-network.yml`, `ansible/k3s-rejoin.yml` | Private network cards and addresses; resetting workers of a replaced control plane. |
 | `ansible/load-balancer.yml`, `ansible/templates/haproxy.cfg.j2` | HAProxy on the `lb` server. |
 | `ansible/group_vars/` | `k3s_cluster.yml`: k3s version, join secret, `ADMIN_CIDRS` (from the environment). `lb.yml`: who may reach HAProxy, PROXY protocol. `all.yml`: `ssh_cidrs`. |
-| `reconcile.sh` | The eight steps above. `--help` lists what it needs. |
-| `instance-ids.sh`, `restart-instance.sh`, `contabo-api.sh`, `test-instance-ids.sh` | Instance ids of servers bought in the control panel, by name (`--resolve` rewrites the names in a tfvars file); restarting a server through Contabo; their shared API calls; their test against a fake API. |
+| `reconcile.sh` | The nine steps above. `--help` lists what it needs. |
+| `discover-nodes.sh`, `restart-instance.sh`, `contabo-api.sh`, `test-contabo-scripts.sh` | The nodes among the servers in the account (run by Terraform); restarting a server through Contabo; their shared API calls; their test against a fake API. |
 | `test-playbooks.sh` | Pull-request test of the playbooks, firewall rules and HAProxy, on a throwaway runner. |

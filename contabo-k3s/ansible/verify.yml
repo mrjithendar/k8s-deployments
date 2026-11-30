@@ -1,5 +1,5 @@
-# After the install: every node of nodes.auto.tfvars is in the inventory and Ready. Without this, an inventory that
-# fails to load (Ansible only warns, then skips every play) would look like a successful run.
+# After the install: every node of the plan (desired_nodes) is in the inventory and Ready. Without this, an inventory
+# that fails to load (Ansible only warns, then skips every play) would look like a successful run.
 - name: The inventory lists every node
   hosts: localhost
   gather_facts: false

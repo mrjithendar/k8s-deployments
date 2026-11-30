@@ -157,7 +157,8 @@ def test_addons_are_terraform_releases_not_applications():
         assert not (MONITORING_ARGOCD/f'{name}.yaml').exists(),name
         assert f'{name}.yaml' not in shop,name
     assert not (MONITORING_ARGOCD/'project-observability.yaml').exists()
-    releases=set(re.findall(r'^resource "helm_release" "\w+" \{\n\s+name\s+= "([\w-]+)"',
+    # A release may start with a count line (metrics-server: var.metrics_server) before its name.
+    releases=set(re.findall(r'^resource "helm_release" "\w+" \{\n(?:\s+count\s+=.*\n)?\s+name\s+= "([\w-]+)"',
         ''.join(p.read_text() for p in (MINIKUBE/'minikube-infrastructure').glob('*.tf')),re.M))
     assert set(ADDONS)|{'istio-base','istiod','kiali','letsencrypt-jithendar','grafana'}<=releases
     # Argo CD may no longer deploy into the namespaces Terraform owns.

@@ -26,6 +26,15 @@ repositories:
     tokens:
       CONTABO_K3S_CI_APPLY_TOKEN: jithendar/github-ci-applier
   mrjithendar/practice-programming:
+    # The executor's sandbox layer, which CI never applies (identity, rights, admission, quota): without the
+    # ServiceAccounts practice-api and practice-dispatcher the Deployments cannot create a single pod, and the deploy
+    # fails waiting for them ("0 out of 2 new replicas have been updated"). RuntimeClass gvisor-nonet is harmless
+    # without gVisor on the nodes: EXECUTOR_RUNTIME_CLASS is empty, so sandbox pods use the default runtime.
+    rbac:
+      - kubernetes/practice-executor-05-runtimeclass.yaml
+      - kubernetes/practice-executor-10-rbac.yaml
+      - kubernetes/practice-executor-15-admission.yaml
+      - kubernetes/practice-executor-20-quota.yaml
     tokens:
       CONTABO_K3S_CI_APPLY_TOKEN: jithendar/github-ci-applier
       CONTABO_K3S_CI_TOKEN: jithendar/github-ci-deployer

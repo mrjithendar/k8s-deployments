@@ -11,7 +11,7 @@ name: Create Contabo k3s
 #   SSH_PRIVATE_KEY   key without a passphrase; new servers get its public half
 #   ADMIN_CIDRS       optional: who may reach the Kubernetes API, e.g. 203.0.113.4/32 (unset: everyone)
 #   CLOUDFLARE_API_TOKEN   only when cloudflare is set in nodes.auto.tfvars (the hostname of the web apps)
-# load_balancer in nodes.auto.tfvars picks HAProxy (a server with role lb) or Cloudflare Load Balancing.
+# load_balancer in nodes.auto.tfvars picks Cloudflare round-robin DNS, Cloudflare Load Balancing or HAProxy.
 # Servers bought in the control panel can be named there by their vmiNNNNNNN name: the run looks up their instance ids.
 # Nothing needs to run on a workstation: edit nodes.auto.tfvars (on github.com is fine), then start this workflow.
 # State: AWS role MK4_TERRAFORM_ROLE_ARN through GitHub OIDC, narrowed below to this cluster's state and lock.
@@ -228,7 +228,7 @@ jobs:
                   | select((.comment // "") | test("contabo-k3s \\(Terraform\\)") | not)] | length')"
             if [[ "$elsewhere" -gt 0 ]]; then
               echo "takeover=$host" >> "$GITHUB_OUTPUT"
-              echo "- **Takes over $host:** it has $elsewhere DNS record(s) serving elsewhere today; apply stops unless allow_dns_takeover is ticked" \
+              echo "- **Takes over $host:** it has $elsewhere DNS record(s) serving elsewhere today; apply would send (some of) its visitors to this cluster, so it stops unless allow_dns_takeover is ticked" \
                 | tee -a "$GITHUB_STEP_SUMMARY"
             fi
           fi
@@ -248,7 +248,7 @@ jobs:
         env:
           HOST: ${{ steps.plan.outputs.takeover }}
         run: |
-          echo "::error::$HOST already has DNS records serving elsewhere. This apply would send its visitors to this cluster. Use another hostname in nodes.auto.tfvars, or run again with allow_dns_takeover if that is intended."
+          echo "::error::$HOST already has DNS records serving elsewhere. This apply would send its visitors, or with load_balancer = \"dns\" a share of them, to this cluster. Use another hostname in nodes.auto.tfvars, or run again with allow_dns_takeover if that is intended."
           exit 1
 
       - name: Apply (reconcile.sh)

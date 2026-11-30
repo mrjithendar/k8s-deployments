@@ -12,9 +12,12 @@ nodes = {
   worker-3 = { role = "agent", instance_id = "vmi3800875" }
 }
 
-# The web apps are load balanced by Cloudflare (the cloudflare block below), with no HAProxy server. For HAProxy
-# instead: add  lb-1 = { role = "lb", plan = "V153" }  to nodes and set "haproxy" here.
-load_balancer = "cloudflare"
+# How web traffic reaches the workers:
+#   "dns"         Cloudflare round-robin DNS: one proxied record per worker for the hostname below. Free, no health
+#                 checks. Records not made here (the Hetzner one today) stay in the rotation until deleted at Cloudflare.
+#   "cloudflare"  Cloudflare Load Balancing with health checks (a paid add-on: one endpoint per worker).
+#   "haproxy"     add  lb-1 = { role = "lb", plan = "V153" }  to nodes.
+load_balancer = "dns"
 
 # Optional: point a hostname at the active load balancer (needs the secret CLOUDFLARE_API_TOKEN).
 cloudflare = {

@@ -93,11 +93,40 @@ run "haproxy_with_cloudflare_dns" {
   }
 
   assert {
-    condition = (cloudflare_dns_record.web["web"].name == "apps.example.com"
-      && cloudflare_dns_record.web["web"].content == "192.0.2.10" && cloudflare_dns_record.web["web"].proxied
+    condition = (keys(cloudflare_dns_record.web) == ["lb-1"]
+      && cloudflare_dns_record.web["lb-1"].name == "apps.example.com"
+      && cloudflare_dns_record.web["lb-1"].content == "192.0.2.10" && cloudflare_dns_record.web["lb-1"].proxied
     && length(cloudflare_load_balancer.web) == 0)
-    error_message = "haproxy: the hostname is a proxied record for the HAProxy server, and no Cloudflare load balancer."
+    error_message = "haproxy: the hostname is one proxied record for the HAProxy server, and no Cloudflare load balancer."
   }
+}
+
+run "round_robin_dns" {
+  command = apply
+  variables {
+    load_balancer = "dns"
+    cloudflare    = { account_id = "acc", zone_id = "zone", hostname = "apps.example.com" }
+  }
+
+  assert {
+    condition = (keys(cloudflare_dns_record.web) == ["worker-1", "worker-2"]
+      && alltrue([for r in cloudflare_dns_record.web : r.name == "apps.example.com" && r.type == "A" && r.proxied
+    && strcontains(r.comment, "contabo-k3s (Terraform)")]))
+    error_message = "dns: one proxied A record per worker for the hostname, marked as made here (the takeover check skips those)."
+  }
+  assert {
+    condition = (length(cloudflare_load_balancer.web) == 0 && length(cloudflare_load_balancer_pool.workers) == 0
+    && length(cloudflare_load_balancer_monitor.web) == 0)
+    error_message = "dns: no Cloudflare load balancer, pool or monitor (the paid add-on is not needed)."
+  }
+}
+
+run "round_robin_needs_cloudflare" {
+  command = plan
+  variables {
+    load_balancer = "dns"
+  }
+  expect_failures = [var.load_balancer]
 }
 
 run "cloudflare_load_balancing" {

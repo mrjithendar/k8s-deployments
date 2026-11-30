@@ -8,6 +8,11 @@ name: Create Contabo k3s
 #             control-plane   drain, terraform apply, network cards, firewall, k3s server, HAProxy
 #             worker <name>   one job per worker of the plan, all at once: k3s on that worker
 #             check           every node in the inventory and Ready
+#             infrastructure  then minikube-infrastructure/ (the Helm stack mk4 runs: Istio, cert-manager, monitoring,
+#                             PostgreSQL, Valkey, Argo CD, KEDA, runners...) on this cluster, with its own state
+#                             (terraform/contabo-k3s-infrastructure.tfstate) and vars/contabo-k3s.tfvars, then the edge
+#                             (HAProxy on the workers in front of the Istio gateway)
+#   scope   "cluster and infrastructure" (default), "cluster only", or "infrastructure only" (skips the cluster jobs)
 # A server new to the cluster is REINSTALLED. A server that left it is CANCELLED: Contabo keeps it running, and billed,
 # until its contract ends.
 #
@@ -17,6 +22,12 @@ name: Create Contabo k3s
 #   SSH_PRIVATE_KEY   key without a passphrase; new servers get its public half
 #   ADMIN_CIDRS       optional: who may reach the Kubernetes API, e.g. 203.0.113.4/32 (unset: everyone)
 #   CLOUDFLARE_API_TOKEN   only when cloudflare is set in nodes.auto.tfvars (the hostname of the web apps)
+#   For the infrastructure:
+#   RUNNERS_GITHUB_APP_ID, RUNNERS_GITHUB_APP_INSTALLATION_ID, RUNNERS_GITHUB_APP_PRIVATE_KEY   the GitHub App of the
+#                     runner scale set (the same values as in environment mk4)
+#   CERT_MANAGER_CLOUDFLARE_TOKEN   optional: a token with Zone DNS Edit and Zone Read on jithendar.com for
+#                     cert-manager's DNS-01 certificates; unset, CLOUDFLARE_API_TOKEN is used
+#   ADMIN_CIDRS       required here: also who may reach /postgres and /redis
 # load_balancer in nodes.auto.tfvars picks Cloudflare round-robin DNS, Cloudflare Load Balancing or HAProxy.
 # Nothing needs to run on a workstation: buy or rename servers in the Contabo control panel, edit nodes.auto.tfvars
 # on github.com if need be, then start this workflow.
@@ -32,6 +43,11 @@ on:
         type: choice
         options: [plan, apply]
         default: plan
+      scope:
+        description: What to plan or apply
+        type: choice
+        options: [cluster and infrastructure, cluster only, infrastructure only]
+        default: cluster and infrastructure
       allow_new_servers:
         description: Let apply take over servers new to the cluster (they are REINSTALLED)
         type: boolean
@@ -64,7 +80,7 @@ env:
 jobs:
   control-plane:
     name: Control plane
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' && inputs.scope != 'infrastructure only'
     runs-on: ubuntu-24.04-arm
     environment: contabo-k3s
     timeout-minutes: 120
@@ -323,3 +339,190 @@ jobs:
       - name: remove key
         if: always()
         run: rm -rf ~/.ssh/k3s ~/.kube
+
+  # minikube-infrastructure/ (the Helm stack mk4 runs) on this cluster: after the check, or alone with scope
+  # "infrastructure only". Its own state; mk4's state and create-mk-infrastructure.yml are not touched.
+  infrastructure:
+    name: Infrastructure
+    needs: [control-plane, worker, check]
+    if: >-
+      always() && github.ref == 'refs/heads/master' && inputs.scope != 'cluster only'
+      && (inputs.scope == 'infrastructure only'
+          || (inputs.action == 'plan' && needs.control-plane.result == 'success')
+          || (inputs.action == 'apply' && needs.check.result == 'success'))
+    runs-on: ubuntu-24.04-arm
+    environment: contabo-k3s
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      INFRA: minikube-infrastructure
+      INFRA_STATE: terraform/contabo-k3s-infrastructure.tfstate
+      INFRA_VARS: vars/contabo-k3s.tfvars
+      TF_VAR_github_runners_app_id: ${{ secrets.RUNNERS_GITHUB_APP_ID }}
+      TF_VAR_github_runners_app_installation_id: ${{ secrets.RUNNERS_GITHUB_APP_INSTALLATION_ID }}
+      TF_VAR_github_runners_app_private_key: ${{ secrets.RUNNERS_GITHUB_APP_PRIVATE_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check settings
+        env:
+          ADMIN_CIDRS: ${{ secrets.ADMIN_CIDRS }}
+          CERT_MANAGER_CLOUDFLARE_TOKEN: ${{ secrets.CERT_MANAGER_CLOUDFLARE_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for v in TF_VAR_github_runners_app_id TF_VAR_github_runners_app_installation_id TF_VAR_github_runners_app_private_key \
+                   ADMIN_CIDRS; do
+            [[ -n "${!v}" ]] || missing+=("$v")
+          done
+          [[ -n "$CERT_MANAGER_CLOUDFLARE_TOKEN$CLOUDFLARE_API_TOKEN" ]] || missing+=(CERT_MANAGER_CLOUDFLARE_TOKEN)
+          [[ ${#missing[@]} -eq 0 ]] || { echo "::error::Not set in environment contabo-k3s: ${missing[*]} (TF_VAR_github_runners_app_*: secrets RUNNERS_GITHUB_APP_ID, RUNNERS_GITHUB_APP_INSTALLATION_ID, RUNNERS_GITHUB_APP_PRIVATE_KEY, the same values as in environment mk4)"; exit 1; }
+          [[ -n "$CERT_MANAGER_CLOUDFLARE_TOKEN" ]] || echo "::warning::CERT_MANAGER_CLOUDFLARE_TOKEN is not set: cert-manager gets CLOUDFLARE_API_TOKEN, which can do more than DNS-01 needs (Zone DNS Edit and Zone Read)"
+          # /postgres and /redis allow the addresses that may reach the Kubernetes API.
+          cidrs="$(jq -cn --arg v "$ADMIN_CIDRS" '$v | gsub("\\s"; "") | split(",") | map(select(length > 0))')"
+          {
+            echo "TF_VAR_postgres_allowed_ips=$cidrs"
+            echo "TF_VAR_redis_allowed_ips=$cidrs"
+          } >> "$GITHUB_ENV"
+
+      - uses: ./.github/actions/contabo-k3s-setup
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+          aws-role: ${{ vars.MK4_TERRAFORM_ROLE_ARN }}
+          state-access: infrastructure
+
+      # The API only answers ADMIN_CIDRS, not this runner: an SSH tunnel to the control-plane node reaches it.
+      - name: Kubernetes API through SSH
+        run: |
+          set -euo pipefail
+          terraform -chdir=contabo-k3s/terraform init -input=false -no-color >/dev/null
+          master="$(terraform -chdir=contabo-k3s/terraform output -json nodes \
+            | jq -r '[to_entries[] | select(.value.role == "server") | .value.ipv4] | first // empty')"
+          [[ -n "$master" ]] || { echo "::error::The cluster's state names no control-plane node: run with scope \"cluster and infrastructure\" first"; exit 1; }
+          echo "::add-mask::$master"
+          bash contabo-k3s/download-kubeconfig.sh -i ~/.ssh/k3s -o "$RUNNER_TEMP/kubeconfig" --tunnel 6443 "$master" 2>&1 \
+            | sed -u -E "$REDACT"
+          {
+            echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig"
+            echo "TF_VAR_kubeconfig_path=$RUNNER_TEMP/kubeconfig"
+          } >> "$GITHUB_ENV"
+
+      - name: terraform init (this cluster's state)
+        run: terraform -chdir="$INFRA" init -input=false -no-color -backend-config="key=$INFRA_STATE"
+
+      # What the stack reads but does not make (mk4 has them by hand): the applications' namespaces for their
+      # database and Valkey credentials, cert-manager's Cloudflare token, and the gateway's logins (all locked until the
+      # applications' own login Secrets exist here). Each is created or updated; nothing else changes.
+      - name: Prerequisites on the cluster
+        env:
+          CERT_TOKEN: ${{ secrets.CERT_MANAGER_CLOUDFLARE_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          apps="$(echo 'jsonencode(sort(distinct(concat([for d in values(var.postgres_databases) : d.namespace], [for t in values(var.redis_tenants) : t.namespace]))))' \
+            | terraform -chdir="$INFRA" console -var-file="$INFRA_VARS" | jq -r 'fromjson[]')"
+          for ns in istio-ingress cert-manager $apps; do
+            kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+          done
+          kubectl -n cert-manager create secret generic cloudflare-api-token \
+            --from-file=api-token=<(printf '%s' "$CERT_TOKEN") --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+          python3 scripts/istio/gateway-basic-auth.py --context contabo-k3s
+
+      # As in create-mk-infrastructure.yml: the CloudNativePG CRDs (and local-path storage) before the rest, which
+      # dry-runs Cluster objects.
+      - name: Bootstrap CloudNativePG CRDs
+        if: inputs.action == 'apply'
+        run: |
+          set -euo pipefail
+          if kubectl --request-timeout=20s get crd clusters.postgresql.cnpg.io -o name >/dev/null 2>&1 \
+             && kubectl --request-timeout=20s get namespace postgres-db -o name >/dev/null 2>&1; then
+            echo "CloudNativePG CRDs and namespace postgres-db present"; exit 0
+          fi
+          scripts/lib/retry-chart-fetch.sh -- \
+            terraform -chdir="$INFRA" apply -input=false -no-color -auto-approve -lock-timeout=5m -var-file="$INFRA_VARS" \
+            -target=helm_release.local_path_provisioner -target=helm_release.cnpg_operator \
+            -target=kubernetes_namespace_v1.postgres_db 2>&1 | sed -u -E "$REDACT"
+          kubectl --request-timeout=20s wait --for=condition=Established --timeout=120s \
+            crd/clusters.postgresql.cnpg.io crd/databases.postgresql.cnpg.io crd/poolers.postgresql.cnpg.io
+
+      - name: terraform plan
+        run: |
+          set -euo pipefail
+          umask 077
+          scripts/lib/retry-chart-fetch.sh -- terraform -chdir="$INFRA" plan -input=false -no-color -lock-timeout=5m \
+            -var-file="$INFRA_VARS" -out=tf.tfplan 2>&1 | sed -u -E "$REDACT" | tee "$RUNNER_TEMP/plan.txt"
+          { echo '### Infrastructure plan'; echo '```'; grep -E '^  # |^Plan:|^No changes' "$RUNNER_TEMP/plan.txt" || true; echo '```'; } \
+            >> "$GITHUB_STEP_SUMMARY"
+
+      - name: terraform apply
+        if: inputs.action == 'apply'
+        # A retry re-plans first: after a partial apply the saved plan is stale and Terraform refuses it.
+        run: |
+          set -euo pipefail
+          umask 077
+          # The quoted script expands $INFRA and $INFRA_VARS itself, from the job's environment.
+          # shellcheck disable=SC2016
+          scripts/lib/retry-chart-fetch.sh -- bash -c '
+            set -euo pipefail
+            if [[ -e "$1" ]]; then
+              terraform -chdir="$INFRA" plan -input=false -no-color -lock-timeout=5m -var-file="$INFRA_VARS" -out=tf.tfplan
+            fi
+            touch "$1"
+            terraform -chdir="$INFRA" apply -input=false -no-color -lock-timeout=5m tf.tfplan
+          ' _ "$RUNNER_TEMP/apply-attempted" 2>&1 | sed -u -E "$REDACT"
+
+      # Now that the gateway runs: HAProxy on every worker's 80/443 in front of its NodePorts.
+      - name: Edge (reconcile.sh --edge)
+        if: inputs.action == 'apply'
+        run: |
+          set -euo pipefail
+          bash contabo-k3s/reconcile.sh --edge 2>&1 | sed -u -E "$REDACT"
+
+      - name: Verify
+        if: inputs.action == 'apply'
+        run: |
+          set -euo pipefail
+          releases='^(metrics-server|cert-manager|letsencrypt-jithendar|istio-base|istio-cni|istiod|istio-ingressgateway|istio-edge|istio-mesh|kiali|prometheus|grafana|loki|otel-collector|jaeger|tempo|local-path-provisioner|cnpg|barman-cloud|postgres-cluster|postgres-access|argocd|gatekeeper|gatekeeper-library|gatekeeper-constraints|arc|arc-runners|keda)$'
+          { echo '### Helm releases'; echo '```'; helm list -A --filter "$releases"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # Jaeger or Tempo (var.tempo), never both.
+          expected=27
+          deployed=$(helm list -A --filter "$releases" --deployed -q | wc -l)
+          [[ "$deployed" -eq "$expected" ]] || { echo "::error::$deployed of $expected releases deployed"; helm list -A --filter "$releases"; exit 1; }
+          # Through a worker's edge (its HAProxy, the PROXY protocol, the gateway): Grafana's route answers. 403 counts:
+          # with cloudflare_proxied the gateway only lets Cloudflare's addresses through, and this runner is not one.
+          worker="$(terraform -chdir=contabo-k3s/terraform output -json worker_ips | jq -r 'first // empty')"
+          echo "::add-mask::$worker"
+          for attempt in $(seq 1 18); do
+            code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 20 --resolve "jithendar.com:443:$worker" \
+              https://jithendar.com/grafana/api/health || true)
+            [[ "$code" =~ ^(200|302|401|403)$ ]] && break
+            echo "edge -> $code (attempt $attempt of 18), retrying in 10 s"
+            sleep 10
+          done
+          echo "edge -> $code"
+          [[ "$code" =~ ^(200|302|401|403)$ ]] || { echo "::error::A worker's edge answered $code for 3 minutes"; exit 1; }
+          # The runner scale set (its listener starts once GitHub accepted the app's credentials) and KEDA's metrics API.
+          set_name="$(echo 'var.runners_scale_set' | terraform -chdir="$INFRA" console -var-file="$INFRA_VARS" | tr -d '"')"
+          listener="app.kubernetes.io/component=runner-scale-set-listener,actions.github.com/scale-set-name=$set_name"
+          for attempt in $(seq 1 18); do
+            phase=$(kubectl --request-timeout=20s -n runners-system get pods -l "$listener" -o jsonpath='{.items[*].status.phase}' 2>/dev/null || true)
+            [[ "$phase" == Running ]] && break
+            sleep 10
+          done
+          [[ "$phase" == Running ]] || { echo "::error::The listener of runner scale set $set_name is not running after 3 minutes"; exit 1; }
+          kubectl --request-timeout=20s wait --for=condition=Available --timeout=120s apiservice/v1beta1.external.metrics.k8s.io \
+            || { echo "::error::KEDA's external metrics API is not Available after 2 minutes"; exit 1; }
+
+      # The plan, the kubeconfig and the SSH tunnel hold credentials or access.
+      - name: remove plan, kubeconfig, tunnel and key
+        if: always()
+        run: |
+          pkill -f 'L 127.0.0.1:6443:' || true
+          rm -f "$INFRA/tf.tfplan" "$RUNNER_TEMP/kubeconfig" "$RUNNER_TEMP/plan.txt" ~/.ssh/k3s

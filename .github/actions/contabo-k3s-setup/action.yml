@@ -2,7 +2,7 @@ name: contabo-k3s setup
 description: >-
   What every job of create-contabo-k3s.yml needs: Terraform, Python and Ansible, the SSH key, and AWS credentials
   limited to this cluster's Terraform state (read and write for the job that plans and applies, read only for the
-  others).
+  others) and, for the infrastructure job, to the state of minikube-infrastructure/ on this cluster.
 
 inputs:
   ssh-private-key:
@@ -15,7 +15,9 @@ inputs:
     description: Install Python and Ansible ("true" or "false").
     default: "true"
   state-access:
-    description: '"write" (the state and its lock) for the job that plans and applies, "read" for the others.'
+    description: >-
+      "write" (the cluster's state and its lock) for the job that plans and applies, "read" for the others,
+      "infrastructure" for the job that applies minikube-infrastructure/ (its own state and lock, the cluster's read).
     default: read
 
 runs:
@@ -76,7 +78,7 @@ runs:
 
     # The inventory (cloud.terraform.terraform_provider) only reads the state.
     - name: AWS credentials (state, read only)
-      if: inputs.state-access != 'write'
+      if: inputs.state-access == 'read'
       uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
       with:
         role-to-assume: ${{ inputs.aws-role }}
@@ -86,3 +88,20 @@ runs:
           {"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::jithendardharmapuri"},
           {"Effect":"Allow","Action":"s3:GetObject",
           "Resource":"arn:aws:s3:::jithendardharmapuri/terraform/contabo-k3s.tfstate"}]}
+
+    # minikube-infrastructure/ on this cluster keeps its own state (mk4's is terraform/k3s-mk4.tfstate, never touched).
+    - name: AWS credentials (infrastructure state and lock, cluster state read only)
+      if: inputs.state-access == 'infrastructure'
+      uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+      with:
+        role-to-assume: ${{ inputs.aws-role }}
+        aws-region: us-east-1
+        inline-session-policy: >-
+          {"Version":"2012-10-17","Statement":[
+          {"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::jithendardharmapuri"},
+          {"Effect":"Allow","Action":"s3:GetObject",
+          "Resource":"arn:aws:s3:::jithendardharmapuri/terraform/contabo-k3s.tfstate"},
+          {"Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],
+          "Resource":"arn:aws:s3:::jithendardharmapuri/terraform/contabo-k3s-infrastructure.tfstate"},
+          {"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject"],
+          "Resource":"arn:aws:s3:::jithendardharmapuri/terraform/contabo-k3s-infrastructure.tfstate.tflock"}]}

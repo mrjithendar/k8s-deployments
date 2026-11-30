@@ -19,7 +19,7 @@ output "k3s_workers" {
 }
 
 output "worker_ips" {
-  description = "Public IPv4 of every worker (ServiceLB serves 80/443 there): the load balancer's backends."
+  description = "Public IPv4 of every worker (the edge's HAProxy serves 80/443 there): the load balancer's backends."
   value       = [for name in local.workers : local.ipv4[name]]
 }
 

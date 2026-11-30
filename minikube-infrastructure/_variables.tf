@@ -29,6 +29,30 @@ variable "kube_context" {
   default     = "mk4"
 }
 
+# Per cluster: this root manages mk4 (vars/mk4.tfvars, state terraform/k3s-mk4.tfstate) and the Contabo k3s cluster
+# (vars/contabo-k3s.tfvars, its own state chosen at init: create-contabo-k3s.yml). The defaults are mk4's.
+variable "ingressgateway_values_files" {
+  description = "Values files of the Istio ingress gateway in deploy/minikube/istio/, merged in order. mk4: the Service is a Hetzner load balancer (ingressgateway.yaml); the Contabo cluster adds ingressgateway-nodeport.yaml (plain NodePorts behind HAProxy on each worker, contabo-k3s/ansible/edge.yml)."
+  type        = list(string)
+  default     = ["ingressgateway.yaml"]
+
+  validation {
+    condition     = length(var.ingressgateway_values_files) > 0 && var.ingressgateway_values_files[0] == "ingressgateway.yaml"
+    error_message = "ingressgateway.yaml comes first; other files only override it."
+  }
+}
+
+variable "runners_scale_set" {
+  description = "Name of the GitHub Actions runner scale set (the runs-on label). One per cluster: two clusters must not register the same name."
+  type        = string
+  default     = "mk4"
+
+  validation {
+    condition     = can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", var.runners_scale_set))
+    error_message = "runners_scale_set is lowercase letters, digits and hyphens."
+  }
+}
+
 variable "helm_timeout" {
   description = "Seconds Helm waits for each release to become ready."
   type        = number

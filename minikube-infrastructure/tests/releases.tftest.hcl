@@ -370,6 +370,10 @@ run "gatekeeper_releases" {
 
 run "github_runners" {
   command = plan
+  # mk4's name, also when the suite runs with vars/contabo-k3s.tfvars.
+  variables {
+    runners_scale_set = "mk4"
+  }
 
   assert {
     condition = (
@@ -729,4 +733,49 @@ run "tempo_retention_has_no_days" {
   }
 
   expect_failures = [var.tempo]
+}
+
+# mk4: the gateway's Service is the Hetzner load balancer (also when the suite runs with vars/contabo-k3s.tfvars).
+run "mk4_gateway_and_runners" {
+  command = plan
+  variables {
+    ingressgateway_values_files = ["ingressgateway.yaml"]
+  }
+
+  assert {
+    condition = (
+      length(helm_release.istio_ingressgateway.values) == 1 &&
+      yamldecode(helm_release.istio_ingressgateway.values[0]).service.type == "LoadBalancer" &&
+      yamldecode(helm_release.istio_ingressgateway.values[0]).service.annotations["load-balancer.hetzner.cloud/uses-proxyprotocol"] == "true"
+    )
+    error_message = "On mk4 the gateway stays behind Hetzner's load balancer, which sends the PROXY protocol."
+  }
+}
+
+# The Contabo k3s cluster (vars/contabo-k3s.tfvars): NodePorts behind HAProxy on each worker instead of a load
+# balancer, and its own runner scale set.
+run "contabo_gateway_and_runners" {
+  command = plan
+  variables {
+    ingressgateway_values_files = ["ingressgateway.yaml", "ingressgateway-nodeport.yaml"]
+    runners_scale_set           = "contabo-k3s"
+  }
+
+  assert {
+    condition = (
+      length(helm_release.istio_ingressgateway.values) == 2 &&
+      yamldecode(helm_release.istio_ingressgateway.values[1]).service.type == "NodePort" &&
+      yamldecode(helm_release.istio_ingressgateway.values[1]).service.annotations == null &&
+      yamldecode(helm_release.arc_runners.values[1]).runnerScaleSetName == "contabo-k3s"
+    )
+    error_message = "On the Contabo cluster the gateway is NodePorts without Hetzner's annotations, and the runners register as contabo-k3s."
+  }
+}
+
+run "gateway_values_start_with_the_base" {
+  command = plan
+  variables {
+    ingressgateway_values_files = ["ingressgateway-nodeport.yaml"]
+  }
+  expect_failures = [var.ingressgateway_values_files]
 }

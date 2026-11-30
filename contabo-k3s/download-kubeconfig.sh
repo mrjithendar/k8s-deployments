@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Copies the cluster's kubeconfig from the k3s control-plane node to this machine, for kubectl.
 #
-#   contabo-k3s/download-kubeconfig.sh [-i <ssh key>] [-u <ssh user>] [-o <file>] [--merge] [<server address>]
+#   contabo-k3s/download-kubeconfig.sh [-i <ssh key>] [-u <ssh user>] [-o <file>] [--merge | --tunnel <port>]
+#                                      [<server address>]
 #
 #   <server address>  public IPv4 of the control-plane node (master-N in the Contabo control panel). Left out, it is
 #                     read from the Terraform state: needs the aws CLI, jq and AWS credentials that may read it.
@@ -10,6 +11,9 @@
 #   -u <ssh user>     default root (ssh_user in terraform/_variables.tf)
 #   -o <file>         default ~/.kube/contabo-k3s.yaml
 #   --merge           also add it to ~/.kube/config, after a backup of that file; its current context stays
+#   --tunnel <port>   reach the API through SSH instead (for machines outside ADMIN_CIDRS, such as a GitHub runner):
+#                     an SSH tunnel from 127.0.0.1:<port> to the server's API stays open in the background, and the
+#                     copy points at it. Stop it with: pkill -f 'L 127.0.0.1:<port>:'
 #
 # The copy points at the server's public address, and its cluster, user and context are named contabo-k3s. It holds
 # the cluster's admin credentials, so only you can read it. The Kubernetes API answers only the addresses in the
@@ -18,9 +22,9 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 NAME=contabo-k3s
 
-usage() { sed -n '2,16s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
+usage() { sed -n '2,20s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
 
-key="" user=root out="$HOME/.kube/$NAME.yaml" merge=false server=""
+key="" user=root out="$HOME/.kube/$NAME.yaml" merge=false server="" tunnel=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -28,6 +32,7 @@ while [[ $# -gt 0 ]]; do
     -u) user="${2:?-u needs a user}"; shift ;;
     -o) out="${2:?-o needs a file}"; shift ;;
     --merge) merge=true ;;
+    --tunnel) tunnel="${2:?--tunnel needs a local port}"; shift ;;
     -*) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
     *) [[ -z "$server" ]] || { echo "One server address only." >&2; exit 2; }; server="$1" ;;
   esac
@@ -47,6 +52,9 @@ if [[ -z "$server" ]]; then
   [[ -n "$server" ]] || { echo "The state names no control-plane node yet: has the workflow's apply run?" >&2; exit 1; }
 fi
 [[ "$server" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "Not a server address: $server" >&2; exit 2; }
+
+[[ -z "$tunnel" || "$tunnel" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "Not a port: $tunnel" >&2; exit 2; }
+[[ -z "$tunnel" ]] || ! $merge || { echo "--tunnel and --merge do not mix: the tunnel's address is this machine's." >&2; exit 2; }
 
 ssh_args=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15)
 [[ -z "$key" ]] || ssh_args+=(-i "$key" -o IdentitiesOnly=yes)
@@ -70,7 +78,16 @@ HINT
 fi
 grep -q 'server: https://127.0.0.1:6443' "$copy" || { echo "That is not a k3s kubeconfig." >&2; exit 1; }
 
-sed -e "s#https://127.0.0.1:6443#https://$server:6443#" -e "s/: default\$/: $NAME/" "$copy" > "$out"
+api="https://$server:6443"
+if [[ -n "$tunnel" ]]; then
+  # The API's certificate also names 127.0.0.1.
+  api="https://127.0.0.1:$tunnel"
+  ssh "${ssh_args[@]}" -f -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
+    -L "127.0.0.1:$tunnel:127.0.0.1:6443" "$user@$server" \
+    || { echo "Could not open the SSH tunnel on 127.0.0.1:$tunnel." >&2; exit 1; }
+  echo "SSH tunnel: 127.0.0.1:$tunnel -> the API. Stop it with: pkill -f 'L 127.0.0.1:$tunnel:'"
+fi
+sed -e "s#https://127.0.0.1:6443#$api#" -e "s/: default\$/: $NAME/" "$copy" > "$out"
 chmod 600 "$out"
 echo "Wrote $out (context $NAME)."
 

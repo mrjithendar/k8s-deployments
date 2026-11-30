@@ -1,6 +1,6 @@
-# HAProxy on the server with role lb: TCP 80 and 443 spread over the workers' 80/443 (where ServiceLB publishes the
-# edge), with health checks. Its firewall (lb_allowed_cidrs) is set by prepare.yml. Runs whatever load_balancer says,
-# so the server stays ready as a standby while the Cloudflare load balancer is active.
+# HAProxy on the server with role lb: TCP 80 and 443 spread over the workers' 80/443 (where edge.yml's HAProxy
+# publishes the Istio gateway), with health checks. Its firewall (lb_allowed_cidrs) is set by prepare.yml. Runs
+# whatever load_balancer says, so the server stays ready as a standby while the Cloudflare load balancer is active.
 - name: HAProxy load balancer
   hosts: lb
   become: true

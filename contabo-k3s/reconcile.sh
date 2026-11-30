@@ -15,6 +15,7 @@ usage() {
 Usage: contabo-k3s/reconcile.sh [--plan] [--yes] [--plan-file <file>] [--control-plane-only]
        contabo-k3s/reconcile.sh --workers <name>[,<name>...]
        contabo-k3s/reconcile.sh --check <node>[,<node>...]
+       contabo-k3s/reconcile.sh --edge
 
   --plan                 Show the Terraform plan and stop. Nothing is drained, taken over or cancelled.
   --yes                  Apply without asking.
@@ -23,6 +24,8 @@ Usage: contabo-k3s/reconcile.sh [--plan] [--yes] [--plan-file <file>] [--control
   --control-plane-only   Stop after the control plane and HAProxy: leave the workers and the check to the two below.
   --workers <names>      Only install k3s on these workers (the control plane must be up). Needs K3S_TOKEN.
   --check <nodes>        Only check that these are exactly the nodes in the inventory, and all Ready.
+  --edge                 Only (re)configure HAProxy on the workers in front of the Istio gateway (ansible/edge.yml),
+                         once ../minikube-infrastructure has installed the gateway.
 
 Buy or rename servers in the Contabo control panel (terraform/nodes.auto.tfvars says how), then run this. Needs
 terraform, ansible-playbook (with Python netaddr), curl, jq and uuidgen, plus:
@@ -39,7 +42,7 @@ USAGE
 plan_only=false
 yes=false
 plan_file=""
-mode=all # all | control-plane | workers | check
+mode=all # all | control-plane | workers | check | edge
 names=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -50,13 +53,14 @@ while [[ $# -gt 0 ]]; do
     --control-plane-only) mode=control-plane ;;
     --workers) mode=workers; names="${2:?--workers needs node names}"; shift ;;
     --check) mode=check; names="${2:?--check needs node names}"; shift ;;
+    --edge) mode=edge ;;
     *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
   shift
 done
 
 tools=(terraform ansible-playbook jq)
-[[ "$mode" == workers || "$mode" == check ]] || tools+=(curl uuidgen)
+[[ "$mode" == workers || "$mode" == check || "$mode" == edge ]] || tools+=(curl uuidgen)
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || { echo "Missing $tool on PATH." >&2; exit 1; }
 done
@@ -73,9 +77,13 @@ fi
 
 terraform -chdir="$TF" init -input=false >/dev/null
 
-if [[ "$mode" == workers || "$mode" == check ]]; then
+if [[ "$mode" == workers || "$mode" == check || "$mode" == edge ]]; then
   cd "$ANSIBLE"
   ansible-galaxy collection install -r requirements.yml >/dev/null
+  if [[ "$mode" == edge ]]; then
+    echo "==> Edge: HAProxy on the workers in front of the Istio gateway"
+    exec ansible-playbook -i terraform_provider.yml edge.yml
+  fi
   if [[ "$mode" == workers ]]; then
     echo "==> k3s on $names"
     # Only workers: a name that is not one matches no host, and Ansible stops there.

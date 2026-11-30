@@ -47,7 +47,8 @@ resource "helm_release" "istiod" {
 
 # Istio ingress gateway (Envoy, injected from istiod's "gateway" template) in its own namespace. Values:
 # deploy/minikube/istio/ingressgateway.yaml. Service type LoadBalancer: Hetzner's cloud controller creates an LB11
-# (PROXY protocol) in front of it; jithendar.com's DNS points at that load balancer.
+# (PROXY protocol) in front of it; jithendar.com's DNS points at that load balancer. On the Contabo cluster
+# (var.ingressgateway_values_files) plain NodePorts, with HAProxy on each worker sending the PROXY protocol instead.
 resource "helm_release" "istio_ingressgateway" {
   name             = "istio-ingressgateway"
   namespace        = "istio-ingress"
@@ -55,7 +56,7 @@ resource "helm_release" "istio_ingressgateway" {
   repository       = "https://istio-release.storage.googleapis.com/charts"
   chart            = "gateway"
   version          = "1.30.7"
-  values           = [file("${local.minikube}/istio/ingressgateway.yaml")]
+  values           = [for f in var.ingressgateway_values_files : file("${local.minikube}/istio/${f}")]
 
   wait    = true
   timeout = var.helm_timeout

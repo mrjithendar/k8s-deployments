@@ -1,0 +1,288 @@
+name: Contabo k3s CI access
+
+# Lets other repositories' workflows use the Contabo cluster's Kubernetes API. contabo-k3s/ci-access.yml lists the
+# repositories and what each one gets. Each repository signs in as its own ServiceAccount, with the same rights it had
+# on mk4. The API only answers ADMIN_CIDRS, so those workflows reach it through an SSH tunnel (each repository's
+# .github/actions/contabo-k3s-api). The tunnel runs as user kube-tunnel, whose key can forward to the API and do
+# nothing else (contabo-k3s/ansible/api-tunnel.yml). The root key (SSH_PRIVATE_KEY) never leaves this repository.
+#
+# Start it by hand, from master. Each run:
+#   1. makes a new tunnel key and authorizes only that key for kube-tunnel on the control-plane node.
+#   2. Over root's own tunnel, as cluster-admin, applies each repository's rbac files and creates any missing token
+#      Secrets. With rotate_tokens it replaces them, which stops every copy of the old tokens.
+#   3. Opens a tunnel as kube-tunnel with the new key and signs in with every token. It also checks that the key opens
+#      no shell and reaches no other port.
+#   4. Writes CONTABO_K3S_SSH_KEY, CONTABO_K3S_SSH_HOST, CONTABO_K3S_CA_DATA and the tokens into each repository, all
+#      as secrets. It uses the runners' GitHub App (RUNNERS_GITHUB_APP_*) with a token limited to those repositories
+#      and to their secrets and environments.
+# Run it again after the control plane is rebuilt (new address, new CA, and a new server has no kube-tunnel) and after
+# you add a repository to contabo-k3s/ci-access.yml. Until then, those workflows stop with "not set" or cannot
+# connect. It needs the cluster and its infrastructure (create-contabo-k3s.yml), which make the namespaces and Argo CD.
+#
+# Environment contabo-k3s (create-contabo-k3s.yml uses the same values): secrets SSH_PRIVATE_KEY,
+# RUNNERS_GITHUB_APP_ID and RUNNERS_GITHUB_APP_PRIVATE_KEY, and variable MK4_TERRAFORM_ROLE_ARN, which reads the
+# cluster's state (read only) to name the nodes. This repository is public, and so are its run logs: the node's address
+# is masked, and the tokens and the key are never printed.
+on:
+  workflow_dispatch:
+    inputs:
+      rotate_tokens:
+        description: Also replace the ServiceAccount tokens (the old ones stop working)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contabo-k3s-ci-access
+  cancel-in-progress: false
+
+env:
+  # As in create-contabo-k3s.yml: addresses and ids in what Ansible and Terraform print.
+  REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/\[id=[^]]*\]/[id=hidden]/g; s/\b[0-9]{9,10}\b/<id>/g; s/[0-9a-f]{32}/<hidden>/g'
+  CONFIG: contabo-k3s/ci-access.yml
+
+jobs:
+  access:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04-arm
+    environment: contabo-k3s
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check settings
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          APP_ID: ${{ secrets.RUNNERS_GITHUB_APP_ID }}
+          APP_KEY: ${{ secrets.RUNNERS_GITHUB_APP_PRIVATE_KEY }}
+          ROLE: ${{ vars.MK4_TERRAFORM_ROLE_ARN }}
+        run: |
+          missing=()
+          [[ -n "$SSH_PRIVATE_KEY" ]] || missing+=(SSH_PRIVATE_KEY)
+          [[ -n "$APP_ID" ]] || missing+=(RUNNERS_GITHUB_APP_ID)
+          [[ -n "$APP_KEY" ]] || missing+=(RUNNERS_GITHUB_APP_PRIVATE_KEY)
+          [[ -n "$ROLE" ]] || missing+=("variable MK4_TERRAFORM_ROLE_ARN")
+          [[ ${#missing[@]} -eq 0 ]] || { echo "::error::Not set in environment contabo-k3s: ${missing[*]}"; exit 1; }
+
+      - uses: ./.github/actions/contabo-k3s-setup
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+          aws-role: ${{ vars.MK4_TERRAFORM_ROLE_ARN }}
+          state-access: read
+
+      # Python and PyYAML come with Ansible (the step above).
+      - name: Read contabo-k3s/ci-access.yml
+        id: config
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          python contabo-k3s/ci-access-config.py "$CONFIG" "$OWNER" > "$RUNNER_TEMP/ci-access.json"
+          names() { jq -r "[.repositories | to_entries[] | $1 | .key | split(\"/\")[1]] | join(\",\")" "$RUNNER_TEMP/ci-access.json"; }
+          {
+            echo "repositories=$(names 'select(true)')"
+            echo "environment-repositories=$(names 'select(.value.environment != null)')"
+          } >> "$GITHUB_OUTPUT"
+          jq -r '.repositories | keys_unsorted[]' "$RUNNER_TEMP/ci-access.json"
+
+      - name: The control-plane node
+        run: |
+          set -euo pipefail
+          terraform -chdir=contabo-k3s/terraform init -input=false -no-color >/dev/null
+          master="$(terraform -chdir=contabo-k3s/terraform output -json nodes \
+            | jq -r '[to_entries[] | select(.value.role == "server") | .value.ipv4] | first // empty')"
+          [[ -n "$master" ]] || { echo "::error::The cluster's state names no control-plane node: run create-contabo-k3s.yml first"; exit 1; }
+          echo "::add-mask::$master"
+          echo "MASTER=$master" >> "$GITHUB_ENV"
+
+      # A new key every run: the repositories get it in the last step.
+      - name: Tunnel key and user kube-tunnel (ansible/api-tunnel.yml)
+        run: |
+          set -euo pipefail
+          ssh-keygen -q -t ed25519 -N '' -C kube-tunnel -f "$RUNNER_TEMP/kube-tunnel"
+          while IFS= read -r line; do [[ -z "$line" ]] || echo "::add-mask::$line"; done < "$RUNNER_TEMP/kube-tunnel"
+          cd contabo-k3s/ansible
+          ansible-galaxy collection install -r requirements.yml >/dev/null
+          ansible-playbook -i terraform_provider.yml api-tunnel.yml \
+            -e "$(jq -cn --arg key "$(awk '{print $1, $2}' "$RUNNER_TEMP/kube-tunnel.pub")" '{kube_tunnel_public_key: $key}')" \
+            2>&1 | sed -u -E "$REDACT"
+
+      - name: Kubernetes API through SSH (root, for the setup)
+        run: |
+          set -euo pipefail
+          bash contabo-k3s/download-kubeconfig.sh -i ~/.ssh/k3s -o "$RUNNER_TEMP/admin.kubeconfig" --tunnel 6443 "$MASTER" 2>&1 \
+            | sed -u -E "$REDACT"
+          echo "KUBECONFIG=$RUNNER_TEMP/admin.kubeconfig" >> "$GITHUB_ENV"
+          KUBECONFIG="$RUNNER_TEMP/admin.kubeconfig" kubectl config view --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' \
+            > "$RUNNER_TEMP/ca.b64"
+          [[ -s "$RUNNER_TEMP/ca.b64" ]] || { echo "::error::The cluster's kubeconfig has no CA certificate"; exit 1; }
+
+      # Every token Secret first when rotating (the rbac files may make them again), then each repository's rbac files,
+      # then whatever token Secret is still missing. The files come from each repository's default branch.
+      - name: ServiceAccounts and their tokens
+        env:
+          ROTATE: ${{ inputs.rotate_tokens }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          json="$RUNNER_TEMP/ci-access.json"
+          install -d -m 700 "$RUNNER_TEMP/tokens"
+          mapfile -t accounts < <(jq -r '[.repositories[].tokens[]] | unique[]' "$json")
+
+          if [[ "$ROTATE" == true ]]; then
+            for account in "${accounts[@]}"; do
+              kubectl -n "${account%%/*}" delete secret "${account#*/}-token" --ignore-not-found
+            done
+          fi
+
+          while IFS= read -r repo; do
+            while IFS= read -r file; do
+              [[ -n "$file" ]] || continue
+              echo "== $repo: $file"
+              gh api "repos/$repo/contents/$file" -H 'Accept: application/vnd.github.raw' > "$RUNNER_TEMP/rbac.yaml" \
+                || { echo "::error::Could not read $file from $repo"; exit 1; }
+              kubectl apply -f "$RUNNER_TEMP/rbac.yaml" \
+                || { echo "::error::Could not apply $file of $repo. \"namespaces ... not found\": run create-contabo-k3s.yml with the infrastructure first"; exit 1; }
+            done < <(jq -r --arg r "$repo" '.repositories[$r].rbac // [] | .[]' "$json")
+          done < <(jq -r '.repositories | keys_unsorted[]' "$json")
+
+          for account in "${accounts[@]}"; do
+            ns="${account%%/*}" sa="${account#*/}"
+            kubectl -n "$ns" get serviceaccount "$sa" -o name >/dev/null 2>&1 \
+              || { echo "::error::No ServiceAccount $account: its repository's rbac files (or minikube-infrastructure/) make it"; exit 1; }
+            if ! kubectl -n "$ns" get secret "$sa-token" -o name >/dev/null 2>&1; then
+              kubectl apply -f - <<YAML
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: $sa-token
+            namespace: $ns
+            labels: {app.kubernetes.io/managed-by: contabo-k3s-ci-access}
+            annotations:
+              kubernetes.io/service-account.name: $sa
+          type: kubernetes.io/service-account-token
+          YAML
+            fi
+            token=""
+            for _ in $(seq 1 20); do
+              token="$(kubectl -n "$ns" get secret "$sa-token" -o jsonpath='{.data.token}' | base64 -d || true)"
+              [[ -n "$token" ]] && break
+              sleep 1
+            done
+            [[ -n "$token" ]] || { echo "::error::Kubernetes issued no token into Secret $ns/$sa-token"; exit 1; }
+            echo "::add-mask::$token"
+            (umask 077; printf '%s' "$token" > "$RUNNER_TEMP/tokens/${ns}_$sa")
+          done
+          unset token
+
+      # What the repositories will do: the new key opens a tunnel as kube-tunnel, and every token signs in through it.
+      - name: Every token signs in through kube-tunnel
+        run: |
+          set -euo pipefail
+          ssh_args=(-i "$RUNNER_TEMP/kube-tunnel" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15
+                    -o StrictHostKeyChecking=yes)
+          ssh "${ssh_args[@]}" -f -N -o ExitOnForwardFailure=yes -L 127.0.0.1:16443:127.0.0.1:6443 "kube-tunnel@$MASTER"
+          base64 -d < "$RUNNER_TEMP/ca.b64" > "$RUNNER_TEMP/ca.crt"
+          {
+            echo '### CI access'
+            echo '| ServiceAccount | signs in through kube-tunnel as |'
+            echo '| --- | --- |'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for file in "$RUNNER_TEMP"/tokens/*; do
+            account="$(basename "$file")"; account="${account/_//}"
+            who="$(kubectl --kubeconfig /dev/null --server https://127.0.0.1:16443 --certificate-authority "$RUNNER_TEMP/ca.crt" \
+              --token "$(cat "$file")" --request-timeout=20s auth whoami -o jsonpath='{.status.userInfo.username}')"
+            echo "| $account | $who |" >> "$GITHUB_STEP_SUMMARY"
+            [[ "$who" == "system:serviceaccount:${account%%/*}:${account#*/}" ]] \
+              || { echo "::error::The token of $account signs in as \"$who\""; exit 1; }
+            echo "$account: OK"
+          done
+
+          # The key opens nothing else: no command, and no tunnel to another port (sshd's own, which would greet).
+          if out="$(ssh "${ssh_args[@]}" "kube-tunnel@$MASTER" id 2>&1)" || [[ "$out" == *uid=* ]]; then
+            echo "::error::kube-tunnel ran a command"; exit 1
+          fi
+          ssh "${ssh_args[@]}" -f -N -L 127.0.0.1:16444:127.0.0.1:22 "kube-tunnel@$MASTER"
+          greeting="$(timeout 10 bash -c 'exec 3<>/dev/tcp/127.0.0.1/16444 && head -c 4 <&3' 2>/dev/null || true)"
+          [[ "$greeting" != SSH-* ]] || { echo "::error::kube-tunnel reached a port other than the API's"; exit 1; }
+          echo "kube-tunnel: no command, no other port"
+
+      # Limited to the repositories in contabo-k3s/ci-access.yml, and to their secrets and environments. (No variables:
+      # this version of the action cannot ask for them, so the CA is a secret too.)
+      - name: GitHub token for those repositories
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ secrets.RUNNERS_GITHUB_APP_ID }}
+          private-key: ${{ secrets.RUNNERS_GITHUB_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.config.outputs.repositories }}
+          permission-secrets: write
+          permission-environments: write
+
+      # Only to create a missing environment and its branch rule, only where one is named.
+      - name: GitHub token to create environments
+        id: admin
+        if: steps.config.outputs.environment-repositories != ''
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ secrets.RUNNERS_GITHUB_APP_ID }}
+          private-key: ${{ secrets.RUNNERS_GITHUB_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.config.outputs.environment-repositories }}
+          permission-actions: read
+          permission-administration: write
+
+      - name: Write the values into each repository
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ADMIN_TOKEN: ${{ steps.admin.outputs.token }}
+        run: |
+          set -euo pipefail
+          json="$RUNNER_TEMP/ci-access.json"
+          ca="$(cat "$RUNNER_TEMP/ca.b64")"
+          { echo; echo '| Repository | written |'; echo '| --- | --- |'; } >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r repo; do
+            target=(--repo "$repo")
+            where="repository secrets"
+            env="$(jq -r --arg r "$repo" '.repositories[$r].environment // empty' "$json")"
+            if [[ -n "$env" ]]; then
+              if ! GH_TOKEN="$ADMIN_TOKEN" gh api "repos/$repo/environments/$env" --silent 2>/dev/null; then
+                branch="$(gh api "repos/$repo" --jq .default_branch)"
+                GH_TOKEN="$ADMIN_TOKEN" gh api -X PUT "repos/$repo/environments/$env" --silent --input - \
+                  <<<'{"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}'
+                GH_TOKEN="$ADMIN_TOKEN" gh api -X POST "repos/$repo/environments/$env/deployment-branch-policies" --silent \
+                  -f name="$branch" -f type=branch
+                echo "$repo: created environment $env (deployable from $branch only)"
+              fi
+              target+=(--env "$env")
+              where="environment $env"
+            fi
+            gh secret set CONTABO_K3S_SSH_KEY "${target[@]}" < "$RUNNER_TEMP/kube-tunnel"
+            printf '%s' "$MASTER" | gh secret set CONTABO_K3S_SSH_HOST "${target[@]}"
+            printf '%s' "$ca" | gh secret set CONTABO_K3S_CA_DATA "${target[@]}"
+            written=(CONTABO_K3S_SSH_KEY CONTABO_K3S_SSH_HOST CONTABO_K3S_CA_DATA)
+            while IFS=$'\t' read -r name account; do
+              gh secret set "$name" "${target[@]}" < "$RUNNER_TEMP/tokens/${account/\//_}"
+              written+=("$name")
+            done < <(jq -r --arg r "$repo" '.repositories[$r].tokens | to_entries[] | "\(.key)\t\(.value)"' "$json")
+            echo "$repo ($where): ${written[*]}"
+            echo "| $repo | $where: ${written[*]} |" >> "$GITHUB_STEP_SUMMARY"
+          done < <(jq -r '.repositories | keys_unsorted[]' "$json")
+
+      - name: Remove keys, tokens, kubeconfig and tunnels
+        if: always()
+        run: |
+          pkill -f 'L 127.0.0.1:(6443|16443|16444):' || true
+          rm -rf "$RUNNER_TEMP/kube-tunnel" "$RUNNER_TEMP/kube-tunnel.pub" "$RUNNER_TEMP/tokens" "$RUNNER_TEMP/admin.kubeconfig" \
+            "$RUNNER_TEMP/rbac.yaml" ~/.ssh/k3s

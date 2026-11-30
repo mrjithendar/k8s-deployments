@@ -1,0 +1,38 @@
+# Other repositories whose workflows use this cluster's Kubernetes API. .github/workflows/contabo-k3s-ci-access.yml
+# sets each one up and writes what it needs into it (README.md, "Other repositories' workflows"):
+#   CONTABO_K3S_SSH_KEY    secret    key of user kube-tunnel (ansible/api-tunnel.yml): a tunnel to the API, nothing else
+#   CONTABO_K3S_SSH_HOST   secret    the control-plane node's public address
+#   CONTABO_K3S_CA_DATA    secret    the cluster's CA certificate (base64), to check the API through the tunnel
+#   and one secret per entry of "tokens".
+# Each repository's .github/actions/contabo-k3s-api opens the tunnel and writes the kubeconfig.
+#
+# Per repository:
+#   rbac         files in that repository (read from its default branch) that make its ServiceAccounts and their
+#                rights; applied with cluster-admin before the tokens are read. Leave out when the ServiceAccount is
+#                made elsewhere.
+#   tokens       secret name: <namespace>/<ServiceAccount>. The token is that of Secret <ServiceAccount>-token, which
+#                is created when missing. Repositories are set up in this order, so a ServiceAccount made by an earlier
+#                entry's rbac can be used by a later one.
+#   environment  optional: write all of that repository's values into this GitHub environment, created when missing
+#                and deployable from the default branch only, instead of the repository's own secrets.
+repositories:
+  mrjithendar/jithendar.com:
+    rbac:
+      - kubernetes/80-ci-deployer.yaml # restarts only: practice-programming rolls the sites with it
+      - kubernetes/85-ci-applier.yaml
+    tokens:
+      CONTABO_K3S_CI_APPLY_TOKEN: jithendar/github-ci-applier
+  mrjithendar/practice-programming:
+    tokens:
+      CONTABO_K3S_CI_APPLY_TOKEN: jithendar/github-ci-applier
+      CONTABO_K3S_CI_TOKEN: jithendar/github-ci-deployer
+  mrjithendar/moks-rag:
+    rbac:
+      - deploy/argocd/ci-rbac.yaml
+    tokens:
+      CONTABO_K3S_ARGOCD_TOKEN: argocd/github-rag-argocd-deployer
+  # The ServiceAccount and its Role come from ../minikube-infrastructure (grafana.tf).
+  mrjithendar/monitoring:
+    environment: contabo-k3s
+    tokens:
+      CONTABO_K3S_DASHBOARDS_TOKEN: grafana-dashboards/github-dashboards-deployer

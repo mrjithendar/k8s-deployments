@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # CI only (.github/workflows/check-contabo-k3s.yml): installs ansible/requirements.yml, syntax-checks the playbooks and
-# runs prepare.yml, load-balancer.yml, edge.yml and flannel-backend.yml for real against THIS machine (firewall, SSH
-# settings, HAProxy, flannel's interface), with made-up other servers, to check which rules they add and delete, what
-# HAProxy sends and when k3s is stopped. Needs a throwaway Ubuntu machine with passwordless sudo.
+# runs prepare.yml, load-balancer.yml, edge.yml, flannel-backend.yml and api-tunnel.yml for real against THIS machine
+# (firewall, SSH settings, HAProxy, flannel's interface, the SSH tunnel user), with made-up other servers, to check
+# which rules they add and delete, what HAProxy sends, when k3s is stopped and what user kube-tunnel can reach. Needs a
+# throwaway Ubuntu machine with passwordless sudo.
 set -euo pipefail
 [[ "${CI:-}" == true ]] || { echo "This rewrites the machine's firewall: run it in CI only." >&2; exit 1; }
 cd "$(dirname -- "${BASH_SOURCE[0]}")/ansible"
@@ -39,7 +40,7 @@ inventory() {
 inventory server 192.0.2.2 192.0.2.3
 ansible-playbook -i "$work/hosts.yml" --syntax-check \
   prepare.yml drain-removed.yml load-balancer.yml edge.yml private-network.yml flannel-backend.yml k3s-rejoin.yml \
-  verify.yml k3s.orchestration.site
+  verify.yml api-tunnel.yml k3s.orchestration.site
 
 play() { ansible-playbook -i "$work/hosts.yml" --limit this "$@"; }
 
@@ -133,4 +134,44 @@ play flannel-backend.yml
 ! ip link show flannel-wg >/dev/null 2>&1 || { echo "flannel-wg is still there." >&2; exit 1; }
 ! systemctl is-active --quiet k3s-agent || { echo "k3s-agent still runs." >&2; exit 1; }
 play flannel-backend.yml
+
+# api-tunnel.yml on the control-plane node: kube-tunnel's key opens a tunnel to 127.0.0.1:6443 and nothing else. A
+# stand-in API answers there, and a stand-in for anything else on 6444.
+inventory server 192.0.2.2
+ssh-keygen -q -t ed25519 -N '' -f "$work/tunnel"
+ssh-keygen -q -t ed25519 -N '' -f "$work/tunnel-old"
+key() { jq -cn --arg key "$(awk '{print $1, $2}' "$1.pub")" '{kube_tunnel_public_key: $key}'; }
+! play api-tunnel.yml >/dev/null 2>&1 || { echo "api-tunnel.yml ran without a key." >&2; exit 1; }
+play api-tunnel.yml -e "$(key "$work/tunnel-old")"
+play api-tunnel.yml -e "$(key "$work/tunnel")"
+servers=()
+for port in 6443 6444; do
+  mkdir -p "$work/www-$port"; echo "port $port" > "$work/www-$port/index.html"
+  python3 -m http.server "$port" --bind 127.0.0.1 --directory "$work/www-$port" >/dev/null 2>&1 &
+  servers+=($!)
+done
+for _ in $(seq 1 20); do curl -s -o /dev/null http://127.0.0.1:6444/ && break; sleep 0.5; done
+get() { curl -s --max-time 5 "http://127.0.0.1:$1/" || true; }
+ssh_opts=(-o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR)
+tunnel=(-i "$work/tunnel" "${ssh_opts[@]}")
+ssh "${tunnel[@]}" -f -N -o ExitOnForwardFailure=yes -L 127.0.0.1:16443:127.0.0.1:6443 kube-tunnel@127.0.0.1
+[[ "$(get 16443)" == "port 6443" ]] || { echo "kube-tunnel cannot reach the API." >&2; exit 1; }
+ssh "${tunnel[@]}" -f -N -L 127.0.0.1:16444:127.0.0.1:6444 kube-tunnel@127.0.0.1
+[[ "$(get 16444)" != "port 6444" ]] || { echo "kube-tunnel reached another port." >&2; exit 1; }
+ssh "${tunnel[@]}" -f -N -L 127.0.0.1:16445:localhost:6443 kube-tunnel@127.0.0.1
+[[ "$(get 16445)" != "port 6443" ]] || { echo "kube-tunnel reached the API by another name." >&2; exit 1; }
+if out="$(ssh "${tunnel[@]}" kube-tunnel@127.0.0.1 id 2>&1)" || [[ "$out" == *uid=* ]]; then
+  echo "kube-tunnel ran a command: $out" >&2; exit 1
+fi
+# A remote forward that worked would keep ssh connected until the timeout (124).
+rc=0; timeout 20 ssh "${tunnel[@]}" -N -o ExitOnForwardFailure=yes -R 127.0.0.1:16446:127.0.0.1:22 kube-tunnel@127.0.0.1 \
+  2>/dev/null || rc=$?
+[[ $rc -ne 0 && $rc -ne 124 ]] || { echo "kube-tunnel opened a remote forward." >&2; exit 1; }
+out="$(ssh -i "$work/tunnel-old" "${ssh_opts[@]}" kube-tunnel@127.0.0.1 true 2>&1 || true)"
+[[ "$out" == *"Permission denied"* ]] || { echo "The replaced key still logs in: $out" >&2; exit 1; }
+# Everyone else keeps the machine's own SSH settings (root's tunnel in the workflows).
+sudo /usr/sbin/sshd -T -C user=root,host=localhost,addr=127.0.0.1 | grep -qx 'allowtcpforwarding yes' \
+  || { echo "root lost TCP forwarding." >&2; exit 1; }
+pkill -f 'L 127.0.0.1:1644[3-5]:' || true
+kill "${servers[@]}" 2>/dev/null || true
 echo "Playbooks OK."

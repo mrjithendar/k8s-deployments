@@ -107,6 +107,10 @@ workflow. Two boxes guard `apply`, and one field rebuilds servers:
 - `replace`: node names, comma separated (e.g. `master-1`). Each server is cancelled and ordered again with the
   file's current region and plan; it needs `allow_cancel`. Servers taken over by `instance_id` are refused.
 
+When the plan changes anything at Cloudflare, it first checks that `CLOUDFLARE_API_TOKEN` may read the zone's DNS
+records, its load balancers and the account's monitors, and names any permission the token lacks, before anything is
+ordered.
+
 This repository is public, so the run logs hide addresses, server names and ids: take them from the Contabo control
 panel.
 

@@ -150,8 +150,11 @@ jobs:
           tf plan -input=false -no-color -lock-timeout=5m -out="$RUNNER_TEMP/tfplan" 2>&1 | sed -u -E "$REDACT"
           tf show -json "$RUNNER_TEMP/tfplan" > "$RUNNER_TEMP/plan.json"
           servers() {
+            # A server taken over by instance_id is created in Terraform's terms, but not bought.
             jq -r --arg action "$1" '[.resource_changes[]? | select(.type == "contabo_instance" and .mode == "managed"
-              and (.change.actions | index($action))) | .index] | join(", ")' "$RUNNER_TEMP/plan.json"
+              and (.change.actions | index($action)))
+              | .index + (if $action == "create" and ((.change.after.existing_instance_id // "") != "") then " (take over)"
+                          else "" end)] | join(", ")' "$RUNNER_TEMP/plan.json"
           }
           order="$(servers create)"
           cancel="$(servers delete)"

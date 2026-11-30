@@ -8,6 +8,8 @@
 #
 #   scripts/postgres/backup-secret.sh            # prompts for both keys (nothing is echoed or stored in history)
 #
+# Without a prompt (a workflow): the keys in R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY.
+#
 # Uses the current kubectl context unless KUBE_CONTEXT is set (KUBE_CONTEXT=mk4 scripts/postgres/backup-secret.sh).
 # Afterwards set postgres_backups in minikube-infrastructure/vars/mk4.tfvars and apply.
 set -euo pipefail
@@ -16,8 +18,9 @@ ctx=()
 [[ -n "${KUBE_CONTEXT:-}" ]] && ctx=(--context "$KUBE_CONTEXT")
 echo "kubectl context: ${KUBE_CONTEXT:-$(kubectl config current-context)}"
 
-read -r -p "R2 Access Key ID: " key_id
-read -r -s -p "R2 Secret Access Key: " secret_key; echo
+key_id="${R2_ACCESS_KEY_ID:-}" secret_key="${R2_SECRET_ACCESS_KEY:-}"
+[[ -n "$key_id" ]] || read -r -p "R2 Access Key ID: " key_id
+[[ -n "$secret_key" ]] || { read -r -s -p "R2 Secret Access Key: " secret_key; echo; }
 [[ ${#key_id} -ge 20 && ${#secret_key} -ge 40 ]] || { echo "Those do not look like R2 keys (ID 32 chars, secret 64)." >&2; exit 1; }
 
 # Through the environment and stdin only: the keys never appear on a command line (ps) or in a file.

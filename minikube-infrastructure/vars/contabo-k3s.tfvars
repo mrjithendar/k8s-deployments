@@ -19,12 +19,24 @@ github_runners_config_url = "https://github.com/mrjithendar"
 # jithendar.com and www are proxied by Cloudflare, which also sends visitors to these workers (round-robin DNS).
 cloudflare_proxied = true
 
-# Not here yet, each for a reason:
-#   grafana_public     needs the Grafana org "Public" on this cluster's Grafana first (docs/grafana-public.md); Grafana
-#                      does not start while the org is missing.
-#   tempo              needs its own R2 bucket and Secret observability/tempo-r2 on this cluster; traces stay in Jaeger.
-#   postgres_backups   needs a bucket of its own: sharing mk4's would overwrite mk4's backups and WAL archive.
-#   cloudflare_access  as on mk4, once the Zero Trust application exists.
+# Read-only Grafana for everyone, as on mk4 (docs/grafana-public.md). The workflow creates the org "Public" first
+# (step "Grafana org Public", scripts/grafana/public-org.sh) and stops if Grafana gives it another id than this one. On
+# a new Grafana the first org made after the main one is 2. The human check is Cloudflare's WAF rule for
+# jithendar.com/grafana, which serves both clusters.
+grafana_public = {
+  org_id = 2
+}
+
+# Set by the workflow, not here: on once all of a feature's values are in environment contabo-k3s (bucket names,
+# retention and Access ids are the owner's; the R2 keys are secrets). contabo-k3s/infrastructure-features.sh checks
+# the keys against the bucket, writes the Secret and sets TF_VAR_<name>; a value set here would override it.
+#   tempo              TEMPO_R2_BUCKET, TEMPO_RETENTION, secrets TEMPO_R2_ACCESS_KEY_ID, TEMPO_R2_SECRET_ACCESS_KEY.
+#                      A bucket of its own; until then traces stay in Jaeger.
+#   postgres_backups   POSTGRES_BACKUP_R2_BUCKET, POSTGRES_BACKUP_RETENTION (optional, else 14d), secrets
+#                      POSTGRES_BACKUP_R2_ACCESS_KEY_ID, POSTGRES_BACKUP_R2_SECRET_ACCESS_KEY. Not mk4's bucket,
+#                      nor Tempo's: sharing one overwrites the other's backups and WAL archive.
+#   cloudflare_access  CLOUDFLARE_ACCESS_TEAM_DOMAIN, CLOUDFLARE_ACCESS_AUDIENCES, once the Zero Trust application
+#                      exists (docs/cloudflare-access-and-db-backups.md).
 
 # mk4's databases and Valkey tenants (vars/mk4.tfvars says what each is for), without RoboShop's (shipping, roboshop):
 # RoboShop does not move to this cluster. They start empty here.

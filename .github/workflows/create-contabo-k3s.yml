@@ -28,6 +28,15 @@ name: Create Contabo k3s
 #   CERT_MANAGER_CLOUDFLARE_TOKEN   optional: a token with Zone DNS Edit and Zone Read on jithendar.com for
 #                     cert-manager's DNS-01 certificates; unset, CLOUDFLARE_API_TOKEN is used
 #   ADMIN_CIDRS       required here: also who may reach /postgres and /redis
+#   MONITORING_AUTH_USERNAME, MONITORING_AUTH_PASSWORD   Grafana's admin login (and /prometheus's): Secret
+#                     monitoring/monitoring-auth, which Grafana needs to start. Optional once that Secret exists.
+#   Optional features, each on once all its values are set (contabo-k3s/infrastructure-features.sh):
+#     Tempo               variables TEMPO_R2_BUCKET, TEMPO_RETENTION; secrets TEMPO_R2_ACCESS_KEY_ID, TEMPO_R2_SECRET_ACCESS_KEY
+#     PostgreSQL backups  variables POSTGRES_BACKUP_R2_BUCKET, POSTGRES_BACKUP_RETENTION (optional);
+#                         secrets POSTGRES_BACKUP_R2_ACCESS_KEY_ID, POSTGRES_BACKUP_R2_SECRET_ACCESS_KEY
+#     Cloudflare Access   variables CLOUDFLARE_ACCESS_TEAM_DOMAIN, CLOUDFLARE_ACCESS_AUDIENCES
+#     R2's account: variable CLOUDFLARE_ACCOUNT_ID, or else the one in contabo-k3s/terraform/nodes.auto.tfvars
+#   Public Grafana is on in vars/contabo-k3s.tfvars: the job creates Grafana's org "Public" (scripts/grafana/public-org.sh).
 # load_balancer in nodes.auto.tfvars picks Cloudflare round-robin DNS, Cloudflare Load Balancing or HAProxy.
 # Nothing needs to run on a workstation: buy or rename servers in the Contabo control panel, edit nodes.auto.tfvars
 # on github.com if need be, then start this workflow.
@@ -420,20 +429,36 @@ jobs:
 
       # What the stack reads or writes into but does not make (mk4 has them by hand): the applications' namespaces for
       # their database and Valkey credentials, roboshop-ai (the OpenTelemetry collector's alias Service lives there),
-      # cert-manager's Cloudflare token, and the gateway's logins (all locked until the applications' own login Secrets
-      # exist here). Each is created when missing or updated; nothing else changes.
+      # cert-manager's Cloudflare token, Grafana's admin login (monitoring-auth, also the gateway's /prometheus login),
+      # and the gateway's logins (all locked until the applications' own login Secrets exist here). Each is created
+      # when missing or updated; nothing else changes.
       - name: Prerequisites on the cluster
         env:
+          ACTION: ${{ inputs.action }}
           CERT_TOKEN: ${{ secrets.CERT_MANAGER_CLOUDFLARE_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+          MONITORING_AUTH_USERNAME: ${{ secrets.MONITORING_AUTH_USERNAME }}
+          MONITORING_AUTH_PASSWORD: ${{ secrets.MONITORING_AUTH_PASSWORD }}
         run: |
           set -euo pipefail
           apps="$(echo 'jsonencode(sort(distinct(concat([for d in values(var.postgres_databases) : d.namespace], [for t in values(var.redis_tenants) : t.namespace]))))' \
             | terraform -chdir="$INFRA" console -var-file="$INFRA_VARS" | jq -r 'fromjson[]')"
-          for ns in istio-ingress cert-manager roboshop-ai $apps; do
+          for ns in istio-ingress cert-manager roboshop-ai monitoring $apps; do
             kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
           done
           kubectl -n cert-manager create secret generic cloudflare-api-token \
             --from-file=api-token=<(printf '%s' "$CERT_TOKEN") --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+          # Grafana does not start without monitoring-auth, and keeps the admin password it first started with:
+          # changing the secrets later updates the Secret (and /prometheus's login), not Grafana's admin password.
+          if [[ -n "$MONITORING_AUTH_USERNAME" && -n "$MONITORING_AUTH_PASSWORD" ]]; then
+            kubectl -n monitoring create secret generic monitoring-auth \
+              --from-file=username=<(printf '%s' "$MONITORING_AUTH_USERNAME") \
+              --from-file=password=<(printf '%s' "$MONITORING_AUTH_PASSWORD") \
+              --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+          elif ! kubectl --request-timeout=20s -n monitoring get secret monitoring-auth -o name >/dev/null 2>&1; then
+            message="Secret monitoring/monitoring-auth (Grafana's admin login) is missing and Grafana does not start without it: set secrets MONITORING_AUTH_USERNAME and MONITORING_AUTH_PASSWORD of environment contabo-k3s"
+            if [[ "$ACTION" == apply ]]; then echo "::error::$message"; exit 1; fi
+            echo "::warning::$message"
+          fi
           python3 scripts/istio/gateway-basic-auth.py --context contabo-k3s
 
       # The stack installs StorageClass local-path (and metrics-server, where var.metrics_server) itself; k3s's own
@@ -499,6 +524,48 @@ jobs:
             -target=kubernetes_namespace_v1.postgres_db 2>&1 | sed -u -E "$REDACT"
           kubectl --request-timeout=20s wait --for=condition=Established --timeout=120s \
             crd/clusters.postgresql.cnpg.io crd/databases.postgresql.cnpg.io crd/poolers.postgresql.cnpg.io
+
+      # Tempo, PostgreSQL backups and Cloudflare Access, each on once all its values are set in this environment: the
+      # R2 keys are checked against their bucket, the Secrets written, and TF_VAR_tempo, TF_VAR_postgres_backups and
+      # TF_VAR_cloudflare_access handed to the plan below. After the CloudNativePG step: the backup Secret goes into
+      # postgres-db.
+      - name: Optional features (contabo-k3s/infrastructure-features.sh)
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          TEMPO_R2_BUCKET: ${{ vars.TEMPO_R2_BUCKET }}
+          TEMPO_RETENTION: ${{ vars.TEMPO_RETENTION }}
+          TEMPO_R2_ACCESS_KEY_ID: ${{ secrets.TEMPO_R2_ACCESS_KEY_ID }}
+          TEMPO_R2_SECRET_ACCESS_KEY: ${{ secrets.TEMPO_R2_SECRET_ACCESS_KEY }}
+          POSTGRES_BACKUP_R2_BUCKET: ${{ vars.POSTGRES_BACKUP_R2_BUCKET }}
+          POSTGRES_BACKUP_RETENTION: ${{ vars.POSTGRES_BACKUP_RETENTION }}
+          POSTGRES_BACKUP_R2_ACCESS_KEY_ID: ${{ secrets.POSTGRES_BACKUP_R2_ACCESS_KEY_ID }}
+          POSTGRES_BACKUP_R2_SECRET_ACCESS_KEY: ${{ secrets.POSTGRES_BACKUP_R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_ACCESS_TEAM_DOMAIN: ${{ vars.CLOUDFLARE_ACCESS_TEAM_DOMAIN }}
+          CLOUDFLARE_ACCESS_AUDIENCES: ${{ vars.CLOUDFLARE_ACCESS_AUDIENCES }}
+        # Not through $REDACT: it would rewrite the ::add-mask:: lines (32 hex digits) that hide the account id and the
+        # Access AUD tags from every later line, step environments included.
+        run: bash contabo-k3s/infrastructure-features.sh
+
+      # var.grafana_public sends anonymous visitors to Grafana's org "Public", and Grafana does not start while its
+      # provisioning names an org that does not exist. So Grafana runs without it first (a targeted apply with
+      # grafana_public = null, on a new cluster or whenever Grafana is down), scripts/grafana/public-org.sh creates the
+      # org (or finds it) and checks its id against vars/contabo-k3s.tfvars, and the apply below opens Grafana. The
+      # human check in front of it is Cloudflare's WAF rule for jithendar.com/grafana, which mk4 already has.
+      - name: Grafana org Public
+        if: inputs.action == 'apply'
+        run: |
+          set -euo pipefail
+          want="$(echo 'try(var.grafana_public.org_id, 0)' | terraform -chdir="$INFRA" console -var-file="$INFRA_VARS")"
+          if [[ "$want" == 0 ]]; then echo "grafana_public is not set: Grafana keeps its login"; exit 0; fi
+          ready="$(kubectl --request-timeout=20s -n monitoring get deployment grafana -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)"
+          if [[ "${ready:-0}" -lt 1 ]]; then
+            echo "Grafana is not running: installing it without the public org first"
+            scripts/lib/retry-chart-fetch.sh -- \
+              terraform -chdir="$INFRA" apply -input=false -no-color -auto-approve -lock-timeout=5m -var-file="$INFRA_VARS" \
+              -var 'grafana_public=null' -target=helm_release.grafana 2>&1 | sed -u -E "$REDACT"
+          fi
+          id="$(bash scripts/grafana/public-org.sh --expect "$want")"
+          echo "| Public Grafana | on: org Public (id $id) |" >> "$GITHUB_STEP_SUMMARY"
 
       - name: terraform plan
         run: |

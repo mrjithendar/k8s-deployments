@@ -51,7 +51,8 @@ Order matters: Grafana is never open without the check, and never restarts into 
    - **Challenge Passage** (a zone-wide setting under Security → Settings) is how long a passed check lasts. It also
      applies to every other challenge on the zone. The time is your choice.
 3. **Create the Grafana org `Public`** (once). Use exactly that name, because anonymous visitors go to the org of that
-   name:
+   name. `scripts/grafana/public-org.sh` does it (or finds it) and prints its id; on the Contabo cluster the workflow
+   runs it (contabo-k3s/README.md). By hand:
 
    ```bash
    kubectl -n monitoring port-forward svc/grafana 3000:80 &

@@ -139,13 +139,21 @@ runners), to this cluster:
   its own workflow.
 - **What differs from mk4:** the gateway is NodePorts behind HAProxy on each worker (`ansible/edge.yml`, applied after
   the stack: `reconcile.sh --edge`) instead of a Hetzner load balancer; the runner scale set is `contabo-k3s`
-  (`runs-on: contabo-k3s`); no PostgreSQL backups, Tempo or public Grafana until each has its own bucket or org here
-  (the variables file says why).
+  (`runs-on: contabo-k3s`).
+- **Public Grafana** is on, as on mk4: before the plan, the job makes sure Grafana runs and has the org `Public`
+  (`scripts/grafana/public-org.sh`; Grafana does not start while `grafana_public` names a missing org), then the apply
+  opens it. Cloudflare's WAF rule for `jithendar.com/grafana` is the human check for both clusters.
+- **Tempo, PostgreSQL backups and Cloudflare Access** are each on once all their values are set in environment
+  `contabo-k3s` ([below](#once-environment-and-secrets)); none of them is in a file. `infrastructure-features.sh`
+  checks the R2 keys against their bucket (list, write and delete one object), writes the Secret, and hands the
+  values to Terraform. Some of a feature's values without the others stop the job; the run's summary shows which
+  features are on.
 - **Reaching the API:** through an SSH tunnel to the control-plane node (`download-kubeconfig.sh --tunnel`), because
   the API only answers `ADMIN_CIDRS`.
 - **What the job creates first,** as mk4 has them by hand: the applications' namespaces (for their database and Valkey
-  credentials), cert-manager's Cloudflare token Secret, and the gateway's logins (`scripts/istio/gateway-basic-auth.py`;
-  locked until the applications' own login Secrets exist here).
+  credentials), cert-manager's Cloudflare token Secret, Grafana's admin login (`monitoring/monitoring-auth`, from the
+  `MONITORING_AUTH_*` secrets), and the gateway's logins (`scripts/istio/gateway-basic-auth.py`; locked until the
+  applications' own login Secrets exist here).
 - **jithendar.com:** Cloudflare's round-robin sends part of the visitors to these workers, so once the gateway runs
   here they get this cluster's answer, which has no applications until they move here too.
 - **The `scope` field:** `cluster and infrastructure` (the default: the infrastructure after the check),
@@ -190,6 +198,18 @@ gh api -X POST repos/$R/environments/contabo-k3s/deployment-branch-policies -f n
 | `CLOUDFLARE_API_TOKEN` | Only with `cloudflare` set: see [Load balancer](#load-balancer) for its permissions. |
 | `RUNNERS_GITHUB_APP_ID`, `RUNNERS_GITHUB_APP_INSTALLATION_ID`, `RUNNERS_GITHUB_APP_PRIVATE_KEY` | For the infrastructure: the runners' GitHub App, the same values as the secrets of environment `mk4` (environment secrets are not shared). |
 | `CERT_MANAGER_CLOUDFLARE_TOKEN` | Optional, for the infrastructure: a Cloudflare token with Zone → DNS → Edit and Zone → Zone → Read on `jithendar.com`, for cert-manager's DNS-01 certificates. Unset, `CLOUDFLARE_API_TOKEN` is used, which can do more. |
+| `MONITORING_AUTH_USERNAME`, `MONITORING_AUTH_PASSWORD` | Grafana's admin login (and `/prometheus`'s), written to Secret `monitoring/monitoring-auth`. An apply stops while neither these nor that Secret exist: Grafana does not start without it. Grafana keeps the password it first started with; changing these later does not change it. |
+
+Optional features, each on once all its values are set (variables under **Settings → Environments → contabo-k3s →
+Environment variables**, or `gh variable set NAME --env contabo-k3s -R $R`):
+
+| Feature | Variables | Secrets | Before |
+|---|---|---|---|
+| Tempo: traces in R2 in place of Jaeger ([tempo README](../deploy/minikube/observability/tempo/README.md)) | `TEMPO_R2_BUCKET`, `TEMPO_RETENTION` (how long a trace is kept, in h/m/s, e.g. `720h`; your choice, no default) | `TEMPO_R2_ACCESS_KEY_ID`, `TEMPO_R2_SECRET_ACCESS_KEY` | An R2 bucket of its own and an **Object Read & Write** R2 API token for that bucket only (the README's steps 1-2). |
+| PostgreSQL backups: base backups and WAL in R2 ([section 1](../docs/cloudflare-access-and-db-backups.md)) | `POSTGRES_BACKUP_R2_BUCKET`, `POSTGRES_BACKUP_RETENTION` (optional, e.g. `30d`; unset: `14d`) | `POSTGRES_BACKUP_R2_ACCESS_KEY_ID`, `POSTGRES_BACKUP_R2_SECRET_ACCESS_KEY` | Likewise a bucket of its own: not mk4's, not Tempo's. |
+| Cloudflare Access on the admin tools ([section 2](../docs/cloudflare-access-and-db-backups.md#2-cloudflare-proxy-and-access)) | `CLOUDFLARE_ACCESS_TEAM_DOMAIN` (`<team>.cloudflareaccess.com`), `CLOUDFLARE_ACCESS_AUDIENCES` (AUD tags, comma separated) | | The Zero Trust application (steps 2-5 there), with `/grafana` left out while Grafana is public. |
+
+R2's account is variable `CLOUDFLARE_ACCOUNT_ID`, or else `cloudflare.account_id` in `terraform/nodes.auto.tfvars`.
 
 Set one with `gh secret set NAME --env contabo-k3s -R $R` (it asks for the value), or in **Settings → Environments
 → contabo-k3s**. The AWS role for the state is the existing variable `MK4_TERRAFORM_ROLE_ARN`; the workflow limits

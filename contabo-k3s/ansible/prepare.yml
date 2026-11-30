@@ -42,10 +42,20 @@
         mode: "0644"
       notify: Reload SSH
 
+    # A new or reinstalled server runs apt by itself for its first minutes (apt-daily, unattended-upgrades). apt-get
+    # then waits for the package lock instead of failing, here and in k3s-ansible's package installs.
+    - name: Let apt wait for the package lock
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/90-lock-timeout
+        content: |
+          DPkg::Lock::Timeout "600";
+        mode: "0644"
+
     - name: Install ufw
       ansible.builtin.apt:
         name: ufw
         update_cache: true
+        lock_timeout: 600
 
     - name: Allow SSH (before the firewall is enabled)
       community.general.ufw:

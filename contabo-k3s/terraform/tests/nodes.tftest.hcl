@@ -96,9 +96,10 @@ run "servers_and_inventory" {
     error_message = "The inventory has each server's public IPv4 and login."
   }
   assert {
-    condition = (strcontains(ansible_host.node["worker-1"].variables.extra_agent_args, "enablelb=true")
-    && !strcontains(ansible_host.node["master-1"].variables.extra_server_args, "enablelb"))
-    error_message = "Only workers are labelled for ServiceLB."
+    condition = (alltrue([for c in ["traefik", "servicelb", "metrics-server", "local-storage"] :
+      strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--disable=${c}")])
+    && !strcontains(ansible_host.node["worker-1"].variables.extra_agent_args, "--node-label"))
+    error_message = "k3s leaves the edge, metrics-server and local-path storage to minikube-infrastructure; workers get no ServiceLB label."
   }
   assert {
     condition = (tolist(ansible_host.node["lb-1"].groups) == tolist(["lb"])
@@ -145,7 +146,7 @@ run "private_network" {
       && strcontains(ansible_host.node["worker-1"].variables.extra_agent_args, "--node-external-ip=192.0.2.10")
       && strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--tls-san=10.0.0.11")
     && !strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--flannel-external-ip"))
-    error_message = "k3s runs on the private address (tunnels too), and keeps the public one for ServiceLB."
+    error_message = "k3s runs on the private address (tunnels too), and keeps the public one as the external address."
   }
   assert {
     condition = (ansible_host.node["worker-1"].variables.private_ip == "10.0.0.11"

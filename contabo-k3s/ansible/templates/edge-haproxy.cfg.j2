@@ -1,0 +1,31 @@
+# Managed by contabo-k3s/ansible/edge.yml: edits here are overwritten.
+# This worker's public edge: TCP 80 and 443 to the Istio ingress gateway's NodePorts on this node, with the PROXY
+# protocol v2 header the gateway requires (the client's address: a Cloudflare edge for proxied traffic). TLS ends on
+# the gateway; kube-proxy sends the NodePort on to a gateway pod on any node.
+global
+    log /dev/log local0
+    chroot /var/lib/haproxy
+    stats socket /run/haproxy/admin.sock mode 660 level admin
+    user haproxy
+    group haproxy
+    daemon
+    maxconn 20000
+
+defaults
+    log global
+    mode tcp
+    option tcplog
+    option dontlognull
+    timeout connect 5s
+    # Long enough for WebSockets and streamed responses.
+    timeout client 1h
+    timeout server 1h
+{% for port, node_port in [(80, 31080), (443, 31443)] %}
+
+frontend edge_{{ port }}
+    bind :{{ port }}
+    default_backend gateway_{{ port }}
+
+backend gateway_{{ port }}
+    server gateway {{ private_ip | default(ansible_host, true) }}:{{ node_port }} send-proxy-v2 check inter 5s
+{% endfor %}

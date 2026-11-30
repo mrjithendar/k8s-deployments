@@ -18,43 +18,39 @@ locals {
 }
 
 variable "kubeconfig_path" {
-  description = "Kubeconfig that contains the cluster's context (kube_context)."
+  description = "Kubeconfig that contains the mk4 context."
   type        = string
   default     = "~/.kube/config"
-}
-
-# One root, several clusters (README.md, "Clusters"): vars/<kube_context>.tfvars and a state of its own per cluster.
-variable "cluster_edge" {
-  description = <<-EOT
-    How public traffic reaches the ingress gateway (istio.tf):
-      "hetzner-lb"  mk4: Hetzner's cloud controller makes load balancer mk4-edge, which sends a PROXY protocol header
-                    with the visitor's address; the gateway requires it.
-      "servicelb"   k3s ServiceLB publishes 80/443 on every node labelled svccontroller.k3s.cattle.io/enablelb=true
-                    (Contabo: the workers, behind Cloudflare). No PROXY protocol: a gateway pod runs on each of those
-                    nodes, so the connection keeps the visitor's address (deploy/minikube/istio/ingressgateway-servicelb.yaml).
-  EOT
-  type        = string
-  default     = "hetzner-lb"
-  validation {
-    condition     = contains(["hetzner-lb", "servicelb"], var.cluster_edge)
-    error_message = "cluster_edge is \"hetzner-lb\" or \"servicelb\"."
-  }
-}
-
-variable "k3s_bundled_addons" {
-  description = "k3s add-ons the cluster runs itself, so Terraform installs none of its own: \"metrics-server\" (metrics-server.tf) and \"local-storage\" (StorageClass local-path, local-path.tf). mk4 runs neither; a default k3s install (Contabo) runs both."
-  type        = set(string)
-  default     = []
-  validation {
-    condition     = length(setsubtract(var.k3s_bundled_addons, ["metrics-server", "local-storage"])) == 0
-    error_message = "k3s_bundled_addons may contain \"metrics-server\" and \"local-storage\" only."
-  }
 }
 
 variable "kube_context" {
   description = "Kubeconfig context of the Minikube cluster."
   type        = string
   default     = "mk4"
+}
+
+# Per cluster: this root manages mk4 (vars/mk4.tfvars, state terraform/k3s-mk4.tfstate) and the Contabo k3s cluster
+# (vars/contabo-k3s.tfvars, its own state chosen at init: create-contabo-k3s.yml). The defaults are mk4's.
+variable "ingressgateway_values_files" {
+  description = "Values files of the Istio ingress gateway in deploy/minikube/istio/, merged in order. mk4: the Service is a Hetzner load balancer (ingressgateway.yaml); the Contabo cluster adds ingressgateway-nodeport.yaml (plain NodePorts behind HAProxy on each worker, contabo-k3s/ansible/edge.yml)."
+  type        = list(string)
+  default     = ["ingressgateway.yaml"]
+
+  validation {
+    condition     = length(var.ingressgateway_values_files) > 0 && var.ingressgateway_values_files[0] == "ingressgateway.yaml"
+    error_message = "ingressgateway.yaml comes first; other files only override it."
+  }
+}
+
+variable "runners_scale_set" {
+  description = "Name of the GitHub Actions runner scale set (the runs-on label). One per cluster: two clusters must not register the same name."
+  type        = string
+  default     = "mk4"
+
+  validation {
+    condition     = can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", var.runners_scale_set))
+    error_message = "runners_scale_set is lowercase letters, digits and hyphens."
+  }
 }
 
 variable "helm_timeout" {
@@ -209,11 +205,10 @@ variable "grafana_public" {
 }
 
 variable "github_runners_config_url" {
-  description = "Where the runner scale set registers (runners.tf): https://github.com/<organization> for every repository of an organization, or https://github.com/<owner>/<repository> for one repository. Unset (null): no runners on this cluster."
+  description = "Where the runner scale set registers (runners.tf): https://github.com/<organization> for every repository of an organization, or https://github.com/<owner>/<repository> for one repository."
   type        = string
-  default     = null
   validation {
-    condition     = var.github_runners_config_url == null || can(regex("^https://github\\.com/[A-Za-z0-9-]+(/[A-Za-z0-9._-]+)?$", var.github_runners_config_url))
+    condition     = can(regex("^https://github\\.com/[A-Za-z0-9-]+(/[A-Za-z0-9._-]+)?$", var.github_runners_config_url))
     error_message = "github_runners_config_url is https://github.com/<organization> or https://github.com/<owner>/<repository>."
   }
 }

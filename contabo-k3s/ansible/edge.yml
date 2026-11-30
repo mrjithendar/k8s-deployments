@@ -1,0 +1,33 @@
+# HAProxy on every worker: the cluster's public edge on 80 and 443, in front of the Istio ingress gateway's NodePorts
+# (31080/31443, deploy/minikube/istio/ingressgateway-nodeport.yaml) with the PROXY protocol v2 header the gateway
+# requires: what mk4's Hetzner load balancer does there. Cloudflare (or the lb server) sends visitors to these 80/443.
+# Run after the infrastructure stage installed the gateway (reconcile.sh --edge, create-contabo-k3s.yml): before it,
+# a visitor routed here would reach a port with nothing behind it.
+- name: Edge
+  hosts: agent
+  become: true
+  gather_facts: false
+  handlers:
+    - name: Reload HAProxy
+      ansible.builtin.service:
+        name: haproxy
+        state: reloaded
+  tasks:
+    - name: Install HAProxy
+      ansible.builtin.apt:
+        name: haproxy
+        update_cache: true
+
+    - name: Send 80 and 443 to the gateway with the PROXY protocol
+      ansible.builtin.template:
+        src: edge-haproxy.cfg.j2
+        dest: /etc/haproxy/haproxy.cfg
+        mode: "0644"
+        validate: haproxy -c -f %s
+      notify: Reload HAProxy
+
+    - name: Run HAProxy now and at boot
+      ansible.builtin.service:
+        name: haproxy
+        state: started
+        enabled: true

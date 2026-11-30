@@ -108,13 +108,9 @@ compression:
     - application/manifest+json
     - image/svg+xml
 
-# The PROXY protocol header from the load balancer in front (mk4: Hetzner's mk4-edge) carries the visitor's address.
-# Required: a connection without it is refused, so nobody inside the cluster or on the host can reach the edge with
-# an address of their choosing. Terraform turns it off (enabled: false) where nothing sends the header
-# (var.cluster_edge "servicelb"): the connection's own address is the visitor's there, and the filter is left out
-# altogether, since accepting an optional header would let anyone claim an address.
+# The PROXY protocol header from the host's HAProxy carries the visitor's address. Required: a connection without it
+# is refused, so nobody inside the cluster or on the host can reach the edge with an address of their choosing.
 proxyProtocol:
-  enabled: true
   requireHeader: true
 
 # Never sent to visitors (templates/response-headers.yaml).

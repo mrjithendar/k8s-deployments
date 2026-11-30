@@ -1,7 +1,5 @@
-{{- if .Values.proxyProtocol.enabled }}
-# The visitor's address, from the load balancer in front (PROXY protocol v2) on both public listeners. It must come
-# before the TLS inspector, which reads the ClientHello that follows the header. Off (proxyProtocol.enabled) where
-# nothing sends the header.
+# The visitor's address, from the host's HAProxy (PROXY protocol v2) on both public listeners. It must come before the
+# TLS inspector, which reads the ClientHello that follows the header.
 apiVersion: networking.istio.io/v1alpha3
 kind: EnvoyFilter
 metadata:
@@ -24,5 +22,4 @@ spec:
           typed_config:
             "@type": type.googleapis.com/envoy.extensions.filters.listener.proxy_protocol.v3.ProxyProtocol
             allow_requests_without_proxy_protocol: {{ not $.Values.proxyProtocol.requireHeader }}
-{{- end }}
 {{- end }}

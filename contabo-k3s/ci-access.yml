@@ -20,6 +20,9 @@ repositories:
     rbac:
       - kubernetes/80-ci-deployer.yaml # restarts only: practice-programming rolls the sites with it
       - kubernetes/85-ci-applier.yaml
+      # ServiceAccounts flow-runner and seo-agent-manager, and the agent's Role. CI never applies them (they grant
+      # identity and rights), but the deploy refuses to start until they exist.
+      - kubernetes/flow-runs-10-access.yaml
     tokens:
       CONTABO_K3S_CI_APPLY_TOKEN: jithendar/github-ci-applier
   mrjithendar/practice-programming:

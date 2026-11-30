@@ -1,4 +1,4 @@
-# terraform test, with mock providers: no Contabo access and nothing ordered.
+# terraform test, with mock providers: no Contabo or Cloudflare access, and nothing ordered.
 mock_provider "contabo" {
   mock_resource "contabo_secret" {
     defaults = { id = "4242" }
@@ -13,14 +13,25 @@ mock_provider "contabo" {
   }
 }
 
+mock_provider "cloudflare" {
+  mock_resource "cloudflare_load_balancer_monitor" {
+    defaults = { id = "monitor-1" }
+  }
+  mock_resource "cloudflare_load_balancer_pool" {
+    defaults = { id = "pool-1" }
+  }
+}
+
 mock_provider "ansible" {}
 
 variables {
   nodes = {
     master-1 = { role = "server", plan = "V153" }
     worker-1 = { role = "agent", plan = "V155" }
-    worker-2 = { role = "agent", plan = "V155", instance_id = "201234567" }
+    worker-2 = { role = "agent", instance_id = "201234567" }
+    lb-1     = { role = "lb", plan = "V153" }
   }
+  load_balancer  = "haproxy"
   region         = "IND"
   period         = 1
   image_id       = "d64d5c6c-9dda-4e38-8174-0ee282474d8a"
@@ -32,8 +43,8 @@ run "servers_and_inventory" {
 
   assert {
     condition = (contabo_instance.node["master-1"].product_id == "V153"
-    && contabo_instance.node["worker-1"].product_id == "V155")
-    error_message = "Each node is ordered with its own plan."
+    && contabo_instance.node["worker-1"].product_id == "V155" && contabo_instance.node["lb-1"].product_id == "V153")
+    error_message = "Each ordered node gets its own plan."
   }
   assert {
     condition = alltrue([for i in contabo_instance.node : i.region == "IND" && i.period == 1
@@ -46,7 +57,7 @@ run "servers_and_inventory" {
   }
   assert {
     condition     = contabo_instance.node["worker-2"].existing_instance_id == "201234567"
-    error_message = "instance_id takes over an existing server."
+    error_message = "instance_id takes over a server bought in the control panel."
   }
   assert {
     condition = (ansible_host.node["worker-1"].variables.ansible_host == "192.0.2.10"
@@ -59,9 +70,97 @@ run "servers_and_inventory" {
     error_message = "Only workers are labelled for ServiceLB."
   }
   assert {
-    condition     = output.worker_ips == ["192.0.2.10", "192.0.2.10"]
-    error_message = "worker_ips lists the workers only."
+    condition = (tolist(ansible_host.node["lb-1"].groups) == tolist(["lb"])
+    && sort(keys(ansible_host.node["lb-1"].variables)) == tolist(["ansible_host", "ansible_user"]))
+    error_message = "The HAProxy server is in group lb, with no k3s arguments."
   }
+  assert {
+    condition     = output.worker_ips == ["192.0.2.10", "192.0.2.10"] && output.load_balancer_ip == "192.0.2.10"
+    error_message = "worker_ips lists the workers only; load_balancer_ip is the HAProxy server."
+  }
+  assert {
+    condition     = length(cloudflare_dns_record.web) == 0 && length(cloudflare_load_balancer.web) == 0
+    error_message = "Without var.cloudflare, Cloudflare is left alone."
+  }
+}
+
+run "haproxy_with_cloudflare_dns" {
+  command = apply
+  variables {
+    cloudflare = { account_id = "acc", zone_id = "zone", hostname = "apps.example.com" }
+  }
+
+  assert {
+    condition = (cloudflare_dns_record.web["web"].name == "apps.example.com"
+      && cloudflare_dns_record.web["web"].content == "192.0.2.10" && cloudflare_dns_record.web["web"].proxied
+    && length(cloudflare_load_balancer.web) == 0)
+    error_message = "haproxy: the hostname is a proxied record for the HAProxy server, and no Cloudflare load balancer."
+  }
+}
+
+run "cloudflare_load_balancing" {
+  command = apply
+  variables {
+    load_balancer = "cloudflare"
+    cloudflare    = { account_id = "acc", zone_id = "zone", hostname = "apps.example.com" }
+  }
+
+  assert {
+    condition = (cloudflare_load_balancer.web["web"].name == "apps.example.com"
+      && cloudflare_load_balancer.web["web"].default_pools == tolist(["pool-1"])
+    && cloudflare_load_balancer.web["web"].proxied && length(cloudflare_dns_record.web) == 0)
+    error_message = "cloudflare: a proxied Cloudflare load balancer for the hostname, and no record for HAProxy."
+  }
+  assert {
+    condition = (
+      [for o in cloudflare_load_balancer_pool.workers["web"].origins : o.name] == ["worker-1", "worker-2"]
+      && cloudflare_load_balancer_monitor.web["web"].type == "tcp" && cloudflare_load_balancer_monitor.web["web"].port == 443
+    )
+    error_message = "The pool holds the workers, checked over TCP 443."
+  }
+}
+
+run "haproxy_needs_an_lb_node" {
+  command = plan
+  variables {
+    nodes = {
+      master-1 = { role = "server", plan = "V153" }
+      worker-1 = { role = "agent", plan = "V155" }
+    }
+  }
+  expect_failures = [var.load_balancer]
+}
+
+run "cloudflare_needs_its_settings" {
+  command = plan
+  variables {
+    load_balancer = "cloudflare"
+  }
+  expect_failures = [var.load_balancer]
+}
+
+run "placeholder_instance_id_is_refused" {
+  command = plan
+  variables {
+    nodes = {
+      master-1 = { role = "server", plan = "V153" }
+      worker-1 = { role = "agent", instance_id = "TODO" }
+      lb-1     = { role = "lb", plan = "V153" }
+    }
+  }
+  expect_failures = [var.nodes]
+}
+
+run "node_needs_plan_or_instance_id" {
+  command = plan
+  variables {
+    nodes = {
+      master-1 = { role = "server", plan = "V153" }
+      worker-1 = { role = "agent" }
+      lb-1     = { role = "lb", plan = "V153" }
+    }
+  }
+  expect_failures = [var.nodes]
 }
 
 run "unknown_region_is_refused" {
@@ -78,16 +177,6 @@ run "unknown_term_is_refused" {
     period = 3
   }
   expect_failures = [var.period]
-}
-
-run "plan_must_be_a_product_id" {
-  command = plan
-  variables {
-    nodes = {
-      master-1 = { role = "server", plan = "Cloud VPS 4" }
-    }
-  }
-  expect_failures = [var.nodes]
 }
 
 run "public_key_is_checked" {

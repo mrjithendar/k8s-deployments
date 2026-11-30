@@ -1,28 +1,72 @@
 variable "nodes" {
-  description = "The cluster's nodes, keyed by Kubernetes node name. Add or remove an entry to add or remove a server."
+  description = "The servers, keyed by name (the Kubernetes node name for k3s nodes). Add or remove an entry to add or remove a server."
   type = map(object({
-    role = string # "server" (control plane) or "agent" (worker)
-    plan = string # Contabo product id, e.g. V155 (Cloud VPS 8)
-    # Take over a server already bought (e.g. in the control panel) instead of ordering one. It is REINSTALLED.
+    # "server" (k3s control plane), "agent" (k3s worker) or "lb" (the HAProxy load balancer, not in the cluster).
+    role = string
+    # Contabo product id to order, e.g. V155 (Cloud VPS 8, 300 GB SSD). Not used with instance_id.
+    plan = optional(string)
+    # Take over a server bought in the Contabo control panel instead of ordering one. It is REINSTALLED.
     instance_id = optional(string)
   }))
 
   validation {
-    condition     = alltrue([for n in values(var.nodes) : contains(["server", "agent"], n.role)])
-    error_message = "role must be \"server\" or \"agent\"."
+    condition     = alltrue([for n in values(var.nodes) : contains(["server", "agent", "lb"], n.role)])
+    error_message = "role must be \"server\", \"agent\" or \"lb\"."
   }
   validation {
     condition     = length([for n in values(var.nodes) : n if n.role == "server"]) == 1
     error_message = "Exactly one server: this layout has a single control-plane node (no embedded etcd quorum)."
   }
   validation {
+    condition     = length([for n in values(var.nodes) : n if n.role == "lb"]) <= 1
+    error_message = "At most one node with role \"lb\"."
+  }
+  validation {
     condition     = alltrue([for name in keys(var.nodes) : can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", name))])
     error_message = "Node names must be valid Kubernetes node names (lowercase letters, digits and hyphens)."
   }
   validation {
-    condition     = alltrue([for n in values(var.nodes) : can(regex("^V[0-9]+$", n.plan))])
+    condition     = alltrue([for n in values(var.nodes) : n.instance_id != null || n.plan != null])
+    error_message = "Each node needs plan (to order a server) or instance_id (to take one over)."
+  }
+  validation {
+    condition     = alltrue([for n in values(var.nodes) : n.plan == null ? true : can(regex("^V[0-9]+$", n.plan))])
     error_message = "plan is a Contabo product id such as \"V155\"."
   }
+  validation {
+    condition = alltrue([for n in values(var.nodes) :
+    n.instance_id == null ? true : can(regex("^[0-9]+$", n.instance_id))])
+    error_message = "instance_id is the number of a server bought in the Contabo control panel (its instance id, e.g. \"201234567\"). Remove instance_id to order the server through the API instead."
+  }
+}
+
+variable "load_balancer" {
+  description = "What spreads web traffic over the workers: \"haproxy\" (the node with role lb), \"cloudflare\" (Cloudflare Load Balancing, needs var.cloudflare) or \"none\"."
+  type        = string
+  default     = "none"
+
+  validation {
+    condition     = contains(["haproxy", "cloudflare", "none"], var.load_balancer)
+    error_message = "load_balancer must be \"haproxy\", \"cloudflare\" or \"none\"."
+  }
+  validation {
+    condition     = var.load_balancer != "haproxy" || length([for n in values(var.nodes) : n if n.role == "lb"]) == 1
+    error_message = "load_balancer = \"haproxy\" needs a node with role \"lb\" in nodes."
+  }
+  validation {
+    condition     = var.load_balancer != "cloudflare" || var.cloudflare != null
+    error_message = "load_balancer = \"cloudflare\" needs var.cloudflare (account, zone and hostname)."
+  }
+}
+
+variable "cloudflare" {
+  description = "Cloudflare zone that publishes the web apps; null leaves DNS alone. When set, hostname points at the active load balancer: a proxied record for HAProxy, or a Cloudflare load balancer over the workers. Needs CLOUDFLARE_API_TOKEN."
+  type = object({
+    account_id = string # Cloudflare account id (Load Balancing monitors and pools live in the account)
+    zone_id    = string # zone of the hostname
+    hostname   = string # e.g. apps.example.com; Terraform owns its record or load balancer
+  })
+  default = null
 }
 
 variable "region" {
@@ -36,7 +80,7 @@ variable "region" {
 }
 
 variable "period" {
-  description = "Contract term of new servers, in months. Removing a server cancels it at the end of its term."
+  description = "Contract term of servers ordered through the API, in months. Removing a server cancels it at the end of its term."
   type        = number
 
   validation {
@@ -46,7 +90,7 @@ variable "period" {
 }
 
 variable "image_id" {
-  description = "Contabo image id new servers are installed with."
+  description = "Contabo image id servers are installed with (new ones, and ones taken over)."
   type        = string
 }
 
@@ -72,7 +116,7 @@ variable "ssh_user" {
 }
 
 variable "cluster_name" {
-  description = "Prefix of each server's display name in the Contabo control panel."
+  description = "Prefix of each server's display name in the Contabo control panel, and of Cloudflare object names."
   type        = string
   default     = "jithendar"
 }

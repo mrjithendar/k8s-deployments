@@ -1,0 +1,4 @@
+# Every server: the k3s nodes and the HAProxy server (role lb).
+# SSH is open to the internet with keys only (prepare.yml turns passwords off): GitHub's runners, which run the deploy
+# workflow, connect from changing addresses.
+ssh_cidrs: ["0.0.0.0/0"]

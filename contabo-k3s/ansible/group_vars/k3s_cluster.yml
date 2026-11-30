@@ -14,6 +14,4 @@ manage_firewall: false
 admin_cidrs: >-
   {{ (lookup('ansible.builtin.env', 'ADMIN_CIDRS') | default('0.0.0.0/0', true))
      | regex_replace('\s', '') | split(',') | select | list }}
-# SSH is open to the internet with keys only (prepare.yml turns passwords off): GitHub's runners, which run the deploy
-# workflow, connect from changing addresses.
-ssh_cidrs: ["0.0.0.0/0"]
+# ssh_cidrs is in all.yml: the HAProxy server needs it too.

@@ -31,11 +31,13 @@ locals {
   ipv4 = { for name in keys(var.nodes) : name => contabo_instance.node[name].ip_config[0].v4[0].ip }
 }
 
-# A warning, not an error: editing a node's plan or the region changes nothing on existing servers.
+# A warning, not an error: editing a node's plan or the region changes nothing on existing servers. A server taken
+# over by instance_id has whatever plan it was bought with, so only its region is compared.
 check "servers_match_nodes_file" {
   assert {
     condition = alltrue([for name, node in var.nodes :
-    contabo_instance.node[name].product_id == node.plan && contabo_instance.node[name].region == var.region])
+      (node.instance_id != null || contabo_instance.node[name].product_id == node.plan)
+    && contabo_instance.node[name].region == var.region])
     error_message = "A server's plan or region differs from nodes.auto.tfvars. Contabo cannot change either in place, so nothing was changed: to resize or move a node, add one under a new name and remove the old one."
   }
 }

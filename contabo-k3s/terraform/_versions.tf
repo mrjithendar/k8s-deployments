@@ -8,6 +8,11 @@ terraform {
       source  = "contabo/contabo"
       version = "~> 0.1.44"
     }
+    # Only used when var.cloudflare is set (cloudflare.tf); without it no token is needed.
+    cloudflare = {
+      source  = "cloudflare/cloudflare"
+      version = "~> 5.29"
+    }
     # ansible_host / ansible_group: inventory entries stored in state, read by cloud.terraform.terraform_provider.
     ansible = {
       source  = "ansible/ansible"
@@ -28,3 +33,6 @@ terraform {
 # CNTB_OAUTH2_CLIENT_SECRET, CNTB_OAUTH2_USER (the API user, an email address) and CNTB_OAUTH2_PASS (the API password),
 # all from the Contabo Customer Control Panel, Account → Security / API.
 provider "contabo" {}
+
+# CLOUDFLARE_API_TOKEN from the environment, read only when var.cloudflare is set.
+provider "cloudflare" {}

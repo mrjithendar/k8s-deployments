@@ -22,3 +22,15 @@
       retries: 5
       delay: 15
       changed_when: false
+
+- name: HAProxy runs with a valid configuration
+  hosts: lb
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Check the service and its configuration
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - systemctl is-active --quiet haproxy
+        - haproxy -c -q -f /etc/haproxy/haproxy.cfg
+      changed_when: false

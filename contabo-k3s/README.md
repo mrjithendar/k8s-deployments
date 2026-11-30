@@ -1,8 +1,9 @@
 # k3s on Contabo VPS
 
-One small control-plane node and any number of workers on Contabo VPS, driven by one variables file. Terraform
-orders the servers and records them as the Ansible inventory; Ansible installs the firewall and k3s. There is no
-hosts file.
+One small control-plane node, any number of workers and an optional HAProxy load balancer on Contabo VPS, driven by
+one variables file. Terraform orders the servers (or takes over ones bought in the control panel), points the web
+apps' hostname at the load balancer, and records the servers as the Ansible inventory; Ansible installs the firewall,
+k3s and HAProxy. There is no hosts file.
 
 > **Status: not applied yet.** No server has been ordered, and nothing here has run against Contabo's API. Run a
 > plan and read it before the first apply.
@@ -13,14 +14,21 @@ Edit [`terraform/nodes.auto.tfvars`](terraform/nodes.auto.tfvars):
 
 ```hcl
 nodes = {
-  master-1 = { role = "server", plan = "V153" } # Cloud VPS 4
-  worker-1 = { role = "agent", plan = "V155" }  # Cloud VPS 8
-  worker-2 = { role = "agent", plan = "V155" }
-  worker-3 = { role = "agent", plan = "V155" }
+  master-1 = { role = "server", plan = "V153" }          # Cloud VPS 4, ordered through the API
+  worker-1 = { role = "agent", instance_id = "TODO" }    # Cloud VPS 8 with 150 GB NVMe, bought in the panel
+  worker-2 = { role = "agent", instance_id = "TODO" }
+  worker-3 = { role = "agent", instance_id = "TODO" }
+  lb-1     = { role = "lb", plan = "V153" }              # HAProxy
 }
-region = "IND"
-period = 1
+load_balancer = "haproxy"
+region        = "IND"
+period        = 1
 ```
+
+A node has `plan` (Terraform orders it) or `instance_id` (Terraform takes over a server bought in the control panel
+and **reinstalls** it). The workers use `instance_id` because Contabo's API cannot order Cloud VPS 8 with 150 GB NVMe:
+buy them in the control panel in the same region, then replace each `TODO` with the server's instance id. Until then
+every plan stops with that message, so nothing is ordered by mistake.
 
 Then deploy: [from GitHub](#from-github) (after merging), or from your machine:
 
@@ -38,7 +46,35 @@ The key is the Kubernetes node name. `reconcile.sh` runs, in order:
    the current node list only. Rules of removed nodes and old administrator ranges are deleted.
 4. **k3s** (`k3s.orchestration.site` from [k3s-ansible](https://github.com/k3s-io/k3s-ansible)): idempotent, so
    existing nodes are left alone and new ones join.
-5. **Check** (`ansible/verify.yml`): every node in the file is Ready.
+5. **HAProxy** (`ansible/load-balancer.yml`) on the node with role `lb`, if there is one.
+6. **Check** (`ansible/verify.yml`): every node in the file is Ready, and HAProxy runs.
+
+## Load balancer
+
+Contabo has no load balancer product, so there are two, chosen by one line in `nodes.auto.tfvars`:
+
+| `load_balancer` | What carries the traffic | Needs |
+|---|---|---|
+| `"haproxy"` | The `lb` server runs HAProxy: TCP 80 and 443 to the workers, a worker leaving after 3 failed checks 5 s apart. | A node with role `lb` (one Cloud VPS 4). |
+| `"cloudflare"` | A Cloudflare load balancer over the workers' 80/443, with TCP health checks. | `cloudflare` set, Cloudflare's paid Load Balancing add-on, and `CLOUDFLARE_API_TOKEN`. |
+| `"none"` | Nothing: point DNS at `terraform output worker_ips` yourself. | |
+
+To switch, change the line and apply. The `lb` server can stay while Cloudflare is active: HAProxy keeps running on
+it, ready to switch back. With `cloudflare` set, Terraform points the hostname at the active one: a proxied record for
+the HAProxy server, or the Cloudflare load balancer.
+
+```hcl
+cloudflare = { account_id = "<account id>", zone_id = "<zone id>", hostname = "apps.example.com" }
+```
+
+- **Cloudflare stays in front either way,** so HAProxy sends no PROXY protocol header (the Cloudflare load balancer
+  cannot) and the gateway reads the visitor's address from `CF-Connecting-IP`. `lb_send_proxy` in
+  `ansible/group_vars/lb.yml` turns the header on for a gateway that requires it, behind HAProxy only.
+- **The token** needs DNS edit on the zone; for `"cloudflare"` also Load Balancers edit on the zone and Load
+  Balancing: Monitors and Pools edit on the account.
+- **Who may reach HAProxy:** `lb_allowed_cidrs` in `ansible/group_vars/lb.yml` (everyone by default; Cloudflare's
+  ranges are enough when it proxies the hostname).
+- **Nothing serves yet:** until a gateway listens on the workers' 80/443, every health check fails.
 
 ## How Contabo differs
 
@@ -77,6 +113,7 @@ gh api -X POST repos/$R/environments/contabo-k3s/deployment-branch-policies -f n
 | `K3S_TOKEN` | Any long random string. Keep a copy, and never change it once the cluster exists. |
 | `SSH_PRIVATE_KEY` | A private key **without a passphrase**. New servers get its public half; Ansible logs in with it. |
 | `ADMIN_CIDRS` | Optional but advised: your address, e.g. `203.0.113.4/32` (comma separated). Unset, the Kubernetes API is open to the internet. |
+| `CLOUDFLARE_API_TOKEN` | Only with `cloudflare` set: see [Load balancer](#load-balancer) for its permissions. |
 
 Set one with `gh secret set NAME --env contabo-k3s -R $R` (it asks for the value), or in **Settings → Environments
 → contabo-k3s**. The AWS role for the state is the existing variable `MK4_TERRAFORM_ROLE_ARN`; the workflow limits
@@ -103,6 +140,7 @@ KUBECONFIG=~/.kube/contabo-k3s.yaml kubectl get nodes
 | Join secret | `export K3S_TOKEN=...`, the same value as the workflow's secret. |
 | SSH | The key loaded (`ssh-add ~/.ssh/<key>`) and `export TF_VAR_ssh_public_key="$(ssh-keygen -y -f ~/.ssh/<key>)"`. |
 | Access | `export ADMIN_CIDRS=203.0.113.4/32`, the same value as the secret: each run sets the API rules to what it was given. |
+| Cloudflare | `export CLOUDFLARE_API_TOKEN=...`, only with `cloudflare` set. |
 
 This run also adds a `k3s-ansible` context to your kubeconfig and makes it current.
 
@@ -117,10 +155,9 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
   nodes. k3s-ansible's own firewall rules are off (`manage_firewall: false`): they open those ports to everyone.
 - **SSH** is open to the internet, keys only, because GitHub's runners have no fixed address. Ansible logs in as
   `root` (`ssh_user`).
-- **Load balancing.** Contabo has no managed load balancer here. k3s's ServiceLB publishes the edge on ports 80 and
-  443 of every worker (only workers carry its node label); put `terraform output worker_ips` behind proxied
-  Cloudflare records. Traefik is disabled: this repository installs its own edge. This repository's gateway expects a
-  PROXY protocol header, which nothing adds here, so it needs its own settings before it can serve traffic.
+- **ServiceLB.** k3s's ServiceLB publishes the edge on ports 80 and 443 of every worker (only workers carry its node
+  label); the load balancer sends traffic there. Traefik is disabled: this repository installs its own edge. This
+  repository's gateway expects a PROXY protocol header, so it needs its own settings here (see Load balancer).
 - **One control-plane node.** If it is down, running workloads keep serving but nothing is rescheduled. Back up
   `/var/lib/rancher/k3s/server` on it. The variables refuse zero or several servers.
 - **Removing a worker** needs the cluster to have room for its pods; the drain waits five minutes per node and the
@@ -130,12 +167,14 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
 
 | Path | Contents |
 |---|---|
-| `terraform/nodes.auto.tfvars` | The node list, region, contract term and image. The only file to edit day to day. |
+| `terraform/nodes.auto.tfvars` | The node list, load balancer choice, region, contract term and image. The only file to edit day to day. |
 | `terraform/nodes.tf` | One `contabo_instance` per node, the SSH key secret, and the plan/region drift check. |
+| `terraform/cloudflare.tf` | The hostname's DNS record (HAProxy) or Cloudflare load balancer, monitor and pool. |
 | `terraform/inventory.tf` | `ansible_host` / `ansible_group` resources: the inventory, with each node's k3s arguments. |
 | `terraform/tests/` | `terraform test` with mock providers. |
 | `ansible/terraform_provider.yml` | Dynamic inventory that reads those resources from the Terraform state. |
-| `ansible/prepare.yml`, `ansible/drain-removed.yml`, `ansible/verify.yml` | SSH and firewall; drain and k3s removal of removed workers; check that the nodes are Ready. |
-| `ansible/group_vars/k3s_cluster.yml` | k3s version, join secret and `ADMIN_CIDRS` (from the environment), `ssh_cidrs`. |
-| `reconcile.sh` | The five steps above. `--help` lists what it needs. |
-| `test-playbooks.sh` | Pull-request test of the playbooks and firewall rules, on a throwaway runner. |
+| `ansible/prepare.yml`, `ansible/drain-removed.yml`, `ansible/verify.yml` | SSH and firewall on every server; drain and k3s removal of removed workers; check that the nodes are Ready and HAProxy runs. |
+| `ansible/load-balancer.yml`, `ansible/templates/haproxy.cfg.j2` | HAProxy on the `lb` server. |
+| `ansible/group_vars/` | `k3s_cluster.yml`: k3s version, join secret, `ADMIN_CIDRS` (from the environment). `lb.yml`: who may reach HAProxy, PROXY protocol. `all.yml`: `ssh_cidrs`. |
+| `reconcile.sh` | The six steps above. `--help` lists what it needs. |
+| `test-playbooks.sh` | Pull-request test of the playbooks, firewall rules and HAProxy, on a throwaway runner. |

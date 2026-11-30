@@ -10,6 +10,8 @@ name: Create Contabo k3s
 #   K3S_TOKEN         the cluster join secret; never change it once the cluster exists
 #   SSH_PRIVATE_KEY   key without a passphrase; new servers get its public half
 #   ADMIN_CIDRS       optional: who may reach the Kubernetes API, e.g. 203.0.113.4/32 (unset: everyone)
+#   CLOUDFLARE_API_TOKEN   only when cloudflare is set in nodes.auto.tfvars (the hostname of the web apps)
+# load_balancer in nodes.auto.tfvars picks HAProxy (a server with role lb) or Cloudflare Load Balancing.
 # State: AWS role MK4_TERRAFORM_ROLE_ARN through GitHub OIDC, narrowed below to this cluster's state and lock.
 #
 # This repository is public, and so are its run logs: addresses and Contabo ids are masked (env REDACT).
@@ -49,8 +51,9 @@ jobs:
     env:
       TF_IN_AUTOMATION: 'true'
       TF_INPUT: 'false'
-      # sed program for every line Terraform and Ansible print: IPv4, global IPv6, Contabo host names, [id=...].
-      REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/\[id=[^]]*\]/[id=hidden]/g'
+      # sed program for every line Terraform and Ansible print: IPv4, global IPv6, Contabo host names, [id=...], and
+      # Cloudflare account, zone and object ids (32 hex digits).
+      REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/\[id=[^]]*\]/[id=hidden]/g; s/[0-9a-f]{32}/<hidden>/g'
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -130,6 +133,7 @@ jobs:
           CNTB_OAUTH2_CLIENT_SECRET: ${{ secrets.CONTABO_CLIENT_SECRET }}
           CNTB_OAUTH2_USER: ${{ secrets.CONTABO_API_USER }}
           CNTB_OAUTH2_PASS: ${{ secrets.CONTABO_API_PASSWORD }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           set -euo pipefail
           umask 077
@@ -143,10 +147,14 @@ jobs:
           }
           order="$(servers create)"
           cancel="$(servers delete)"
+          cloudflare="$(jq -r '[.resource_changes[]? | select(.mode == "managed" and (.type | startswith("cloudflare_"))
+            and .change.actions != ["no-op"]) | "\(.type | ltrimstr("cloudflare_")) \(.change.actions | join("+"))"]
+            | join(", ")' "$RUNNER_TEMP/plan.json")"
           {
             echo '### Contabo servers'
             echo "- **Order:** ${order:-none}"
             echo "- **Cancel:** ${cancel:-none} (a cancelled server runs, and is billed, until its contract ends)"
+            echo "- **Cloudflare:** ${cloudflare:-no change}"
           } | tee -a "$GITHUB_STEP_SUMMARY"
           echo "cancel=$cancel" >> "$GITHUB_OUTPUT"
 
@@ -169,6 +177,7 @@ jobs:
           CNTB_OAUTH2_PASS: ${{ secrets.CONTABO_API_PASSWORD }}
           K3S_TOKEN: ${{ secrets.K3S_TOKEN }}
           ADMIN_CIDRS: ${{ secrets.ADMIN_CIDRS }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           set -euo pipefail
           bash contabo-k3s/reconcile.sh --yes 2>&1 | sed -u -E "$REDACT"

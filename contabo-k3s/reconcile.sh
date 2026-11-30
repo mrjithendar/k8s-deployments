@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Make the Contabo k3s cluster match contabo-k3s/terraform/nodes.auto.tfvars:
-# drain removed workers (and uninstall k3s from them) -> terraform apply (orders / cancels VPS) -> firewall -> k3s on
-# every node -> check.
+# drain removed workers (and uninstall k3s from them) -> terraform apply (orders / cancels VPS, points the hostname at
+# the load balancer) -> firewall -> k3s on every node -> HAProxy -> check.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 TF="$ROOT/terraform"
@@ -21,6 +21,7 @@ netaddr) and jq, plus:
   AWS credentials               the S3 state
   K3S_TOKEN                     the cluster join secret
   ADMIN_CIDRS (optional)        who may reach the Kubernetes API
+  CLOUDFLARE_API_TOKEN          only when cloudflare is set in nodes.auto.tfvars
 Applying orders paid servers, and cancels removed ones (billed until their contract ends).
 USAGE
 }
@@ -49,8 +50,10 @@ fi
 : "${K3S_TOKEN:?Set K3S_TOKEN (the cluster join secret).}"
 : "${TF_VAR_ssh_public_key:?Set TF_VAR_ssh_public_key (ssh-keygen -y -f <private key>).}"
 
-# The names wanted after this run, from the variables rather than the state (the state still lists removed nodes).
-desired="$(echo 'jsonencode(keys(var.nodes))' | terraform -chdir="$TF" console | jq -c 'fromjson')"
+# The k3s nodes wanted after this run, from the variables rather than the state (the state still lists removed
+# nodes). The HAProxy server (role lb) is not in the cluster.
+desired="$(echo 'jsonencode([for name, node in var.nodes : name if node.role != "lb"])' \
+  | terraform -chdir="$TF" console | jq -c 'fromjson')"
 [[ "$desired" == \[* ]] || { echo "Could not read var.nodes: $desired" >&2; exit 1; }
 
 cd "$ANSIBLE"
@@ -67,6 +70,9 @@ ansible-playbook -i terraform_provider.yml prepare.yml
 
 echo "==> k3s"
 ansible-playbook -i terraform_provider.yml k3s.orchestration.site
+
+echo "==> HAProxy (if there is a node with role lb)"
+ansible-playbook -i terraform_provider.yml load-balancer.yml
 
 echo "==> Check"
 ansible-playbook -i terraform_provider.yml verify.yml -e "{\"desired_nodes\": $desired}"

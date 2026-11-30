@@ -1,16 +1,22 @@
-# SSH settings and host firewall for every node, before k3s is installed. The nodes talk over public addresses, so the
-# node-to-node ports are open to the other nodes only. This playbook owns the SSH, API and node-to-node rules: it adds
-# what ssh_cidrs, admin_cidrs and the inventory ask for, then deletes those that no longer apply (a removed node's
-# address, which the provider gives to someone else; an administrator range that changed).
-- name: Prepare the nodes
-  hosts: k3s_cluster
+# SSH settings and host firewall for every server (the k3s nodes and the HAProxy server), before k3s is installed. The
+# k3s nodes talk over public addresses, so the node-to-node ports are open to the other nodes only. This playbook owns
+# the SSH, web, API and node-to-node rules: it adds what ssh_cidrs, web_cidrs, admin_cidrs and the inventory ask for,
+# then deletes those that no longer apply (a removed node's address, which the provider gives to someone else; an
+# administrator range that changed; a server that changed role).
+- name: Prepare the servers
+  hosts: k3s_cluster:lb
   become: true
   gather_facts: false
   vars:
-    node_ips: "{{ groups['k3s_cluster'] | map('extract', hostvars, 'ansible_host') | list }}"
+    in_cluster_ips: "{{ groups['k3s_cluster'] | default([]) | map('extract', hostvars, 'ansible_host') | list }}"
+    node_ips: "{{ in_cluster_ips if inventory_hostname in groups['k3s_cluster'] | default([]) else [] }}"
     # k3s's default pod and service networks.
-    cluster_cidrs: ["10.42.0.0/16", "10.43.0.0/16"]
-    api_cidrs: "{{ admin_cidrs if inventory_hostname in groups['server'] else [] }}"
+    cluster_cidrs: "{{ ['10.42.0.0/16', '10.43.0.0/16'] if inventory_hostname in groups['k3s_cluster'] | default([]) else [] }}"
+    api_cidrs: "{{ admin_cidrs if inventory_hostname in groups['server'] | default([]) else [] }}"
+    # Who may reach 80/443: anyone on a worker (ServiceLB publishes the edge there), lb_allowed_cidrs on HAProxy.
+    web_cidrs: >-
+      {{ ['0.0.0.0/0'] if inventory_hostname in groups['agent'] | default([])
+         else (lb_allowed_cidrs if inventory_hostname in groups['lb'] | default([]) else []) }}
   handlers:
     - name: Reload SSH
       ansible.builtin.service:
@@ -65,13 +71,13 @@
         from_ip: "{{ item }}"
       loop: "{{ cluster_cidrs }}"
 
-    - name: Allow HTTP and HTTPS to the workers (ServiceLB publishes the edge there)
+    - name: Allow HTTP and HTTPS
       community.general.ufw:
         rule: allow
-        port: "{{ item }}"
+        port: "{{ item.0 }}"
         proto: tcp
-      loop: ["80", "443"]
-      when: inventory_hostname in groups['agent']
+        from_ip: "{{ item.1 }}"
+      loop: "{{ ['80', '443'] | product(web_cidrs) | list }}"
 
     - name: Deny other incoming traffic and enable the firewall
       community.general.ufw:
@@ -90,8 +96,8 @@
       ansible.builtin.command: "ufw delete {{ item }}"
       loop: >-
         {{ added.stdout_lines | map('regex_replace', '^ufw ', '')
-           | select('match', '^allow (from \S+|from \S+ to any port (22|6443) proto tcp|(22|6443)/tcp)$')
-           | reject('in', wanted_nodes + wanted_ssh + wanted_api) | list }}
+           | select('match', '^allow (from \S+|from \S+ to any port (22|80|443|6443) proto tcp|(22|80|443|6443)/tcp)$')
+           | reject('in', wanted_nodes + wanted_ssh + wanted_api + wanted_web) | list }}
       changed_when: true
       vars:
         wanted_nodes: "{{ (node_ips + cluster_cidrs) | map('regex_replace', '^', 'allow from ') | list }}"
@@ -103,3 +109,9 @@
           {{ api_cidrs | map('ansible.utils.ipaddr', 'network/prefix') | map('regex_replace', '/32$', '')
              | map('regex_replace', '^(.*)$', 'allow from \1 to any port 6443 proto tcp')
              | map('replace', 'allow from 0.0.0.0/0 to any port 6443 proto tcp', 'allow 6443/tcp') | list }}
+        web_ranges: >-
+          {{ web_cidrs | map('ansible.utils.ipaddr', 'network/prefix') | map('regex_replace', '/32$', '') | list }}
+        wanted_web: >-
+          {{ ((web_ranges | map('regex_replace', '^(.*)$', 'allow from \1 to any port 80 proto tcp') | list)
+              + (web_ranges | map('regex_replace', '^(.*)$', 'allow from \1 to any port 443 proto tcp') | list))
+             | map('regex_replace', '^allow from 0\.0\.0\.0/0 to any port (80|443) proto tcp$', 'allow \1/tcp') | list }}

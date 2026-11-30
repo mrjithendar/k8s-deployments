@@ -20,6 +20,12 @@ case "$url" in
   *openid-connect/token)
     grep -q 'password=p%40ss%20word%21' || exit 22
     echo '{"access_token":"tok-123"}' ;;
+  */v1/compute/instances/*/actions/restart)
+    grep -q 'Authorization: Bearer tok-123' "$header" || exit 22
+    [[ " $* " == *" -X POST "* ]] || exit 22
+    id="${url##*/instances/}"
+    echo "${id%%/*}" >> "$FAKE_DIR/restarts.log"
+    echo '{"data":[]}' ;;
   */v1/compute/instances)
     grep -q 'Authorization: Bearer tok-123' "$header" || exit 22
     echo '{"data":[{"name":"vmi1111111","instanceId":201111111,"displayName":"","productId":"V155","region":"IND","status":"running"},
@@ -59,5 +65,10 @@ printf 'nodes = { worker-9 = { role = "agent", instance_id = "vmi9999999" } }\n'
 listing="$(bash "$script" vmi2222222)"
 grep -q $'vmi2222222\t202222222' <<<"$listing" || fail "listing by name"
 
+restart="$(dirname -- "$script")/restart-instance.sh"
+bash "$restart" 201111111 202222222 >/dev/null || fail "restart-instance.sh"
+[[ "$(tr '\n' ' ' < "$work/restarts.log")" == "201111111 202222222 " ]] || fail "restarts reached the wrong instances"
+! bash "$restart" vmi1111111 2>/dev/null || fail "restart-instance.sh accepted a server name"
+
 ! grep -q -E 's3cr|p@ss|tok-123' "$work/argv.log" || fail "a credential was on curl's command line"
-echo "instance-ids.sh OK."
+echo "instance-ids.sh and restart-instance.sh OK."

@@ -1,0 +1,79 @@
+# The k3s nodes' private network cards, when Terraform has put them in a private network (host variables private_ip
+# and private_prefix). Contabo adds a server's card at a restart: a node in the network without a card yet is
+# restarted through the Contabo API (../restart-instance.sh), one node at a time. If the card has no address once it
+# is there, the address Contabo assigned is set with netplan. Nodes without private_ip are left alone.
+- name: Private network
+  hosts: k3s_cluster
+  become: true
+  gather_facts: false
+  serial: 1
+  vars:
+    # Prints {"nic": <the physical card that does not carry the default route, or "">, "has_ip": "yes"|"no"}.
+    find_card: |
+      set -eu
+      default=$(ip route show default | awk '{print $5; exit}')
+      nic=""
+      for dev in /sys/class/net/*; do
+        name=${dev##*/}
+        if [ -e "$dev/device" ] && [ "$name" != "$default" ]; then nic=$name; break; fi
+      done
+      if ip -4 -o addr show | grep -q " {{ private_ip }}/"; then has_ip=yes; else has_ip=no; fi
+      printf '{"nic": "%s", "has_ip": "%s"}\n' "$nic" "$has_ip"
+  tasks:
+    - name: Private network card
+      when: private_ip | default('', true) | length > 0
+      block:
+        - name: Wait for a new server to accept SSH
+          ansible.builtin.wait_for_connection:
+            timeout: 600
+
+        - name: Look for the card and its address
+          ansible.builtin.shell: "{{ find_card }}"
+          register: before
+          changed_when: false
+
+        - name: Restart the server through Contabo, which adds the card
+          ansible.builtin.command: "{{ playbook_dir }}/../restart-instance.sh {{ contabo_instance_id }}"
+          delegate_to: localhost
+          become: false
+          when: (before.stdout | from_json).nic == '' and (before.stdout | from_json).has_ip == 'no'
+          register: restarted
+          changed_when: true
+
+        - name: Wait for the restarted server
+          ansible.builtin.wait_for_connection:
+            delay: 60
+            timeout: 900
+          when: restarted is changed
+
+        - name: Look again
+          ansible.builtin.shell: "{{ find_card }}"
+          register: after
+          changed_when: false
+          until: (after.stdout | from_json).nic != '' or (after.stdout | from_json).has_ip == 'yes'
+          retries: 10
+          delay: 15
+
+        - name: Give the card its address
+          ansible.builtin.copy:
+            dest: /etc/netplan/60-contabo-private.yaml
+            mode: "0600"
+            content: |
+              # Managed by contabo-k3s/ansible/private-network.yml.
+              network:
+                version: 2
+                ethernets:
+                  {{ (after.stdout | from_json).nic }}:
+                    dhcp4: false
+                    addresses: [{{ private_ip }}/{{ private_prefix }}]
+          when: (after.stdout | from_json).has_ip == 'no'
+          register: netplan
+
+        - name: Apply the network configuration
+          ansible.builtin.command: netplan apply
+          when: netplan is changed
+          changed_when: true
+
+        - name: Check the address
+          ansible.builtin.shell: ip -4 -o addr show | grep -q " {{ private_ip }}/"
+          changed_when: false

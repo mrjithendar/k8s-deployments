@@ -3,7 +3,9 @@
 k3s_version: v1.37.2+k3s1
 # The cluster join secret, from the environment only (this repository is public): export K3S_TOKEN=...
 token: "{{ lookup('ansible.builtin.env', 'K3S_TOKEN') }}"
-api_endpoint: "{{ hostvars[groups['server'][0]]['ansible_host'] | default(groups['server'][0]) }}"
+# Agents join the server on its private address when the nodes are in a private network (private_ip, from Terraform).
+api_endpoint: >-
+  {{ hostvars[groups['server'][0]]['private_ip'] | default(hostvars[groups['server'][0]]['ansible_host'], true) }}
 # prepare.yml owns the firewall. k3s-ansible's own rules (on by default) open the API, kubelet and flannel ports to
 # everyone once ufw is active.
 manage_firewall: false

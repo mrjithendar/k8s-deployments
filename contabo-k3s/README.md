@@ -43,13 +43,20 @@ The key is the Kubernetes node name. `reconcile.sh` runs, in order:
 
 1. **Drain** (`ansible/drain-removed.yml`): workers in the cluster that are no longer in the file are drained,
    k3s is uninstalled from them, and they are deleted from the cluster. Control-plane nodes are never drained.
-2. **`terraform apply`**: orders a server for each new entry and cancels the server of each removed one.
-3. **Firewall** (`ansible/prepare.yml`): SSH by key only, and ufw on every node with the node-to-node ports open to
-   the current node list only. Rules of removed nodes and old administrator ranges are deleted.
-4. **k3s** (`k3s.orchestration.site` from [k3s-ansible](https://github.com/k3s-io/k3s-ansible)): idempotent, so
+2. **`terraform apply`**: orders a server for each new entry and cancels the server of each removed one, keeps the
+   k3s nodes in the private network, and points the hostname at the load balancer.
+3. **Private network cards** (`ansible/private-network.yml`): a node in the network without its card yet is
+   restarted through Contabo (`restart-instance.sh`), one at a time; a card without its address gets it by netplan.
+4. **Firewall** (`ansible/prepare.yml`): SSH by key only, and ufw on every node with the node-to-node ports open to
+   the current nodes' public and private addresses only. Rules of removed nodes and old administrator ranges are
+   deleted.
+5. **k3s control plane**, then **agents of a previous control plane** (`ansible/k3s-rejoin.yml`): when the master was
+   replaced, the cluster is new; a worker whose copy of the server CA differs has k3s uninstalled so that it joins
+   afresh.
+6. **k3s** (`k3s.orchestration.site` from [k3s-ansible](https://github.com/k3s-io/k3s-ansible)): idempotent, so
    existing nodes are left alone and new ones join.
-5. **HAProxy** (`ansible/load-balancer.yml`) on the node with role `lb`, if there is one.
-6. **Check** (`ansible/verify.yml`): every node in the file is Ready, and HAProxy runs.
+7. **HAProxy** (`ansible/load-balancer.yml`) on the node with role `lb`, if there is one.
+8. **Check** (`ansible/verify.yml`): every node in the file is Ready, and HAProxy runs.
 
 ## Load balancer
 
@@ -169,9 +176,13 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
   [api.contabo.com](https://api.contabo.com/). V153 is Cloud VPS 4 (4 vCPU, 8 GB RAM, 100 GB SSD); V155 is Cloud
   VPS 8 (8 vCPU, 24 GB RAM, 300 GB SSD). The NVMe variants are the Cloud VPS Plus plans (V159 to V164).
 - **Image.** `image_id` is Contabo's standard Ubuntu 24.04 image (`ubuntu-24.04` in `cntb get images`).
-- **Network.** No private network (Contabo sells one as an add-on). Nodes use their public addresses; pod traffic
-  runs inside flannel's WireGuard tunnels (`--flannel-backend=wireguard-native`), and ufw limits the node ports to the
-  nodes. k3s-ansible's own firewall rules are off (`manage_firewall: false`): they open those ports to everyone.
+- **Network.** With `private_network = true`, Terraform creates a Contabo private network (`<cluster_name>-k3s`) and
+  keeps every k3s node in it. k3s then uses the private addresses (`--node-ip`; the agents join the server there, and
+  flannel's WireGuard tunnels run between them), keeping the public ones for ServiceLB (`--node-external-ip`). A
+  network lies in one data center, so buy every node at the same location; a server elsewhere stops the apply with
+  that message. Without it, the nodes use their public addresses, still inside WireGuard. ufw limits the node ports
+  to the nodes either way; k3s-ansible's own firewall rules are off (`manage_firewall: false`): they open those ports
+  to everyone.
 - **SSH** is open to the internet, keys only, because GitHub's runners have no fixed address. Ansible logs in as
   `root` (`ssh_user`).
 - **ServiceLB.** k3s's ServiceLB publishes the edge on ports 80 and 443 of every worker (only workers carry its node
@@ -188,13 +199,15 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
 |---|---|
 | `terraform/nodes.auto.tfvars` | The node list, load balancer choice, region, contract term and image. The only file to edit day to day. |
 | `terraform/nodes.tf` | One `contabo_instance` per node, the SSH key secret, and the plan/region drift check. |
-| `terraform/cloudflare.tf` | The hostname's DNS record (HAProxy) or Cloudflare load balancer, monitor and pool. |
+| `terraform/cloudflare.tf` | The hostname's DNS records (round robin or HAProxy) or Cloudflare load balancer, monitor and pool. |
+| `terraform/private_network.tf` | The Contabo private network of the k3s nodes, and their private addresses. |
 | `terraform/inventory.tf` | `ansible_host` / `ansible_group` resources: the inventory, with each node's k3s arguments. |
 | `terraform/tests/` | `terraform test` with mock providers. |
 | `ansible/terraform_provider.yml` | Dynamic inventory that reads those resources from the Terraform state. |
 | `ansible/prepare.yml`, `ansible/drain-removed.yml`, `ansible/verify.yml` | SSH and firewall on every server; drain and k3s removal of removed workers; check that the nodes are Ready and HAProxy runs. |
+| `ansible/private-network.yml`, `ansible/k3s-rejoin.yml` | Private network cards and addresses; resetting workers of a replaced control plane. |
 | `ansible/load-balancer.yml`, `ansible/templates/haproxy.cfg.j2` | HAProxy on the `lb` server. |
 | `ansible/group_vars/` | `k3s_cluster.yml`: k3s version, join secret, `ADMIN_CIDRS` (from the environment). `lb.yml`: who may reach HAProxy, PROXY protocol. `all.yml`: `ssh_cidrs`. |
-| `reconcile.sh` | The six steps above. `--help` lists what it needs. |
-| `instance-ids.sh`, `test-instance-ids.sh` | Instance ids of servers bought in the control panel, by name (`--resolve` rewrites the names in a tfvars file); its test against a fake API. |
+| `reconcile.sh` | The eight steps above. `--help` lists what it needs. |
+| `instance-ids.sh`, `restart-instance.sh`, `contabo-api.sh`, `test-instance-ids.sh` | Instance ids of servers bought in the control panel, by name (`--resolve` rewrites the names in a tfvars file); restarting a server through Contabo; their shared API calls; their test against a fake API. |
 | `test-playbooks.sh` | Pull-request test of the playbooks, firewall rules and HAProxy, on a throwaway runner. |

@@ -1,0 +1,33 @@
+# A Contabo private network for the k3s nodes (var.private_network): the cluster's own traffic (API, kubelet, flannel's
+# WireGuard tunnels) then runs over it instead of the internet. Terraform owns the network and keeps every k3s node in
+# it, new ones included. A server gets its private network card at a restart: ../ansible/private-network.yml restarts
+# a node that has none yet and gives the card its address. Contabo places a network in one data center of the region,
+# so every node has to be there too.
+resource "contabo_private_network" "k3s" {
+  count = var.private_network ? 1 : 0
+
+  name         = "${var.cluster_name}-k3s"
+  description  = local.cf_description
+  region       = var.region
+  instance_ids = [for name, node in var.nodes : tonumber(contabo_instance.node[name].id) if node.role != "lb"]
+
+  lifecycle {
+    postcondition {
+      condition = alltrue([for id in self.instance_ids : anytrue([for member in self.instances :
+      member.instance_id == id && length(try(member.private_ip_config[0].v4, [])) > 0])])
+      error_message = "Contabo has not given every k3s node an address in the private network. A server outside the network's data center cannot join it: see the member errors in the Contabo control panel."
+    }
+  }
+}
+
+locals {
+  # k3s node name => its private IPv4 and prefix length (null until Contabo reports one).
+  private_ip = var.private_network ? {
+    for name, node in var.nodes : name => try(one([
+      for member in contabo_private_network.k3s[0].instances : {
+        ip     = member.private_ip_config[0].v4[0].ip
+        prefix = member.private_ip_config[0].v4[0].netmask_cidr
+      } if tostring(member.instance_id) == contabo_instance.node[name].id
+    ]), null) if node.role != "lb"
+  } : {}
+}

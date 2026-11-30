@@ -8,7 +8,11 @@
   become: true
   gather_facts: false
   vars:
-    in_cluster_ips: "{{ groups['k3s_cluster'] | default([]) | map('extract', hostvars, 'ansible_host') | list }}"
+    # The nodes' public addresses, and their private ones when they are in a private network.
+    in_cluster_ips: >-
+      {{ (groups['k3s_cluster'] | default([]) | map('extract', hostvars, 'ansible_host') | list)
+         + (groups['k3s_cluster'] | default([]) | map('extract', hostvars) | map(attribute='private_ip', default='')
+            | select | list) }}
     node_ips: "{{ in_cluster_ips if inventory_hostname in groups['k3s_cluster'] | default([]) else [] }}"
     # k3s's default pod and service networks.
     cluster_cidrs: "{{ ['10.42.0.0/16', '10.43.0.0/16'] if inventory_hostname in groups['k3s_cluster'] | default([]) else [] }}"

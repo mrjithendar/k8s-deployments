@@ -1,0 +1,32 @@
+# Between installing the k3s server and the agents (reconcile.sh): an agent still joined to a previous control plane
+# (the master was replaced, so the cluster is new) cannot join this one, and its service would wait for ever to start
+# (Type=notify, TimeoutStartSec=0). Its copy of the server CA tells: when it differs from the server's own, k3s is
+# uninstalled from the agent, and the install that follows joins it afresh. Agents without k3s are left alone.
+- name: The server's CA
+  hosts: server
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Read its fingerprint
+      ansible.builtin.command: sha256sum /var/lib/rancher/k3s/server/tls/server-ca.crt
+      register: server_ca
+      changed_when: false
+
+- name: Agents of another control plane
+  hosts: agent
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Read the agent's copy of the server CA
+      ansible.builtin.command: sha256sum /var/lib/rancher/k3s/agent/server-ca.crt
+      register: agent_ca
+      changed_when: false
+      failed_when: false
+
+    - name: Uninstall k3s from an agent of another control plane
+      ansible.builtin.command: /usr/local/bin/k3s-agent-uninstall.sh
+      args:
+        removes: /usr/local/bin/k3s-agent-uninstall.sh
+      when:
+        - agent_ca.rc == 0
+        - agent_ca.stdout.split()[0] != hostvars[groups['server'][0]].server_ca.stdout.split()[0]

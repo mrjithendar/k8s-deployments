@@ -3,7 +3,8 @@
 # terraform/nodes.auto.tfvars decide which are nodes): terraform plan -> drain removed workers (and uninstall k3s from
 # them) -> apply that plan (takes new servers over, cancels removed ones, private network, points the hostname at the
 # load balancer) -> private network cards -> firewall -> k3s control plane -> reset agents of a previous control
-# plane -> k3s on the workers -> HAProxy -> check.
+# plane -> HAProxy -> k3s on the workers -> check. The workflow runs the part up to HAProxy in one job
+# (--control-plane-only), then one job per worker (--workers) and a last one for the check (--check).
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 TF="$ROOT/terraform"
@@ -11,12 +12,17 @@ ANSIBLE="$ROOT/ansible"
 
 usage() {
   cat <<'USAGE'
-Usage: contabo-k3s/reconcile.sh [--plan] [--yes] [--plan-file <file>]
+Usage: contabo-k3s/reconcile.sh [--plan] [--yes] [--plan-file <file>] [--control-plane-only]
+       contabo-k3s/reconcile.sh --workers <name>[,<name>...]
+       contabo-k3s/reconcile.sh --check <node>[,<node>...]
 
-  --plan               Show the Terraform plan and stop. Nothing is drained, taken over or cancelled.
-  --yes                Apply without asking.
-  --plan-file <file>   Apply this saved plan (terraform plan -out) instead of making one: the workflow applies the
-                       plan its checks looked at.
+  --plan                 Show the Terraform plan and stop. Nothing is drained, taken over or cancelled.
+  --yes                  Apply without asking.
+  --plan-file <file>     Apply this saved plan (terraform plan -out) instead of making one: the workflow applies the
+                         plan its checks looked at.
+  --control-plane-only   Stop after the control plane and HAProxy: leave the workers and the check to the two below.
+  --workers <names>      Only install k3s on these workers (the control plane must be up). Needs K3S_TOKEN.
+  --check <nodes>        Only check that these are exactly the nodes in the inventory, and all Ready.
 
 Buy or rename servers in the Contabo control panel (terraform/nodes.auto.tfvars says how), then run this. Needs
 terraform, ansible-playbook (with Python netaddr), curl, jq and uuidgen, plus:
@@ -33,22 +39,52 @@ USAGE
 plan_only=false
 yes=false
 plan_file=""
+mode=all # all | control-plane | workers | check
+names=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --plan) plan_only=true ;;
     --yes) yes=true ;;
     --plan-file) plan_file="${2:?--plan-file needs a file}"; shift ;;
+    --control-plane-only) mode=control-plane ;;
+    --workers) mode=workers; names="${2:?--workers needs node names}"; shift ;;
+    --check) mode=check; names="${2:?--check needs node names}"; shift ;;
     *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
   shift
 done
 
-for tool in terraform ansible-playbook curl jq uuidgen; do
+tools=(terraform ansible-playbook jq)
+[[ "$mode" == workers || "$mode" == check ]] || tools+=(curl uuidgen)
+for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || { echo "Missing $tool on PATH." >&2; exit 1; }
 done
 
+# --workers and --check: node names, comma separated.
+if [[ -n "$names" ]]; then
+  IFS=',' read -r -a list <<<"$names"
+  [[ ${#list[@]} -gt 0 ]] || { echo "No node names given." >&2; exit 2; }
+  for name in "${list[@]}"; do
+    [[ "$name" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || { echo "Not a node name: $name" >&2; exit 2; }
+  done
+fi
+[[ "$mode" != workers ]] || : "${K3S_TOKEN:?Set K3S_TOKEN (the cluster join secret).}"
+
 terraform -chdir="$TF" init -input=false >/dev/null
+
+if [[ "$mode" == workers || "$mode" == check ]]; then
+  cd "$ANSIBLE"
+  ansible-galaxy collection install -r requirements.yml >/dev/null
+  if [[ "$mode" == workers ]]; then
+    echo "==> k3s on $names"
+    # Only workers: a name that is not one matches no host, and Ansible stops there.
+    exec ansible-playbook -i terraform_provider.yml k3s.orchestration.site --limit "${names//,/:}:&agent"
+  fi
+  echo "==> Check"
+  exec ansible-playbook -i terraform_provider.yml verify.yml \
+    -e "{\"desired_nodes\": $(printf '%s\n' "${list[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')}"
+fi
 
 if $plan_only; then
   exec terraform -chdir="$TF" plan -input=false
@@ -105,6 +141,14 @@ ansible-playbook -i terraform_provider.yml k3s.orchestration.site --limit server
 echo "==> Agents of a previous control plane"
 ansible-playbook -i terraform_provider.yml k3s-rejoin.yml
 
+echo "==> HAProxy (if there is a node with role lb)"
+ansible-playbook -i terraform_provider.yml load-balancer.yml
+
+if [[ "$mode" == control-plane ]]; then
+  echo "Control plane done: the workers and the check run next."
+  exit 0
+fi
+
 # The control plane is done (above): the workers only. Ansible refuses a --limit that matches no host.
 echo "==> k3s workers"
 if ansible -i terraform_provider.yml agent --list-hosts 2>/dev/null | grep -q '^ *hosts ([1-9]'; then
@@ -112,9 +156,6 @@ if ansible -i terraform_provider.yml agent --list-hosts 2>/dev/null | grep -q '^
 else
   echo "No workers."
 fi
-
-echo "==> HAProxy (if there is a node with role lb)"
-ansible-playbook -i terraform_provider.yml load-balancer.yml
 
 echo "==> Check"
 ansible-playbook -i terraform_provider.yml verify.yml -e "{\"desired_nodes\": $desired}"

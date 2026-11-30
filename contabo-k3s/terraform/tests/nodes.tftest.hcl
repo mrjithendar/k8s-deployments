@@ -86,8 +86,9 @@ run "servers_and_inventory" {
     error_message = "Every server gets the SSH key secret."
   }
   assert {
-    condition     = output.k3s_nodes == tolist(["master-1", "worker-1", "worker-2"])
-    error_message = "k3s_nodes lists every node but HAProxy's."
+    condition = (output.k3s_nodes == tolist(["master-1", "worker-1", "worker-2"])
+    && output.k3s_workers == tolist(["worker-1", "worker-2"]))
+    error_message = "k3s_nodes lists every node but HAProxy's; k3s_workers the workers."
   }
   assert {
     condition = (ansible_host.node["worker-1"].variables.ansible_host == "192.0.2.10"

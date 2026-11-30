@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Test of discover-nodes.sh and restart-instance.sh against a fake Contabo API (a curl stand-in on PATH): which servers
 # become nodes and under which names, over two pages of servers; restarts reach the right servers; and no credential
-# reaches curl's command line. Then download-kubeconfig.sh against stand-ins for ssh, aws and kubectl. Runs anywhere.
+# reaches curl's command line. Then download-kubeconfig.sh against stand-ins for ssh, aws and kubectl, and the stages
+# of reconcile.sh against stand-ins for terraform and ansible. Runs anywhere.
 set -euo pipefail
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d)"
@@ -181,3 +182,60 @@ YAML
 else
   echo "download-kubeconfig.sh OK (--merge not tested: no kubectl)."
 fi
+
+# reconcile.sh's stages: which playbooks each one runs, with which limits. terraform and ansible are stand-ins; the plan
+# has master-1 and two workers.
+mkdir "$work/rbin"
+cat > "$work/rbin/terraform" <<'FAKE'
+#!/usr/bin/env bash
+args=("$@"); [[ "${args[0]}" == -chdir=* ]] && args=("${args[@]:1}")
+echo "terraform ${args[*]}" >> "$FAKE_DIR/steps.log"
+case "${args[0]}" in
+  plan) for a in "${args[@]}"; do [[ "$a" == -out=* ]] && : > "${a#-out=}"; done ;;
+  show) echo '{"planned_values":{"outputs":{"k3s_nodes":{"value":["master-1","worker-1","worker-2"]},"k3s_workers":{"value":["worker-1","worker-2"]}}},"prior_state":{"values":{"root_module":{"resources":[]}}}}' ;;
+esac
+FAKE
+cat > "$work/rbin/ansible-galaxy" <<'FAKE'
+#!/usr/bin/env bash
+FAKE
+cat > "$work/rbin/ansible-playbook" <<'FAKE'
+#!/usr/bin/env bash
+echo "ansible-playbook $*" >> "$FAKE_DIR/steps.log"
+FAKE
+cat > "$work/rbin/ansible" <<'FAKE'
+#!/usr/bin/env bash
+printf '  hosts (2):\n    worker-1\n    worker-2\n'
+FAKE
+chmod +x "$work/rbin/"*
+reconcile() {
+  : > "$work/steps.log"
+  K3S_TOKEN=t TF_VAR_ssh_public_key='ssh-ed25519 AAAA' PATH="$work/rbin:$PATH" bash "$here/reconcile.sh" "$@" > "$work/out.log" 2>&1
+}
+playbooks() { sed -n 's/^ansible-playbook -i terraform_provider.yml //p' "$work/steps.log" | tr '\n' '|'; }
+
+reconcile --yes --control-plane-only || fail "--control-plane-only: $(cat "$work/out.log")"
+want='drain-removed.yml -e {"desired_nodes": ["master-1","worker-1","worker-2"], "current_addresses": {}}|private-network.yml|prepare.yml|k3s.orchestration.site --limit server|k3s-rejoin.yml|load-balancer.yml|'
+[[ "$(playbooks)" == "$want" ]] || fail "--control-plane-only ran: $(playbooks)"
+grep -q '^terraform apply -input=false /' "$work/steps.log" || fail "--control-plane-only did not apply the plan"
+
+reconcile --yes || fail "all stages: $(cat "$work/out.log")"
+[[ "$(playbooks)" == "${want}k3s.orchestration.site --limit agent|verify.yml -e {\"desired_nodes\": [\"master-1\",\"worker-1\",\"worker-2\"]}|" ]] \
+  || fail "all stages ran: $(playbooks)"
+
+reconcile --workers worker-2 || fail "--workers: $(cat "$work/out.log")"
+[[ "$(playbooks)" == 'k3s.orchestration.site --limit worker-2:&agent|' ]] || fail "--workers ran: $(playbooks)"
+! grep -q -E '^terraform (plan|apply)' "$work/steps.log" || fail "--workers planned or applied"
+reconcile --workers worker-1,worker-2 && [[ "$(playbooks)" == 'k3s.orchestration.site --limit worker-1:worker-2:&agent|' ]] \
+  || fail "--workers with two: $(playbooks)"
+
+reconcile --check master-1,worker-1 || fail "--check: $(cat "$work/out.log")"
+[[ "$(playbooks)" == 'verify.yml -e {"desired_nodes": ["master-1","worker-1"]}|' ]] || fail "--check ran: $(playbooks)"
+
+! reconcile --workers 'worker-1;rm -rf /' || fail "--workers accepted a bad name"
+! grep -q terraform "$work/steps.log" || fail "a bad name got as far as terraform"
+: > "$work/steps.log"
+! env -u K3S_TOKEN PATH="$work/rbin:$PATH" bash "$here/reconcile.sh" --workers worker-1 >/dev/null 2>&1 \
+  || fail "--workers ran without K3S_TOKEN"
+[[ ! -s "$work/steps.log" ]] || fail "--workers without K3S_TOKEN got as far as terraform"
+echo "reconcile.sh stages OK."
+

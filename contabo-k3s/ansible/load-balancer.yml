@@ -1,0 +1,31 @@
+# HAProxy on the server with role lb: TCP 80 and 443 spread over the workers' 80/443 (where ServiceLB publishes the
+# edge), with health checks. Its firewall (lb_allowed_cidrs) is set by prepare.yml. Runs whatever load_balancer says,
+# so the server stays ready as a standby while the Cloudflare load balancer is active.
+- name: HAProxy load balancer
+  hosts: lb
+  become: true
+  gather_facts: false
+  handlers:
+    - name: Reload HAProxy
+      ansible.builtin.service:
+        name: haproxy
+        state: reloaded
+  tasks:
+    - name: Install HAProxy
+      ansible.builtin.apt:
+        name: haproxy
+        update_cache: true
+
+    - name: Send 80 and 443 to the workers
+      ansible.builtin.template:
+        src: haproxy.cfg.j2
+        dest: /etc/haproxy/haproxy.cfg
+        mode: "0644"
+        validate: haproxy -c -f %s
+      notify: Reload HAProxy
+
+    - name: Run HAProxy now and at boot
+      ansible.builtin.service:
+        name: haproxy
+        state: started
+        enabled: true

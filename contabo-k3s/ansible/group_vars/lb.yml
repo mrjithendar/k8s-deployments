@@ -1,0 +1,7 @@
+# The HAProxy server (role lb): prepare.yml and load-balancer.yml.
+# Who may reach HAProxy on 80/443. When Cloudflare proxies the hostname, Cloudflare's ranges would be enough.
+lb_allowed_cidrs: ["0.0.0.0/0"]
+# PROXY protocol v2 to the workers. Off, so that HAProxy and the Cloudflare load balancer (which cannot send it) are
+# interchangeable: with Cloudflare in front of either, the gateway reads the visitor from CF-Connecting-IP. Turn it on
+# only for a gateway that requires the header and only behind HAProxy.
+lb_send_proxy: false

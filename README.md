@@ -49,11 +49,11 @@ Less common operations in `deploy/minikube/`:
 |---|---|
 | `deploy/minikube/` | Cluster scripts and per-component config: [argocd](deploy/minikube/argocd/README.md), [cert-manager](deploy/minikube/cert-manager/README.md), [traefik](deploy/minikube/traefik/README.md), [vault](deploy/minikube/vault/README.md), [jfrog](deploy/minikube/jfrog/README.md), [metrics-server](deploy/minikube/metrics-server/README.md), [gatekeeper](deploy/minikube/gatekeeper/README.md), [gatekeeper](deploy/minikube/gatekeeper/README.md), [ecr-refresh](deploy/minikube/ecr-refresh/README.md), [runners](deploy/minikube/runners/README.md) (GitHub Actions runners, `runs-on: mk4`), [keda](deploy/minikube/keda/README.md) (event-driven autoscaling), `namespaces/`, the [Argo CD catalog](deploy/minikube/applications/README.md) and [observability](deploy/minikube/observability/README.md). [Commands](deploy/minikube/README.md). |
 | `minikube-infrastructure/` | Terraform root for Traefik and the add-ons, one `helm_release` per file ([details](minikube-infrastructure/README.md)). |
-| `ovh-k3s/` | k3s on OVHcloud VPS, not applied yet: Terraform orders one VPS per entry of `terraform/nodes.auto.tfvars` and is the Ansible inventory; `reconcile.sh` drains removed workers, applies, and installs k3s ([details](ovh-k3s/README.md)). |
+| `contabo-k3s/` | k3s on Contabo VPS, not applied yet: Terraform orders one VPS per entry of `terraform/nodes.auto.tfvars` and is the Ansible inventory; `reconcile.sh` (or the hand-started workflow `create-contabo-k3s.yml`) drains removed workers, applies, and installs k3s ([details](contabo-k3s/README.md)). |
 | `scripts/argocd/` | `bootstrap.py`, `deploy.py`, and `validate.py` (renders the whole catalog and checks ownership). |
 | `scripts/setup/` | `create_secrets.py` and [SECRETS.md](scripts/setup/SECRETS.md). |
 | `scripts/lib/` | Shared helpers: supported-host check, Argo CD ownership check, repository paths. |
-| `.github/workflows/` | `check-mk-infrastructure.yml` (PRs), `check-ovh-k3s.yml` (PRs touching `ovh-k3s/`), `create-mk-infrastructure.yml` (Terraform apply on master), `disk-cleanup.yml` (daily at 06:00 IST and manual). |
+| `.github/workflows/` | `check-mk-infrastructure.yml` (PRs), `check-contabo-k3s.yml` (PRs touching `contabo-k3s/`), `create-contabo-k3s.yml` (Contabo plan or apply, manual only), `create-mk-infrastructure.yml` (Terraform apply on master), `disk-cleanup.yml` (daily at 06:00 IST and manual). |
 | `tests/`, `deploy/minikube/test-*.py` | Tests for everything above. |
 | `docs/centos7-manual-setup.md`, `dashboard-admin.yaml` | This repository's original CentOS 7 notes and dashboard ServiceAccount, kept for reference. |
 

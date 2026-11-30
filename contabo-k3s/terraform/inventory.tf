@@ -32,7 +32,8 @@ resource "ansible_host" "node" {
   name   = each.key
   groups = [each.value.role]
   # Host variables override ../ansible/group_vars: each node needs its own name and address. contabo_instance_id lets
-  # ../ansible/private-network.yml restart a server; private_ip and private_prefix are its address in the network.
+  # ../ansible/private-network.yml restart a server; private_ip and private_prefix are its address in the network, and
+  # private_network_status what Contabo says it still needs to get its card there.
   variables = merge(
     {
       ansible_host        = local.ipv4[each.key]
@@ -40,8 +41,9 @@ resource "ansible_host" "node" {
       contabo_instance_id = contabo_instance.node[each.key].id
     },
     var.private_network && each.value.role != "lb" ? tomap({
-      private_ip     = local.private_ip[each.key].ip
-      private_prefix = tostring(local.private_ip[each.key].prefix)
+      private_ip             = local.private_ip[each.key].ip
+      private_prefix         = tostring(local.private_ip[each.key].prefix)
+      private_network_status = local.private_ip[each.key].status
     }) : tomap({}),
     each.value.role == "lb" ? tomap({}) : tomap({
       (each.value.role == "server" ? "extra_server_args" : "extra_agent_args") = local.k3s_args[each.key]

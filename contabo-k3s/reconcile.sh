@@ -71,11 +71,23 @@ desired="$(echo 'jsonencode([for name, node in var.nodes : name if node.role != 
   | terraform -chdir="$TF" console | jq -c 'fromjson')"
 [[ "$desired" == \[* ]] || { echo "Could not read var.nodes: $desired" >&2; exit 1; }
 
+# The servers' public addresses as Contabo reports them now. The inventory in the state keeps the ones of the last
+# apply until this run's apply, and a server moved to another data center (or reinstalled there) has a new one: the
+# drain would wait on the old address until SSH times out. A refresh-only plan reads them and changes nothing.
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+terraform -chdir="$TF" plan -refresh-only -input=false -lock-timeout=5m -out="$work/refresh" >/dev/null
+addresses="$(terraform -chdir="$TF" show -json "$work/refresh" | jq -c '[.prior_state.values.root_module.resources[]?
+  | select(.mode == "managed" and .type == "contabo_instance")
+  | {key: .index, value: (.values.ip_config[0].v4[0].ip // empty)}] | from_entries')"
+rm -f "$work/refresh"
+
 cd "$ANSIBLE"
 ansible-galaxy collection install -r requirements.yml >/dev/null
 
 echo "==> Draining workers that are no longer in nodes.auto.tfvars"
-ansible-playbook -i terraform_provider.yml drain-removed.yml -e "{\"desired_nodes\": $desired}"
+ansible-playbook -i terraform_provider.yml drain-removed.yml \
+  -e "{\"desired_nodes\": $desired, \"current_addresses\": $addresses}"
 
 echo "==> terraform apply"
 terraform -chdir="$TF" apply -input=false ${replace[@]+"${replace[@]}"} ${approve[@]+"${approve[@]}"}

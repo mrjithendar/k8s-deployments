@@ -161,14 +161,21 @@ its session to this cluster's state object.
 
 ### kubectl access
 
-The workflow keeps no kubeconfig (a public repository's artifacts can be downloaded). Copy it from the server, into
-its own file:
+The workflow keeps no kubeconfig (a public repository's artifacts can be downloaded). `download-kubeconfig.sh`
+copies it from the control-plane node over SSH, into its own file pointed at the server's public address, with
+cluster, user and context named `contabo-k3s`:
 
 ```bash
-(umask 077; ssh -i ~/.ssh/<key> root@<server-address> cat /etc/rancher/k3s/k3s.yaml \
-  | sed 's/127.0.0.1/<server-address>/; s/: default$/: contabo-k3s/' > ~/.kube/contabo-k3s.yaml)
+# Server address from the Terraform state (aws CLI), or given (Contabo control panel); --merge also adds it to
+# ~/.kube/config (backed up first; the current context stays).
+contabo-k3s/download-kubeconfig.sh -i ~/.ssh/<key>
+contabo-k3s/download-kubeconfig.sh -i ~/.ssh/<key> <server-address>
+contabo-k3s/download-kubeconfig.sh -i ~/.ssh/<key> --merge
 KUBECONFIG=~/.kube/contabo-k3s.yaml kubectl get nodes
 ```
+
+`<key>` is the private key of the `SSH_PRIVATE_KEY` secret. The script ends with `kubectl get nodes`; if the API does
+not answer, this machine's address is not in `ADMIN_CIDRS`. Run it again after the control plane is rebuilt.
 
 ## Running from your own machine
 
@@ -223,5 +230,7 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
 | `ansible/load-balancer.yml`, `ansible/templates/haproxy.cfg.j2` | HAProxy on the `lb` server. |
 | `ansible/group_vars/` | `k3s_cluster.yml`: k3s version, join secret, `ADMIN_CIDRS` (from the environment). `lb.yml`: who may reach HAProxy, PROXY protocol. `all.yml`: `ssh_cidrs`. |
 | `reconcile.sh` | The nine steps above. `--help` lists what it needs. |
-| `discover-nodes.sh`, `restart-instance.sh`, `contabo-api.sh`, `test-contabo-scripts.sh` | The nodes among the servers in the account (run by Terraform); restarting a server through Contabo; their shared API calls; their test against a fake API. |
+| `discover-nodes.sh`, `restart-instance.sh`, `contabo-api.sh` | The nodes among the servers in the account (run by Terraform); restarting a server through Contabo; their shared API calls. |
+| `download-kubeconfig.sh` | Copies the kubeconfig to your machine (see kubectl access). |
+| `test-contabo-scripts.sh` | Test of those scripts against fake Contabo API, ssh, aws and kubectl. |
 | `test-playbooks.sh` | Pull-request test of the playbooks, firewall rules and HAProxy, on a throwaway runner. |

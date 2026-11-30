@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Test of discover-nodes.sh and restart-instance.sh against a fake Contabo API (a curl stand-in on PATH): which servers
 # become nodes and under which names, over two pages of servers; restarts reach the right servers; and no credential
-# reaches curl's command line. Runs anywhere.
+# reaches curl's command line. Then download-kubeconfig.sh against stand-ins for ssh, aws and kubectl. Runs anywhere.
 set -euo pipefail
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d)"
@@ -84,3 +84,100 @@ bash "$restart" 201111111 202222222 >/dev/null || fail "restart-instance.sh"
 
 ! grep -q -E 's3cr|p@ss|tok-123' "$work/argv.log" || fail "a credential was on curl's command line"
 echo "discover-nodes.sh and restart-instance.sh OK."
+
+# download-kubeconfig.sh, with stand-ins for ssh (the server's k3s.yaml), aws (the state) and kubectl's "get nodes". The
+# merge into ~/.kube/config uses the real kubectl when there is one.
+real_kubectl="$(command -v kubectl || true)"
+mkdir "$work/kbin" "$work/home"
+cat > "$work/kbin/ssh" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_DIR/ssh.log"
+cat <<'YAML'
+apiVersion: v1
+clusters:
+- cluster:
+    certificate-authority-data: Q0E=
+    server: https://127.0.0.1:6443
+  name: default
+contexts:
+- context:
+    cluster: default
+    user: default
+  name: default
+current-context: default
+kind: Config
+preferences: {}
+users:
+- name: default
+  user:
+    client-certificate-data: Q0VSVA==
+    client-key-data: S0VZ
+YAML
+FAKE
+cat > "$work/kbin/aws" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_DIR/aws.log"
+echo '{"outputs":{"nodes":{"value":{"master-2":{"role":"server","ipv4":"192.0.2.10"},"worker-1":{"role":"agent","ipv4":"192.0.2.11"}}}}}'
+FAKE
+cat > "$work/kbin/kubectl" <<'FAKE'
+#!/usr/bin/env bash
+case " $* " in *" get nodes "*) echo "kubectl $*" >> "$FAKE_DIR/kubectl.log"; exit 0 ;; esac
+[[ -n "$REAL_KUBECTL" ]] || exit 3
+exec "$REAL_KUBECTL" "$@"
+FAKE
+chmod +x "$work/kbin/"*
+kubeconfig() { HOME="$work/home" REAL_KUBECTL="$real_kubectl" PATH="$work/kbin:$PATH" bash "$here/download-kubeconfig.sh" "$@"; }
+copy="$work/home/.kube/contabo-k3s.yaml"
+
+# The address from the state: the control-plane node's, with the backend of terraform/_versions.tf.
+kubeconfig -i "$work/key" >/dev/null || fail "download-kubeconfig.sh from the state"
+grep -q 's3 cp s3://jithendardharmapuri/terraform/contabo-k3s.tfstate - --region us-east-1' "$work/aws.log" \
+  || fail "read the wrong state: $(cat "$work/aws.log")"
+grep -q -- "-i $work/key -o IdentitiesOnly=yes root@192.0.2.10 " "$work/ssh.log" || fail "ssh: $(cat "$work/ssh.log")"
+grep -q 'server: https://192.0.2.10:6443' "$copy" || fail "not pointed at the server"
+! grep -q -E ': default$|127\.0\.0\.1' "$copy" || fail "default names or 127.0.0.1 left"
+[[ "$(grep -c ': contabo-k3s$' "$copy")" == 6 ]] || fail "cluster, user and context not all named contabo-k3s"
+[[ "$(stat -c %a "$copy" 2>/dev/null || stat -f %Lp "$copy")" == 600 ]] || fail "the copy is readable by others"
+grep -q -- "--kubeconfig $copy get nodes" "$work/kubectl.log" || fail "no check against the API"
+
+# An address given; a bad one refused.
+kubeconfig -u admin 198.51.100.7 >/dev/null || fail "download-kubeconfig.sh with an address"
+grep -q 'admin@198.51.100.7 ' "$work/ssh.log" || fail "ssh with -u: $(tail -1 "$work/ssh.log")"
+! kubeconfig 'x;rm -rf /' >/dev/null 2>&1 || fail "accepted a bad address"
+
+if [[ -n "$real_kubectl" ]]; then
+  # --merge: replaces an older contabo-k3s entry, keeps the other clusters and the current context, backs up.
+  cat > "$work/home/.kube/config" <<'YAML'
+apiVersion: v1
+kind: Config
+clusters:
+- cluster: {server: "https://203.0.113.1:6443"}
+  name: contabo-k3s
+- cluster: {server: "https://203.0.113.9:6443"}
+  name: mk4
+contexts:
+- context: {cluster: contabo-k3s, user: contabo-k3s}
+  name: contabo-k3s
+- context: {cluster: mk4, user: mk4}
+  name: mk4
+current-context: mk4
+users:
+- name: contabo-k3s
+  user: {token: old}
+- name: mk4
+  user: {token: mk4-token}
+YAML
+  kubeconfig --merge 192.0.2.10 >/dev/null || fail "download-kubeconfig.sh --merge"
+  cfg="$work/home/.kube/config"
+  [[ "$("$real_kubectl" --kubeconfig "$cfg" config current-context)" == mk4 ]] || fail "--merge changed the current context"
+  [[ "$("$real_kubectl" --kubeconfig "$cfg" config view -o jsonpath='{.clusters[?(@.name=="contabo-k3s")].cluster.server}')" \
+    == https://192.0.2.10:6443 ]] || fail "--merge kept the old contabo-k3s server"
+  [[ "$("$real_kubectl" --kubeconfig "$cfg" config view --raw -o jsonpath='{.users[?(@.name=="contabo-k3s")].user.client-key-data}')" \
+    == S0VZ ]] || fail "--merge lost or redacted the client key"
+  [[ "$("$real_kubectl" --kubeconfig "$cfg" config view --raw -o jsonpath='{.users[?(@.name=="mk4")].user.token}')" \
+    == mk4-token ]] || fail "--merge lost another cluster's user"
+  ls "$work/home/.kube/config.bak-"* >/dev/null 2>&1 || fail "--merge made no backup"
+  echo "download-kubeconfig.sh OK (with --merge)."
+else
+  echo "download-kubeconfig.sh OK (--merge not tested: no kubectl)."
+fi

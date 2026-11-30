@@ -28,7 +28,9 @@ period        = 1
 A node has `plan` (Terraform orders it) or `instance_id` (Terraform takes over a server bought in the control panel
 and **reinstalls** it). The workers use `instance_id` because Contabo's API cannot order Cloud VPS 8 with 150 GB NVMe:
 buy them in the control panel in the same region, then replace each `TODO` with the server's instance id. Until then
-every plan stops with that message, so nothing is ordered by mistake.
+every plan stops with that message, so nothing is ordered by mistake. The panel shows each server's name
+(`vmiNNNNNNN`), not its instance id; `./instance-ids.sh vmi1234567 ...` prints the ids (it needs the four `CNTB_*`
+variables of [Running from your own machine](#running-from-your-own-machine)).
 
 Then deploy: [from GitHub](#from-github) (after merging), or from your machine:
 
@@ -177,4 +179,5 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
 | `ansible/load-balancer.yml`, `ansible/templates/haproxy.cfg.j2` | HAProxy on the `lb` server. |
 | `ansible/group_vars/` | `k3s_cluster.yml`: k3s version, join secret, `ADMIN_CIDRS` (from the environment). `lb.yml`: who may reach HAProxy, PROXY protocol. `all.yml`: `ssh_cidrs`. |
 | `reconcile.sh` | The six steps above. `--help` lists what it needs. |
+| `instance-ids.sh` | Instance ids of servers bought in the control panel, by name. |
 | `test-playbooks.sh` | Pull-request test of the playbooks, firewall rules and HAProxy, on a throwaway runner. |

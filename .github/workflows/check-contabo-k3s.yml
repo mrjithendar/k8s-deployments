@@ -51,6 +51,7 @@ jobs:
         run: |
           bash -n contabo-k3s/reconcile.sh
           bash contabo-k3s/reconcile.sh --help > /dev/null
+          bash -n contabo-k3s/instance-ids.sh
 
   playbooks:
     runs-on: ubuntu-24.04-arm

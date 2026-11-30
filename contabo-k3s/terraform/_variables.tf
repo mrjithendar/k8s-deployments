@@ -34,6 +34,10 @@ variable "nodes" {
     error_message = "plan is a Contabo product id such as \"V155\"."
   }
   validation {
+    condition     = alltrue([for n in values(var.nodes) : n.instance_id == null ? true : !startswith(n.instance_id, "vmi")])
+    error_message = "instance_id is the server's instance id, not its name (vmiNNNNNNN, as the control panel shows it). Look the ids up with contabo-k3s/instance-ids.sh <name>..."
+  }
+  validation {
     condition = alltrue([for n in values(var.nodes) :
     n.instance_id == null ? true : can(regex("^[0-9]+$", n.instance_id))])
     error_message = "instance_id is the number of a server bought in the Contabo control panel (its instance id, e.g. \"201234567\"). Remove instance_id to order the server through the API instead."

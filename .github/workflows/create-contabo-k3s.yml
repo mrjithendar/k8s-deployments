@@ -176,6 +176,11 @@ jobs:
             and (.change.actions | index("delete")) and ((.change.before.existing_instance_id // "") != "")
             and (.change.actions | index("create"))) | .index] | join(", ")' "$RUNNER_TEMP/plan.json")"
           [[ -z "$adopted" ]] || { echo "::error::$adopted was bought in the control panel (instance_id): replace cannot rebuild it. Reinstall it in the panel instead."; exit 1; }
+          # Replacing a server with a take-over of that same server would cancel it and keep using it until it ends.
+          same="$(jq -r '[.resource_changes[]? | select(.type == "contabo_instance" and .mode == "managed"
+            and (.change.actions | index("delete")) and (.change.actions | index("create"))
+            and ((.change.after.existing_instance_id // "") == (.change.before.id // "-"))) | .index] | join(", ")' "$RUNNER_TEMP/plan.json")"
+          [[ -z "$same" ]] || { echo "::error::$same: instance_id names the server being replaced, so it would be cancelled and taken over again. Put the new server's name in instance_id."; exit 1; }
           order="$(servers create)"
           cancel="$(servers delete)"
           cloudflare="$(jq -r '[.resource_changes[]? | select(.mode == "managed" and (.type | startswith("cloudflare_"))

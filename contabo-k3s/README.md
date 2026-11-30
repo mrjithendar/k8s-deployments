@@ -65,8 +65,9 @@ The node name is the Kubernetes node name. `reconcile.sh` runs, in order:
    stored, so a server that moved data center or was reinstalled with a new address is still found.
 3. **`terraform apply`** of that plan: takes over each new server, cancels each server that left, keeps the k3s
    nodes in the private network, and points the hostname at the load balancer.
-4. **Private network cards** (`ansible/private-network.yml`): a node in the network without its card yet is
-   restarted through Contabo (`restart-instance.sh`), one at a time; a card without its address gets it by netplan.
+4. **Private network cards** (`ansible/private-network.yml`): every node is looked at in parallel; a node in the
+   network without its card yet is restarted through Contabo (`restart-instance.sh`), one at a time, and waited for
+   until it has booted again; a card without its address gets it by netplan.
 5. **Firewall** (`ansible/prepare.yml`): SSH by key only, and ufw on every node with the node-to-node ports open to
    the current nodes' public and private addresses only. Rules of removed nodes and old administrator ranges are
    deleted. apt on the nodes waits up to 10 minutes for the package lock, which a new or reinstalled server's own
@@ -74,8 +75,9 @@ The node name is the Kubernetes node name. `reconcile.sh` runs, in order:
 6. **k3s control plane**, then **agents of a previous control plane** (`ansible/k3s-rejoin.yml`): when the master was
    replaced, the cluster is new; a worker whose copy of the server CA differs has k3s uninstalled so that it joins
    afresh.
-7. **k3s** (`k3s.orchestration.site` from [k3s-ansible](https://github.com/k3s-io/k3s-ansible)): idempotent, so
-   existing nodes are left alone and new ones join.
+7. **k3s on the workers** (`k3s.orchestration.site` from [k3s-ansible](https://github.com/k3s-io/k3s-ansible),
+   `--limit agent`; the control plane was done in step 6): new workers join. k3s-ansible restarts each worker's k3s on
+   every run, which takes seconds over the private network.
 8. **HAProxy** (`ansible/load-balancer.yml`) on the node with role `lb`, if there is one.
 9. **Check** (`ansible/verify.yml`): every node is Ready, and HAProxy runs.
 
@@ -226,6 +228,7 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
 | `terraform/inventory.tf` | `ansible_host` / `ansible_group` resources: the inventory, with each node's k3s arguments. |
 | `terraform/tests/` | `terraform test` with mock providers. |
 | `ansible/terraform_provider.yml` | Dynamic inventory that reads those resources from the Terraform state. |
+| `ansible/ansible.cfg` | SSH pipelining and one connection per server for the whole run: fewer round trips per task. |
 | `ansible/prepare.yml`, `ansible/drain-removed.yml`, `ansible/verify.yml` | SSH and firewall on every server; drain and k3s removal of removed workers; check that the nodes are Ready and HAProxy runs. |
 | `ansible/private-network.yml`, `ansible/k3s-rejoin.yml` | Private network cards and addresses; resetting workers of a replaced control plane. |
 | `ansible/load-balancer.yml`, `ansible/templates/haproxy.cfg.j2` | HAProxy on the `lb` server. |

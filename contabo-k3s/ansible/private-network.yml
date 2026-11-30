@@ -1,15 +1,18 @@
 # The k3s nodes' private network cards, when Terraform has put them in a private network (host variables private_ip
-# and private_prefix). Contabo adds a server's card at a restart: a node in the network without a card yet is
-# restarted through the Contabo API (../restart-instance.sh), one node at a time, and the play waits until the server
-# has really booted again (a new boot id). A node Contabo says needs a reinstall instead (private_network_status) stops
-# the run with that advice. If the card has no address once it is there, the address Contabo assigned is set with
-# netplan. Nodes without private_ip are left alone.
-- name: Private network
+# and private_prefix). Nodes without private_ip are left alone. Three plays:
+#   1. On every node at once: look for the card. A node without one joins group private_network_restart, unless
+#      Contabo says it needs a reinstall instead (private_network_status): that stops the run with the advice.
+#   2. One node at a time (they are never all down together): Contabo adds a server's card at a restart, so each node
+#      of that group is restarted through the Contabo API (../restart-instance.sh), and the play waits until it has
+#      really booted again (a new boot id).
+#   3. On every node at once: a card without its address gets the one Contabo assigned, with netplan.
+# A run with every card in place only does plays 1 and 3, in a few seconds.
+
+- name: Private network cards
   hosts: k3s_cluster
   become: true
   gather_facts: false
-  serial: 1
-  vars:
+  vars: &find_card
     # Prints {"nic": <the physical card that does not carry the default route, or "">, "has_ip": "yes"|"no"}.
     find_card: |
       set -eu
@@ -44,66 +47,87 @@
             fail_msg: >-
               Contabo says {{ inventory_hostname }} must be REINSTALLED to join the private network (status
               "{{ private_network_status }}"); a restart does not add its card. Reinstall it in the Contabo control
-              panel (Ubuntu 24.04, user {{ ansible_user }}, the SSH key Terraform stored there), wait until it
-              runs, then run the workflow again. This wipes it: its pods move to the other workers, and it joins the
-              cluster again.
+              panel (Ubuntu 24.04, user {{ ansible_user | default('root') }}, the SSH key Terraform stored there),
+              wait until it runs, then run the workflow again. This wipes it: its pods move to the other workers, and
+              it joins the cluster again.
             quiet: true
 
-        - name: Note the current boot
-          ansible.builtin.command: cat /proc/sys/kernel/random/boot_id
-          register: boot_before
-          changed_when: false
+        - name: Mark it for a restart
+          ansible.builtin.group_by:
+            key: private_network_restart
           when: (before.stdout | from_json).nic == '' and (before.stdout | from_json).has_ip == 'no'
-
-        - name: Restart the server through Contabo, which adds the card
-          ansible.builtin.command: "{{ playbook_dir }}/../restart-instance.sh {{ contabo_instance_id }}"
-          delegate_to: localhost
-          become: false
-          when: boot_before is not skipped
-          register: restarted
-          changed_when: true
-
-        # Contabo may start a restart minutes after accepting it: a fixed pause would look at the old boot.
-        - name: Wait for the restart to begin (SSH goes away)
-          ansible.builtin.wait_for:
-            host: "{{ hostvars[inventory_hostname].ansible_host }}"
-            port: 22
-            state: stopped
-            timeout: 900
-          delegate_to: localhost
-          become: false
-          when: restarted is changed
-
-        - name: Wait for the restarted server
-          ansible.builtin.wait_for_connection:
-            delay: 10
-            timeout: 900
-          when: restarted is changed
-
-        - name: Check that it booted again
-          ansible.builtin.command: cat /proc/sys/kernel/random/boot_id
-          register: boot_after
           changed_when: false
-          failed_when: boot_after.stdout == boot_before.stdout
-          when: restarted is changed
 
-        - name: Look again
+- name: Restart the nodes without a card, one at a time
+  hosts: private_network_restart
+  become: true
+  gather_facts: false
+  serial: 1
+  vars: *find_card
+  tasks:
+    - name: Note the current boot
+      ansible.builtin.command: cat /proc/sys/kernel/random/boot_id
+      register: boot_before
+      changed_when: false
+
+    - name: Restart the server through Contabo, which adds the card
+      ansible.builtin.command: "{{ playbook_dir }}/../restart-instance.sh {{ contabo_instance_id }}"
+      delegate_to: localhost
+      become: false
+      changed_when: true
+
+    # Contabo may start a restart minutes after accepting it: a fixed pause would look at the old boot.
+    - name: Wait for the restart to begin (SSH goes away)
+      ansible.builtin.wait_for:
+        host: "{{ hostvars[inventory_hostname].ansible_host }}"
+        port: 22
+        state: stopped
+        timeout: 900
+      delegate_to: localhost
+      become: false
+
+    - name: Wait for the restarted server
+      ansible.builtin.wait_for_connection:
+        delay: 10
+        timeout: 900
+
+    - name: Check that it booted again
+      ansible.builtin.command: cat /proc/sys/kernel/random/boot_id
+      register: boot_after
+      changed_when: false
+      failed_when: boot_after.stdout == boot_before.stdout
+
+    - name: Look again
+      ansible.builtin.shell: "{{ find_card }}"
+      register: after
+      changed_when: false
+      until: (after.stdout | from_json).nic != '' or (after.stdout | from_json).has_ip == 'yes'
+      retries: 6
+      delay: 10
+      ignore_errors: true
+
+    - name: The card is there
+      ansible.builtin.assert:
+        that: (after.stdout | from_json).nic != '' or (after.stdout | from_json).has_ip == 'yes'
+        fail_msg: >-
+          Contabo restarted {{ inventory_hostname }}, but it came back without a private network card. In the
+          Contabo control panel, see its entry under Private Networks (an error there, such as another data center,
+          says why), then run the workflow again: it restarts only the nodes still without a card.
+        quiet: true
+
+- name: Private network addresses
+  hosts: k3s_cluster
+  become: true
+  gather_facts: false
+  vars: *find_card
+  tasks:
+    - name: Private network address
+      when: private_ip | default('', true) | length > 0
+      block:
+        - name: Look for the card and its address
           ansible.builtin.shell: "{{ find_card }}"
-          register: after
+          register: card
           changed_when: false
-          until: (after.stdout | from_json).nic != '' or (after.stdout | from_json).has_ip == 'yes'
-          retries: 6
-          delay: 10
-          ignore_errors: true
-
-        - name: The card is there
-          ansible.builtin.assert:
-            that: (after.stdout | from_json).nic != '' or (after.stdout | from_json).has_ip == 'yes'
-            fail_msg: >-
-              Contabo restarted {{ inventory_hostname }}, but it came back without a private network card. In the
-              Contabo control panel, see its entry under Private Networks (an error there, such as another data
-              center, says why), then run the workflow again: it restarts only the nodes still without a card.
-            quiet: true
 
         - name: Give the card its address
           ansible.builtin.copy:
@@ -114,10 +138,10 @@
               network:
                 version: 2
                 ethernets:
-                  {{ (after.stdout | from_json).nic }}:
+                  {{ (card.stdout | from_json).nic }}:
                     dhcp4: false
                     addresses: [{{ private_ip }}/{{ private_prefix }}]
-          when: (after.stdout | from_json).has_ip == 'no'
+          when: (card.stdout | from_json).has_ip == 'no' and (card.stdout | from_json).nic != ''
           register: netplan
 
         - name: Apply the network configuration

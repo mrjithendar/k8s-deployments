@@ -22,9 +22,19 @@ netaddr) and jq, plus:
   K3S_TOKEN                     the cluster join secret
   ADMIN_CIDRS (optional)        who may reach the Kubernetes API
   CLOUDFLARE_API_TOKEN          only when cloudflare is set in nodes.auto.tfvars
+  REPLACE_NODES (optional)      node names to rebuild, comma separated: cancelled and ordered again with
+                                today's settings (how a server changes region or plan)
 Applying orders paid servers, and cancels removed ones (billed until their contract ends).
 USAGE
 }
+
+# -replace=... for every name in REPLACE_NODES. Servers taken over by instance_id cannot be rebuilt this way.
+replace=()
+IFS=', ' read -r -a replace_names <<<"${REPLACE_NODES:-}"
+for name in ${replace_names[@]+"${replace_names[@]}"}; do
+  [[ "$name" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || { echo "Not a node name in REPLACE_NODES: $name" >&2; exit 2; }
+  replace+=("-replace=contabo_instance.node[\"$name\"]")
+done
 
 plan_only=false
 approve=()
@@ -48,7 +58,7 @@ done
 terraform -chdir="$TF" init -input=false >/dev/null
 
 if $plan_only; then
-  exec terraform -chdir="$TF" plan -input=false
+  exec terraform -chdir="$TF" plan -input=false ${replace[@]+"${replace[@]}"}
 fi
 
 : "${K3S_TOKEN:?Set K3S_TOKEN (the cluster join secret).}"
@@ -67,7 +77,7 @@ echo "==> Draining workers that are no longer in nodes.auto.tfvars"
 ansible-playbook -i terraform_provider.yml drain-removed.yml -e "{\"desired_nodes\": $desired}"
 
 echo "==> terraform apply"
-terraform -chdir="$TF" apply -input=false ${approve[@]+"${approve[@]}"}
+terraform -chdir="$TF" apply -input=false ${replace[@]+"${replace[@]}"} ${approve[@]+"${approve[@]}"}
 
 echo "==> Firewall"
 ansible-playbook -i terraform_provider.yml prepare.yml

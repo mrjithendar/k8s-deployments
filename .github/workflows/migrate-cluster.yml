@@ -1,0 +1,109 @@
+name: Migrate cluster
+run-name: "Migrate cluster: ${{ inputs.step }} ${{ inputs.items }}"
+
+# Moves what lives only inside a Kubernetes cluster to another one: hand-made Secrets and namespace labels, PostgreSQL
+# databases and volume contents. The platform and the applications come to the new cluster from Git (their own
+# workflows); cluster-migration/README.md has the whole plan, cluster-migration/migrate.conf the clusters and the lists.
+# By hand only, from master, one step per run:
+#   check                  read-only: both clusters, images for the new CPU type, what is still missing
+#   secrets                missing namespace labels and the listed Secrets onto the new cluster (force: overwrite ones
+#                          already there)
+#   stop old / stop new    stop the listed applications on that cluster ("stop old" takes the live site down)
+#   databases              copy the listed databases; one that already has data on the new cluster is kept there as
+#                          <db>_before_<time>
+#   volumes                copy the listed volumes; their applications must be stopped on both clusters
+#   start old / start new  start again what "stop" stopped on that cluster
+#   compare                workloads of the old cluster that are missing or not ready on the new one
+#   items                  stop and start only: just these STOP entries (<namespace>/<kind>/<name>, space-separated)
+#
+# Environment cluster-migration (Settings, Environments; deployment branches: master only):
+#   secret FROM_KUBECONFIG   kubeconfig of the old cluster, self-contained (certificates inline)
+#   secret TO_KUBECONFIG     kubeconfig of the new cluster
+#   variable TO_SSH_USER     only when the new cluster's API answers only a few addresses (Contabo: ADMIN_CIDRS): the
+#                            runner reaches it through SSH to the API server's host, as this user (root)
+#   variable FROM_SSH_USER   the same for the old cluster
+#   secret SSH_PRIVATE_KEY   the key for those SSH tunnels
+# Copies pass through the runner and go with it: nothing is uploaded. This repository and its run logs are public, so
+# addresses are masked and no value is ever printed.
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        description: Step (check changes nothing)
+        type: choice
+        options: [check, secrets, stop old, stop new, databases, volumes, start old, start new, compare]
+        default: check
+      items:
+        description: "stop / start only: these entries of STOP, e.g. rag/deployment/litellm (empty: all of them)"
+        type: string
+        default: ''
+      force:
+        description: "secrets only: overwrite Secrets that already exist on the new cluster"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One step at a time: two runs would stop, copy or start the same things at once.
+concurrency:
+  group: cluster-migration
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    name: ${{ inputs.step }}
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04-arm
+    environment: cluster-migration
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    env:
+      # IPv4 addresses in anything printed (node and pod addresses in kubectl errors).
+      REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Reach both clusters
+        env:
+          FROM_KUBECONFIG: ${{ secrets.FROM_KUBECONFIG }}
+          TO_KUBECONFIG: ${{ secrets.TO_KUBECONFIG }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          FROM_SSH_USER: ${{ vars.FROM_SSH_USER }}
+          TO_SSH_USER: ${{ vars.TO_SSH_USER }}
+        run: bash cluster-migration/connect.sh "$RUNNER_TEMP/kubeconfig"
+
+      - name: ${{ inputs.step }}
+        env:
+          STEP: ${{ inputs.step }}
+          ITEMS: ${{ inputs.items }}
+          FORCE: ${{ inputs.force }}
+          BACKUP_ROOT: ${{ runner.temp }}/backups
+          DATA_DIR: ${{ runner.temp }}/data
+        run: |
+          set -euo pipefail
+          read -ra args <<<"$STEP"          # "stop old" -> stop old
+          read -ra items <<<"$ITEMS"
+          if [[ ${#items[@]} -gt 0 ]]; then
+            [[ "$STEP" == stop* || "$STEP" == start* ]] || { echo "::error::items only go with stop and start"; exit 1; }
+            for i in "${items[@]}"; do
+              [[ "$i" =~ ^[a-z0-9-]+/[a-z]+/[a-z0-9.-]+$ ]] || { echo "::error::not a <namespace>/<kind>/<name> entry: $i"; exit 1; }
+            done
+            args+=("${items[@]}")
+          fi
+          case "$STEP" in
+            secrets) [[ "$FORCE" != true ]] || args+=(--force) ;;
+            databases) args+=(--yes) ;;    # starting this step is the confirmation
+          esac
+          bash cluster-migration/migrate.sh "${args[@]}" 2>&1 | sed -u -E "$REDACT"
+
+      # Admin credentials, the SSH key and copies of databases and volumes.
+      - name: remove kubeconfig, key and copies
+        if: always()
+        run: |
+          [[ ! -f "$RUNNER_TEMP/kubeconfig.tunnels" ]] || kill $(cat "$RUNNER_TEMP/kubeconfig.tunnels") 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP"/kubeconfig* "$RUNNER_TEMP/backups" "$RUNNER_TEMP/data"

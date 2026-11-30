@@ -2,18 +2,18 @@
 # plan is a Contabo product id (the table under "Create a new instance" at api.contabo.com):
 #   V153  Cloud VPS 4: 4 vCPU,  8 GB RAM, 100 GB SSD
 #   V155  Cloud VPS 8: 8 vCPU, 24 GB RAM, 300 GB SSD
-# The workers are Cloud VPS 8 with 150 GB NVMe, which the API cannot order: buy them in the Contabo control panel (same
-# region as below), and replace each TODO with the server's instance id. Terraform takes them over and REINSTALLS them.
+# The workers are Cloud VPS 8 with 150 GB NVMe, which the API cannot order: bought in the Contabo control panel (same
+# region as below) and named here as the panel shows them; the workflow looks up their instance ids. Terraform takes
+# them over and REINSTALLS them.
 nodes = {
   master-1 = { role = "server", plan = "V153" }
   worker-1 = { role = "agent", instance_id = "vmi3800877" }
   worker-2 = { role = "agent", instance_id = "vmi3800876" }
   worker-3 = { role = "agent", instance_id = "vmi3800875" }
-  lb-1     = { role = "lb", plan = "V153" } # HAProxy; remove when load_balancer is not "haproxy" and no standby is wanted
 }
 
-# Which load balancer serves the web apps: "haproxy" (lb-1), "cloudflare" (needs cloudflare below) or "none".
-# Switch by changing this line and applying; lb-1 can stay as a standby while "cloudflare" is active.
+# The web apps are load balanced by Cloudflare (the cloudflare block below), with no HAProxy server. For HAProxy
+# instead: add  lb-1 = { role = "lb", plan = "V153" }  to nodes and set "haproxy" here.
 load_balancer = "cloudflare"
 
 # Optional: point a hostname at the active load balancer (needs the secret CLOUDFLARE_API_TOKEN).

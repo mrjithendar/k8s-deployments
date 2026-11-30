@@ -13,6 +13,11 @@ output "k3s_nodes" {
   value       = sort([for name, node in local.nodes : name if node.role != "lb"])
 }
 
+output "k3s_workers" {
+  description = "Names of the k3s workers, known when planning: the workflow runs one job per worker."
+  value       = local.workers
+}
+
 output "worker_ips" {
   description = "Public IPv4 of every worker (ServiceLB serves 80/443 there): the load balancer's backends."
   value       = [for name in local.workers : local.ipv4[name]]

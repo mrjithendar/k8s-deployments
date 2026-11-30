@@ -11,6 +11,7 @@ on:
       - 'contabo-k3s/**'
       - '.github/workflows/check-contabo-k3s.yml'
       - '.github/workflows/create-contabo-k3s.yml'
+      - '.github/actions/contabo-k3s-setup/**'
 
 permissions:
   contents: read

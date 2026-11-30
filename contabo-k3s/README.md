@@ -123,9 +123,15 @@ cloudflare = { account_id = "<account id>", zone_id = "<zone id>", hostname = "a
 ## From GitHub
 
 [`create-contabo-k3s.yml`](../.github/workflows/create-contabo-k3s.yml) (**Actions → Create Contabo k3s**) runs
-only when started by hand on `master`. `plan` changes nothing; `apply` applies the plan it just showed. Nothing has to
-run on your own machine: buy or rename servers in the Contabo control panel, edit `terraform/nodes.auto.tfvars` on
-github.com if need be, keep the secrets below set, and start the workflow. Three boxes guard `apply`:
+only when started by hand on `master`. `plan` changes nothing; `apply` applies the plan it just showed, in three
+stages: a **Control plane** job (`reconcile.sh --control-plane-only`: drain, `terraform apply`, network cards,
+firewall, the k3s server, HAProxy), then one **Worker** job per worker of the plan, all at once (`reconcile.sh
+--workers <name>`; a failed one does not stop the others and can be re-run on its own), then a **Check** job
+(`reconcile.sh --check`). The jobs share `.github/actions/contabo-k3s-setup`; only the first may write the state.
+
+Nothing has to run on your own machine: buy or rename servers in the Contabo control panel, edit
+`terraform/nodes.auto.tfvars` on github.com if need be, keep the secrets below set, and start the workflow. Three boxes
+guard `apply`:
 
 - `allow_new_servers`: without it, a plan that takes over (reinstalls) a server stops. The summary names them.
 - `allow_cancel`: without it, a plan that cancels a server stops.
@@ -233,7 +239,8 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
 | `ansible/private-network.yml`, `ansible/k3s-rejoin.yml` | Private network cards and addresses; resetting workers of a replaced control plane. |
 | `ansible/load-balancer.yml`, `ansible/templates/haproxy.cfg.j2` | HAProxy on the `lb` server. |
 | `ansible/group_vars/` | `k3s_cluster.yml`: k3s version, join secret, `ADMIN_CIDRS` (from the environment). `lb.yml`: who may reach HAProxy, PROXY protocol. `all.yml`: `ssh_cidrs`. |
-| `reconcile.sh` | The nine steps above. `--help` lists what it needs. |
+| `reconcile.sh` | The nine steps above (`--control-plane-only`, `--workers`, `--check`: the workflow's three stages). `--help` lists what it needs. |
+| `../.github/actions/contabo-k3s-setup` | Terraform, Ansible, the SSH key and state credentials for each workflow job. |
 | `discover-nodes.sh`, `restart-instance.sh`, `contabo-api.sh` | The nodes among the servers in the account (run by Terraform); restarting a server through Contabo; their shared API calls. |
 | `download-kubeconfig.sh` | Copies the kubeconfig to your machine (see kubectl access). |
 | `test-contabo-scripts.sh` | Test of those scripts against fake Contabo API, ssh, aws and kubectl. |

@@ -4,7 +4,10 @@ name: Create Contabo k3s
 # contabo-k3s/terraform/nodes.auto.tfvars whose plan is listed there (that file says how to add or remove one).
 # By hand only, from master:
 #   plan    shows which servers would be taken over or cancelled; changes nothing
-#   apply   runs contabo-k3s/reconcile.sh on that plan (drain, terraform apply, firewall, k3s, check)
+#   apply   runs contabo-k3s/reconcile.sh on that plan, in three stages:
+#             control-plane   drain, terraform apply, network cards, firewall, k3s server, HAProxy
+#             worker <name>   one job per worker of the plan, all at once: k3s on that worker
+#             check           every node in the inventory and Ready
 # A server new to the cluster is REINSTALLED. A server that left it is CANCELLED: Contabo keeps it running, and billed,
 # until its contract ends.
 #
@@ -17,7 +20,8 @@ name: Create Contabo k3s
 # load_balancer in nodes.auto.tfvars picks Cloudflare round-robin DNS, Cloudflare Load Balancing or HAProxy.
 # Nothing needs to run on a workstation: buy or rename servers in the Contabo control panel, edit nodes.auto.tfvars
 # on github.com if need be, then start this workflow.
-# State: AWS role MK4_TERRAFORM_ROLE_ARN through GitHub OIDC, narrowed below to this cluster's state and lock.
+# State: AWS role MK4_TERRAFORM_ROLE_ARN through GitHub OIDC, narrowed to this cluster's state and lock (read only for
+# the worker and check jobs): .github/actions/contabo-k3s-setup, which also installs Terraform and Ansible.
 #
 # This repository is public, and so are its run logs: addresses and Contabo ids are masked (env REDACT).
 on:
@@ -49,8 +53,17 @@ concurrency:
   group: terraform-contabo-k3s
   cancel-in-progress: false
 
+env:
+  TF_IN_AUTOMATION: 'true'
+  TF_INPUT: 'false'
+  # sed program for every line Terraform and Ansible print: IPv4, global IPv6, Contabo host names, [id=...],
+  # Contabo instance ids (9 or 10 digits, the host name's number behind a prefix), and Cloudflare account, zone and
+  # object ids (32 hex digits).
+  REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/\[id=[^]]*\]/[id=hidden]/g; s/\b[0-9]{9,10}\b/<id>/g; s/[0-9a-f]{32}/<hidden>/g'
+
 jobs:
-  contabo-k3s:
+  control-plane:
+    name: Control plane
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04-arm
     environment: contabo-k3s
@@ -61,13 +74,10 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      TF_IN_AUTOMATION: 'true'
-      TF_INPUT: 'false'
-      # sed program for every line Terraform and Ansible print: IPv4, global IPv6, Contabo host names, [id=...],
-      # Contabo instance ids (9 or 10 digits, the host name's number behind a prefix), and Cloudflare account, zone and
-      # object ids (32 hex digits).
-      REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/\[id=[^]]*\]/[id=hidden]/g; s/\b[0-9]{9,10}\b/<id>/g; s/[0-9a-f]{32}/<hidden>/g'
+    outputs:
+      # From the plan: the worker jobs' matrix (JSON list) and the check's node list (comma separated).
+      workers: ${{ steps.plan.outputs.workers }}
+      nodes: ${{ steps.plan.outputs.nodes }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,55 +103,12 @@ jobs:
           [[ ${#missing[@]} -eq 0 ]] || { echo "::error::Not set: ${missing[*]} (contabo-k3s/README.md, From GitHub; AWS_ROLE is variable MK4_TERRAFORM_ROLE_ARN)"; exit 1; }
           [[ -n "$ADMIN_CIDRS" ]] || echo "::warning::Secret ADMIN_CIDRS is not set: the Kubernetes API will be open to the internet"
 
-      - name: Install Terraform
-        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+      - uses: ./.github/actions/contabo-k3s-setup
         with:
-          terraform_version: 1.16.6
-          terraform_wrapper: false
-
-      - name: Install Python
-        if: inputs.action == 'apply'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-
-      - name: Install Ansible
-        if: inputs.action == 'apply'
-        run: python -m pip install --quiet ansible-core==2.18.20 netaddr==1.3.0
-
-      # Terraform needs the public half for new servers (TF_VAR_ssh_public_key), Ansible the private one.
-      - name: SSH key
-        env:
-          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          install -d -m 700 ~/.ssh
-          (umask 077; printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/k3s)
-          # Type and key only: the comment (often user@host of the machine that made the key) would reach the logs.
-          public="$(ssh-keygen -y -P '' -f ~/.ssh/k3s | awk '{print $1, $2}')" \
-            || { echo "::error::SSH_PRIVATE_KEY is not a private key without a passphrase"; exit 1; }
-          [[ "$public" == ssh-* || "$public" == ecdsa-* ]] \
-            || { echo "::error::SSH_PRIVATE_KEY is not a private key without a passphrase"; exit 1; }
-          # Each run is a new machine, so a node's host key is accepted on first sight.
-          {
-            echo "TF_VAR_ssh_public_key=$public"
-            echo "ANSIBLE_PRIVATE_KEY_FILE=$HOME/.ssh/k3s"
-            echo "ANSIBLE_SSH_COMMON_ARGS=-o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes"
-          } >> "$GITHUB_ENV"
-
-      # The role is broader than this needs; the session policy limits this job to the one state object and its lock.
-      - name: AWS credentials (state only)
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
-        with:
-          role-to-assume: ${{ vars.MK4_TERRAFORM_ROLE_ARN }}
-          aws-region: us-east-1
-          inline-session-policy: >-
-            {"Version":"2012-10-17","Statement":[
-            {"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::jithendardharmapuri"},
-            {"Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],
-            "Resource":"arn:aws:s3:::jithendardharmapuri/terraform/contabo-k3s.tfstate"},
-            {"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject"],
-            "Resource":"arn:aws:s3:::jithendardharmapuri/terraform/contabo-k3s.tfstate.tflock"}]}
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+          aws-role: ${{ vars.MK4_TERRAFORM_ROLE_ARN }}
+          ansible: ${{ inputs.action == 'apply' }}
+          state-access: write
 
       - name: terraform plan
         id: plan
@@ -186,6 +153,8 @@ jobs:
           {
             echo "adopt=$adopt"
             echo "cancel=$cancel"
+            echo "workers=$(jq -c '.planned_values.outputs.k3s_workers.value // []' "$RUNNER_TEMP/plan.json")"
+            echo "nodes=$(jq -r '.planned_values.outputs.k3s_nodes.value // [] | join(",")' "$RUNNER_TEMP/plan.json")"
           } >> "$GITHUB_OUTPUT"
 
           # Before anything changes: can CLOUDFLARE_API_TOKEN do what this plan asks of Cloudflare? Read requests
@@ -257,7 +226,7 @@ jobs:
           echo "::error::$HOST already has DNS records serving elsewhere. This apply would send its visitors, or with load_balancer = \"dns\" a share of them, to this cluster. Use another hostname in nodes.auto.tfvars, or run again with allow_dns_takeover if that is intended."
           exit 1
 
-      - name: Apply (reconcile.sh)
+      - name: Apply up to the control plane (reconcile.sh)
         if: inputs.action == 'apply'
         env:
           CNTB_OAUTH2_CLIENT_ID: ${{ secrets.CONTABO_CLIENT_ID }}
@@ -269,9 +238,88 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           set -euo pipefail
-          bash contabo-k3s/reconcile.sh --yes --plan-file "$RUNNER_TEMP/tfplan" 2>&1 | sed -u -E "$REDACT"
+          bash contabo-k3s/reconcile.sh --yes --plan-file "$RUNNER_TEMP/tfplan" --control-plane-only 2>&1 \
+            | sed -u -E "$REDACT"
 
       # The plan, the key and the kubeconfig k3s-ansible copies here are credentials.
       - name: remove plan, key and kubeconfig
         if: always()
         run: rm -rf "$RUNNER_TEMP/tfplan" "$RUNNER_TEMP/plan.json" ~/.ssh/k3s ~/.kube
+
+  # One job per worker of the plan, all at once, once the control plane is up. A worker that fails does not stop the
+  # others, and can be re-run on its own.
+  worker:
+    name: Worker ${{ matrix.worker }}
+    needs: control-plane
+    if: inputs.action == 'apply' && needs.control-plane.outputs.workers != '[]'
+    runs-on: ubuntu-24.04-arm
+    environment: contabo-k3s
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        worker: ${{ fromJSON(needs.control-plane.outputs.workers) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/contabo-k3s-setup
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+          aws-role: ${{ vars.MK4_TERRAFORM_ROLE_ARN }}
+
+      - name: k3s on the worker (reconcile.sh --workers)
+        env:
+          WORKER: ${{ matrix.worker }}
+          K3S_TOKEN: ${{ secrets.K3S_TOKEN }}
+        run: |
+          set -euo pipefail
+          bash contabo-k3s/reconcile.sh --workers "$WORKER" 2>&1 | sed -u -E "$REDACT"
+
+      - name: remove key
+        if: always()
+        run: rm -rf ~/.ssh/k3s ~/.kube
+
+  # After every worker job (or none, without workers): every node of the plan is in the inventory and Ready.
+  check:
+    name: Check
+    needs: [control-plane, worker]
+    if: >-
+      always() && inputs.action == 'apply' && needs.control-plane.result == 'success'
+      && (needs.worker.result == 'success' || needs.worker.result == 'skipped')
+    runs-on: ubuntu-24.04-arm
+    environment: contabo-k3s
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/contabo-k3s-setup
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+          aws-role: ${{ vars.MK4_TERRAFORM_ROLE_ARN }}
+
+      - name: Every node Ready (reconcile.sh --check)
+        env:
+          NODES: ${{ needs.control-plane.outputs.nodes }}
+        run: |
+          set -euo pipefail
+          bash contabo-k3s/reconcile.sh --check "$NODES" 2>&1 | sed -u -E "$REDACT"
+
+      - name: remove key
+        if: always()
+        run: rm -rf ~/.ssh/k3s ~/.kube

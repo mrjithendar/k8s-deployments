@@ -435,6 +435,25 @@ jobs:
             --from-file=api-token=<(printf '%s' "$CERT_TOKEN") --dry-run=client -o yaml | kubectl apply -f - >/dev/null
           python3 scripts/istio/gateway-basic-auth.py --context contabo-k3s
 
+      # The stack installs metrics-server and StorageClass local-path itself; k3s's own copies (not Helm's) are only
+      # removed by the cluster stage (k3s --disable). Without that, Helm refuses to take them over.
+      - name: k3s's own add-ons are off
+        env:
+          ACTION: ${{ inputs.action }}
+        run: |
+          set -euo pipefail
+          left=()
+          for object in "storageclass local-path" "-n kube-system deployment metrics-server"; do
+            # shellcheck disable=SC2086
+            owner="$(kubectl --request-timeout=20s get $object -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}' 2>/dev/null)" \
+              || continue
+            [[ "$owner" == Helm ]] || left+=("${object##* }")
+          done
+          [[ ${#left[@]} -gt 0 ]] || exit 0
+          message="k3s's own ${left[*]} still run here: an apply with scope \"cluster and infrastructure\" turns them off (its cluster stage) before this job"
+          if [[ "$ACTION" == apply ]]; then echo "::error::$message. Run that."; exit 1; fi
+          echo "::warning::$message."
+
       # As in create-mk-infrastructure.yml: the CloudNativePG CRDs (and local-path storage) before the rest, which
       # dry-runs Cluster objects.
       - name: Bootstrap CloudNativePG CRDs

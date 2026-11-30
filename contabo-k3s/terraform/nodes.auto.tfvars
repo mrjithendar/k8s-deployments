@@ -6,9 +6,9 @@
 # region as below), and replace each TODO with the server's instance id. Terraform takes them over and REINSTALLS them.
 nodes = {
   master-1 = { role = "server", plan = "V153" }
-  worker-1 = { role = "agent", instance_id = "TODO" }
-  worker-2 = { role = "agent", instance_id = "TODO" }
-  worker-3 = { role = "agent", instance_id = "TODO" }
+  worker-1 = { role = "agent", instance_id = "vmi3800877" }
+  worker-2 = { role = "agent", instance_id = "vmi3800876" }
+  worker-3 = { role = "agent", instance_id = "vmi3800875" }
   lb-1     = { role = "lb", plan = "V153" } # HAProxy; remove when load_balancer is not "haproxy" and no standby is wanted
 }
 

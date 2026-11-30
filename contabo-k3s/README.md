@@ -43,6 +43,8 @@ The key is the Kubernetes node name. `reconcile.sh` runs, in order:
 
 1. **Drain** (`ansible/drain-removed.yml`): workers in the cluster that are no longer in the file are drained,
    k3s is uninstalled from them, and they are deleted from the cluster. Control-plane nodes are never drained.
+   It reaches the servers on the addresses Contabo reports now (a refresh-only plan), not the ones the last apply
+   stored, so a server that moved data center or was reinstalled with a new address is still found.
 2. **`terraform apply`**: orders a server for each new entry and cancels the server of each removed one, keeps the
    k3s nodes in the private network, and points the hostname at the load balancer.
 3. **Private network cards** (`ansible/private-network.yml`): a node in the network without its card yet is

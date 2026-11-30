@@ -3,6 +3,8 @@
 # are never touched. With no state yet (first run) the server group is empty and nothing runs.
 # Contabo only CANCELS a removed server: it keeps running until its contract ends, so k3s is uninstalled from it,
 # or its agent would register the node again.
+# current_addresses (reconcile.sh, optional): node name -> public address as Contabo reports it now. The inventory has
+# the addresses of the last apply, and this runs before the apply that updates them.
 - name: Drain workers removed from nodes.auto.tfvars
   hosts: server
   become: true
@@ -12,6 +14,11 @@
       ansible.builtin.assert:
         that: desired_nodes is defined and desired_nodes | length > 0
         fail_msg: "Pass -e '{\"desired_nodes\": [...]}' (reconcile.sh does)."
+
+    - name: Use the server's current address
+      ansible.builtin.set_fact:
+        ansible_host: "{{ current_addresses[inventory_hostname] }}"
+      when: inventory_hostname in (current_addresses | default({}))
 
     - name: List the cluster's workers
       ansible.builtin.command: >-
@@ -43,6 +50,11 @@
   become: true
   gather_facts: false
   tasks:
+    - name: Use the worker's current address
+      ansible.builtin.set_fact:
+        ansible_host: "{{ current_addresses[inventory_hostname] }}"
+      when: inventory_hostname in (current_addresses | default({}))
+
     # A server that cannot be reached any more cannot rejoin either; the run goes on without it.
     - name: Run k3s's agent uninstaller
       ansible.builtin.command: /usr/local/bin/k3s-agent-uninstall.sh

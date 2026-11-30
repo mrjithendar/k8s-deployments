@@ -9,7 +9,7 @@
 # replace = master-1 and allow_cancel ticked: the master ordered earlier in India is cancelled, and this one, a new
 # control plane, takes its place (the workers are reset and join it).
 nodes = {
-  master-1 = { role = "server", instance_id = "TODO" }
+  master-1 = { role = "server", instance_id = "vmi3800934" }
   worker-1 = { role = "agent", instance_id = "vmi3800877" }
   worker-2 = { role = "agent", instance_id = "vmi3800876" }
   worker-3 = { role = "agent", instance_id = "vmi3800875" }

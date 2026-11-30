@@ -1,0 +1,115 @@
+# User kube-tunnel on the control-plane node, for other repositories' workflows (../ci-access.yml lists them). The
+# Kubernetes API only answers ADMIN_CIDRS, and GitHub's runners are not in it, so they reach it through an SSH tunnel
+# as this user. Its key may only open a tunnel to the API on 127.0.0.1:6443: no shell, no command, no other address
+# or port, no remote forwarding. It is not root and has no sudo. Through the tunnel each workflow signs in with its own
+# ServiceAccount's token, so the tunnel gives it nothing that token does not.
+#
+# Run by .github/workflows/contabo-k3s-ci-access.yml with a new key each time (kube_tunnel_public_key): only that key
+# is authorized afterwards.
+- name: SSH tunnel to the Kubernetes API
+  hosts: server
+  become: true
+  gather_facts: false
+  vars:
+    kube_tunnel_user: kube-tunnel
+    kube_tunnel_home: /var/lib/kube-tunnel
+    # The public half of the tunnel key ("ssh-ed25519 AAAA...", no comment needed). Required.
+    kube_tunnel_public_key: ""
+  handlers:
+    - name: Reload SSH
+      ansible.builtin.service:
+        name: ssh
+        state: reloaded
+  tasks:
+    - name: A public key is given
+      ansible.builtin.assert:
+        that: kube_tunnel_public_key is match('^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/]+={0,3}( .*)?$')
+        fail_msg: kube_tunnel_public_key must be the public half of the tunnel key (ssh-keygen -y -f <key>)
+        quiet: true
+
+    # No password (the account stays locked for passwords) and a shell that only says no. With UsePAM (Ubuntu's
+    # default) a locked password does not stop key logins.
+    - name: User kube-tunnel
+      ansible.builtin.user:
+        name: "{{ kube_tunnel_user }}"
+        system: true
+        shell: /usr/sbin/nologin
+        home: "{{ kube_tunnel_home }}"
+        create_home: true
+
+    # Root's, so the user cannot change its own keys.
+    - name: Key directory
+      ansible.builtin.file:
+        path: "{{ kube_tunnel_home }}/.ssh"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    # The key's own limits, in case sshd's below were ever lost: forwarding to the API only, every command replaced.
+    - name: The one authorized key
+      ansible.builtin.copy:
+        dest: "{{ kube_tunnel_home }}/.ssh/authorized_keys"
+        content: >
+          restrict,port-forwarding,permitopen="127.0.0.1:6443",command="/usr/sbin/nologin"
+          {{ (kube_tunnel_public_key | split(' '))[0:2] | join(' ') }} kube-tunnel
+        owner: root
+        group: root
+        mode: "0644"
+
+    # sshd ends a Match block at the end of the file it is in, so the settings after the Include in sshd_config keep
+    # applying to everyone else (root's tunnel in create-contabo-k3s.yml among them).
+    - name: SSH lets kube-tunnel forward to the API and nothing else
+      block:
+        - name: Settings for kube-tunnel
+          ansible.builtin.copy:
+            dest: /etc/ssh/sshd_config.d/50-kube-tunnel.conf
+            content: |
+              # contabo-k3s/ansible/api-tunnel.yml: kube-tunnel may only forward to the Kubernetes API.
+              Match User {{ kube_tunnel_user }}
+                AllowTcpForwarding local
+                PermitOpen 127.0.0.1:6443
+                AllowAgentForwarding no
+                AllowStreamLocalForwarding no
+                X11Forwarding no
+                PermitTTY no
+                PermitTunnel no
+                ForceCommand /usr/sbin/nologin
+            mode: "0644"
+          register: kube_tunnel_sshd
+          notify: Reload SSH
+
+        - name: sshd accepts its configuration
+          ansible.builtin.command: /usr/sbin/sshd -t
+          changed_when: false
+      rescue:
+        # Never leave a file behind that would stop sshd from starting.
+        - name: Remove the settings sshd refused
+          ansible.builtin.file:
+            path: /etc/ssh/sshd_config.d/50-kube-tunnel.conf
+            state: absent
+
+        - name: Stop
+          ansible.builtin.fail:
+            msg: sshd refused the kube-tunnel settings; nothing was changed
+
+    - name: Apply the SSH settings now
+      ansible.builtin.meta: flush_handlers
+
+    # What sshd will do for each user, as it reads its configuration (sshd -T).
+    - name: Effective SSH settings
+      ansible.builtin.command: "/usr/sbin/sshd -T -C user={{ item }},host=localhost,addr=127.0.0.1"
+      loop: ["{{ kube_tunnel_user }}", root]
+      register: effective
+      changed_when: false
+
+    - name: kube-tunnel may only forward to the API, root is unchanged
+      ansible.builtin.assert:
+        that:
+          - "'allowtcpforwarding local' in effective.results[0].stdout_lines"
+          - "'permitopen 127.0.0.1:6443' in effective.results[0].stdout_lines"
+          - "'forcecommand /usr/sbin/nologin' in effective.results[0].stdout_lines"
+          - "'allowtcpforwarding local' not in effective.results[1].stdout_lines"
+          - "'permitopen 127.0.0.1:6443' not in effective.results[1].stdout_lines"
+        fail_msg: sshd does not apply the kube-tunnel settings as intended (sshd -T)
+        quiet: true

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Free disk on the mk4 k3s cluster. A dry run by default: it lists what would go and changes nothing.
+# Free disk on a k3s cluster (mk4, contabo-k3s). A dry run by default: it lists what would go and changes nothing.
 #
 #   ./disk-cleanup.sh                          preview everything
 #   ./disk-cleanup.sh --apply                  remove it (asks for the context name; add --yes without a terminal)
@@ -16,7 +16,8 @@
 # Cluster: KUBE_CONTEXT, else the current context. SSH: SSH_USER (root), SSH_KEY (~/.ssh/hetzner_k3s), each node's
 # ExternalIP. Needs kubectl, jq and ssh.
 #
-# .github/workflows/disk-cleanup.yml runs --apply --yes every day at 06:00 IST (00:30 UTC), and by hand from the Actions tab.
+# .github/workflows/disk-cleanup.yml runs --apply --yes on both clusters every day at 06:00 IST (00:30 UTC), and by hand
+# from the Actions tab.
 set -Eeuo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"

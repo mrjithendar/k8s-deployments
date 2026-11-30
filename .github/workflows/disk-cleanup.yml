@@ -1,7 +1,7 @@
 name: Disk cleanup
 
-# Runs disk-cleanup.sh --apply against mk4 every day at 06:00 IST (00:30 UTC), and by hand from the Actions tab (dry run
-# and --only as inputs). GitHub may start a scheduled run late. In a public repository GitHub turns schedules off after
+# Runs disk-cleanup.sh --apply against mk4 and the Contabo cluster (one job each) every day at 06:00 IST (00:30 UTC),
+# and by hand from the Actions tab (dry run and --only as inputs). GitHub may start a scheduled run late. In a public repository GitHub turns schedules off after
 # 60 days without a commit; re-enable the workflow in the Actions tab if that happens.
 #
 # Access, in the GitHub environment "mk4" (master only) so pull requests never see it:
@@ -11,6 +11,10 @@ name: Disk cleanup
 #              gh secret set MK4_NODE_SSH_KEY --env mk4 --repo mrjithendar/k8s-deployments < ~/.ssh/hetzner_k3s
 #            MK4_SSH_KNOWN_HOSTS (variable, optional): the nodes' known_hosts lines; without it each run trusts the host
 #            keys it first sees.
+# Access to the Contabo cluster, in the GitHub environment "contabo-k3s" (master only), as create-contabo-k3s.yml has it:
+#   SSH_PRIVATE_KEY (root on every node) opens an SSH tunnel to the API on the control-plane node and copies its
+#   kubeconfig (contabo-k3s/download-kubeconfig.sh --tunnel); the variable MK4_TERRAFORM_ROLE_ARN reads the cluster's
+#   state (read only) for the nodes' addresses.
 # This repository is public, so its logs are too: the nodes' addresses are masked before the script runs.
 on:
   schedule:
@@ -31,7 +35,7 @@ permissions:
 
 # Never two at once, and never cancel one: a cancelled run could leave a node half cleaned.
 concurrency:
-  group: disk-cleanup-mk4
+  group: disk-cleanup
   cancel-in-progress: false
 
 jobs:
@@ -113,3 +117,75 @@ jobs:
       - name: Remove credentials
         if: always()
         run: rm -f "$RUNNER_TEMP/kubeconfig" "$RUNNER_TEMP/mk4-ssh-key" "$RUNNER_TEMP/disk-cleanup.log"
+
+  contabo-k3s:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04-arm
+    environment: contabo-k3s
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      DRY_RUN: ${{ inputs.dry_run }}
+      ONLY: ${{ inputs.only || 'pods,nodes' }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/contabo-k3s-setup
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+          aws-role: ${{ vars.MK4_TERRAFORM_ROLE_ARN }}
+          ansible: "false"
+          state-access: read
+
+      # The API only answers ADMIN_CIDRS, not this runner: as in create-contabo-k3s.yml, through SSH.
+      - name: Kubernetes API through SSH
+        run: |
+          set -euo pipefail
+          terraform -chdir=contabo-k3s/terraform init -input=false -no-color >/dev/null
+          nodes="$(terraform -chdir=contabo-k3s/terraform output -json nodes)"
+          while IFS= read -r ip; do echo "::add-mask::$ip"; done < <(jq -r '.[].ipv4 // empty' <<<"$nodes")
+          master="$(jq -r '[to_entries[] | select(.value.role == "server") | .value.ipv4] | first // empty' <<<"$nodes")"
+          [[ -n "$master" ]] || { echo "::error::The cluster's state names no control-plane node: has create-contabo-k3s.yml run?"; exit 1; }
+          bash contabo-k3s/download-kubeconfig.sh -i ~/.ssh/k3s -o "$RUNNER_TEMP/kubeconfig" --tunnel 6443 "$master" >/dev/null
+          printf 'KUBECONFIG=%s\nSSH_KEY=%s\n' "$RUNNER_TEMP/kubeconfig" "$HOME/.ssh/k3s" >> "$GITHUB_ENV"
+          # disk-cleanup.sh prints each node's address (the private ones too); mask them all before it runs.
+          KUBECONFIG="$RUNNER_TEMP/kubeconfig" kubectl --request-timeout=20s get nodes -o json \
+            | jq -r '.items[].status.addresses[] | select(.type | endswith("IP")) | .address' \
+            | while IFS= read -r ip; do echo "::add-mask::$ip"; done
+
+      - name: disk-cleanup.sh
+        run: |
+          set -euo pipefail
+          args=(--yes --only "$ONLY")
+          if [[ "$DRY_RUN" != true ]]; then args+=(--apply); fi
+          echo "disk-cleanup.sh ${args[*]}"
+          ./disk-cleanup.sh "${args[@]}" < /dev/null 2>&1 | tee "$RUNNER_TEMP/disk-cleanup.log"
+
+      - name: Summary
+        if: always()
+        run: |
+          [[ -s "$RUNNER_TEMP/disk-cleanup.log" ]] || exit 0
+          mode=apply
+          if [[ "$DRY_RUN" == true ]]; then mode='dry run'; fi
+          {
+            echo "### Disk cleanup on contabo-k3s ($mode: $ONLY)"
+            echo '```'
+            awk '/^== Summary/ {p = 1} /^== Done/ {p = 0} p' "$RUNNER_TEMP/disk-cleanup.log"
+            grep -E 'problem\(s\)|^Stopped at line' "$RUNNER_TEMP/disk-cleanup.log" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The kubeconfig is the cluster's admin, the tunnel reaches its API and the key opens every node.
+      - name: Remove credentials and the tunnel
+        if: always()
+        run: |
+          pkill -f 'L 127.0.0.1:6443:' || true
+          rm -f "$RUNNER_TEMP/kubeconfig" ~/.ssh/k3s "$RUNNER_TEMP/disk-cleanup.log"

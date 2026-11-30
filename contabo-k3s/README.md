@@ -213,6 +213,29 @@ KUBECONFIG=~/.kube/contabo-k3s.yaml kubectl get nodes
 `<key>` is the private key of the `SSH_PRIVATE_KEY` secret. The script ends with `kubectl get nodes`; if the API does
 not answer, this machine's address is not in `ADMIN_CIDRS`. Run it again after the control plane is rebuilt.
 
+### Other repositories' workflows
+
+The application repositories deploy to this cluster through the Kubernetes API, as on mk4, and each one signs in as
+its own ServiceAccount with the same rights it had there. The API only answers `ADMIN_CIDRS`, so their workflows
+reach it through an SSH tunnel, as their `.github/actions/contabo-k3s-api` does. The tunnel does not use the root key:
+it logs in as user `kube-tunnel` ([`ansible/api-tunnel.yml`](ansible/api-tunnel.yml)), whose key can open a tunnel to
+`127.0.0.1:6443` and nothing else (no shell, no command, no other port, no remote forwarding).
+
+[`ci-access.yml`](ci-access.yml) lists the repositories, their ServiceAccounts and where each one's RBAC comes from.
+**Actions → Contabo k3s CI access** (by hand, on `master`) sets them all up:
+
+1. a new tunnel key, the only one `kube-tunnel` accepts afterwards;
+2. each repository's RBAC files applied, its token Secrets created (`rotate_tokens` replaces them);
+3. a tunnel as `kube-tunnel` with the new key, through which every token must sign in as its ServiceAccount;
+4. `CONTABO_K3S_SSH_KEY`, `CONTABO_K3S_SSH_HOST`, `CONTABO_K3S_CA_DATA` and the tokens written into each repository
+   as secrets (monitoring: into its environment `contabo-k3s`, made if missing, `main` only). For this it uses the
+   runners' GitHub App (`RUNNERS_GITHUB_APP_*`), with a token limited to those repositories and to secrets and
+   environments.
+
+Run it once the cluster and its infrastructure exist (they make the namespaces, Argo CD and the dashboards'
+ServiceAccount), again after the control plane is rebuilt (new address, new CA, no `kube-tunnel` yet), and after
+adding a repository to `ci-access.yml`. Until then those deploys stop with "not set" or cannot connect.
+
 ## Running from your own machine
 
 | Need | How |
@@ -275,5 +298,6 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
 | `../.github/actions/contabo-k3s-setup` | Terraform, Ansible, the SSH key and state credentials for each workflow job. |
 | `discover-nodes.sh`, `restart-instance.sh`, `contabo-api.sh` | The nodes among the servers in the account (run by Terraform); restarting a server through Contabo; their shared API calls. |
 | `download-kubeconfig.sh` | Copies the kubeconfig to your machine (see kubectl access). |
+| `ci-access.yml`, `ci-access-config.py`, `ansible/api-tunnel.yml` | Other repositories' access to the API (see Other repositories' workflows): who gets what, its check, the tunnel-only SSH user. |
 | `test-contabo-scripts.sh` | Test of those scripts against fake Contabo API, ssh, aws and kubectl. |
 | `test-playbooks.sh` | Pull-request test of the playbooks, firewall rules and HAProxy, on a throwaway runner. |

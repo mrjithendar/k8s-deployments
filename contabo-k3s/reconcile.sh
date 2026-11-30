@@ -3,7 +3,7 @@
 # terraform/nodes.auto.tfvars decide which are nodes): terraform plan -> drain removed workers (and uninstall k3s from
 # them) -> apply that plan (takes new servers over, cancels removed ones, private network, points the hostname at the
 # load balancer) -> private network cards -> firewall -> k3s control plane -> reset agents of a previous control
-# plane -> k3s on every node -> HAProxy -> check.
+# plane -> k3s on the workers -> HAProxy -> check.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 TF="$ROOT/terraform"
@@ -105,8 +105,13 @@ ansible-playbook -i terraform_provider.yml k3s.orchestration.site --limit server
 echo "==> Agents of a previous control plane"
 ansible-playbook -i terraform_provider.yml k3s-rejoin.yml
 
-echo "==> k3s"
-ansible-playbook -i terraform_provider.yml k3s.orchestration.site
+# The control plane is done (above): the workers only. Ansible refuses a --limit that matches no host.
+echo "==> k3s workers"
+if ansible -i terraform_provider.yml agent --list-hosts 2>/dev/null | grep -q '^ *hosts ([1-9]'; then
+  ansible-playbook -i terraform_provider.yml k3s.orchestration.site --limit agent
+else
+  echo "No workers."
+fi
 
 echo "==> HAProxy (if there is a node with role lb)"
 ansible-playbook -i terraform_provider.yml load-balancer.yml

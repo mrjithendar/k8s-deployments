@@ -15,7 +15,7 @@ locals {
   # version is an uninstall and reinstall (deploy/minikube/runners/README.md, "Upgrading ARC").
   arc_chart_version     = "0.15.1"
   arc_chart_repository  = "oci://ghcr.io/actions/actions-runner-controller-charts"
-  runners_scale_set     = "mk4"                   # the runs-on label
+  runners_scale_set     = var.runners_scale_set   # the runs-on label
   runners_controller_sa = "arc-gha-rs-controller" # chart gha-runner-scale-set-controller: <release>-gha-rs-controller
 }
 

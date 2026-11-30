@@ -1,5 +1,5 @@
 # Managed by contabo-k3s/ansible/load-balancer.yml: edits here are overwritten.
-# TCP pass-through on 80 and 443 to the workers, where ServiceLB publishes the edge; TLS ends on the gateway.
+# TCP pass-through on 80 and 443 to the workers, where edge.yml's HAProxy publishes the gateway; TLS ends there.
 global
     log /dev/log local0
     chroot /var/lib/haproxy

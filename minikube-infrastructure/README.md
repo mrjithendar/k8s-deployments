@@ -4,6 +4,14 @@ Terraform root for the Minikube cluster `mk4`. The AWS account's Terraform (`inf
 `helm_release`. None of these are Argo CD Applications any more; the catalog in `deploy/minikube/applications` holds
 only the AppProject `mk-platform`.
 
+**A second cluster, Contabo k3s.** The same root also runs on the Contabo k3s cluster
+([`../contabo-k3s`](../contabo-k3s/README.md)), applied by `create-contabo-k3s.yml` after the cluster with its own
+state (`terraform init -backend-config=key=terraform/contabo-k3s-infrastructure.tfstate`) and
+[`vars/contabo-k3s.tfvars`](vars/contabo-k3s.tfvars). Only variables differ: `ingressgateway_values_files` adds
+`deploy/minikube/istio/ingressgateway-nodeport.yaml` (NodePorts behind HAProxy on each worker instead of Hetzner's
+load balancer) and `runners_scale_set` is `contabo-k3s`. The defaults are mk4's, so mk4's plan does not change.
+`terraform test` runs with both variables files in `check-mk-infrastructure.yml`.
+
 | File | Release | Chart | Namespace | Values / source |
 |---|---|---|---|---|
 | `traefik.tf` | `traefik` (only while `traefik_enabled`) | traefik `traefik` 42.0.0 (v3.7) | `traefik` | Being retired ([Leaving Traefik](../deploy/minikube/istio/README.md#leaving-traefik-once-in-this-order)); `deploy/minikube/traefik/values.yaml`; the live release is imported, not reinstalled (`adopt_existing_traefik`) |

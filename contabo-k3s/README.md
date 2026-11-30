@@ -129,6 +129,31 @@ firewall, the k3s server, HAProxy), then one **Worker** job per worker of the pl
 --workers <name>`; a failed one does not stop the others and can be re-run on its own), then a **Check** job
 (`reconcile.sh --check`). The jobs share `.github/actions/contabo-k3s-setup`; only the first may write the state.
 
+Then an **Infrastructure** job applies [`../minikube-infrastructure`](../minikube-infrastructure), the Helm stack mk4
+runs (metrics-server, cert-manager and Let's Encrypt, Istio with its gateway, Kiali, Prometheus, Grafana, Loki,
+OpenTelemetry, Jaeger, local-path storage, CloudNativePG PostgreSQL, Valkey, Argo CD, Gatekeeper, KEDA, the GitHub
+runners), to this cluster:
+
+- **Its own state and variables:** `terraform/contabo-k3s-infrastructure.tfstate` (chosen at `terraform init`) and
+  `vars/contabo-k3s.tfvars`. mk4's state, its variables and `create-mk-infrastructure.yml` are not touched; mk4 keeps
+  its own workflow.
+- **What differs from mk4:** the gateway is NodePorts behind HAProxy on each worker (`ansible/edge.yml`, applied after
+  the stack: `reconcile.sh --edge`) instead of a Hetzner load balancer; the runner scale set is `contabo-k3s`
+  (`runs-on: contabo-k3s`); no PostgreSQL backups, Tempo or public Grafana until each has its own bucket or org here
+  (the variables file says why).
+- **Reaching the API:** through an SSH tunnel to the control-plane node (`download-kubeconfig.sh --tunnel`), because
+  the API only answers `ADMIN_CIDRS`.
+- **What the job creates first,** as mk4 has them by hand: the applications' namespaces (for their database and Valkey
+  credentials), cert-manager's Cloudflare token Secret, and the gateway's logins (`scripts/istio/gateway-basic-auth.py`;
+  locked until the applications' own login Secrets exist here).
+- **jithendar.com:** Cloudflare's round-robin sends part of the visitors to these workers, so once the gateway runs
+  here they get this cluster's answer, which has no applications until they move here too.
+- **The `scope` field:** `cluster and infrastructure` (the default: the infrastructure after the check),
+  `infrastructure only` (no cluster jobs), or `cluster only`. With `plan`, the infrastructure is planned (after the
+  namespaces and Secrets above are made) and nothing else changes.
+- **Storage:** the stack's volumes name the `local-path` class. k3s's own storage is off and there is no default
+  class: applications moved here should name `local-path` too.
+
 Nothing has to run on your own machine: buy or rename servers in the Contabo control panel, edit
 `terraform/nodes.auto.tfvars` on github.com if need be, keep the secrets below set, and start the workflow. Three boxes
 guard `apply`:
@@ -161,8 +186,10 @@ gh api -X POST repos/$R/environments/contabo-k3s/deployment-branch-policies -f n
 | `CONTABO_API_USER`, `CONTABO_API_PASSWORD` | Same page: the API user (your login email) and the API password you set there. |
 | `K3S_TOKEN` | Any long random string. Keep a copy, and never change it once the cluster exists. |
 | `SSH_PRIVATE_KEY` | A private key **without a passphrase**. Servers taken over get its public half; Ansible logs in with it. |
-| `ADMIN_CIDRS` | Optional but advised: your address, e.g. `203.0.113.4/32` (comma separated). Unset, the Kubernetes API is open to the internet. |
+| `ADMIN_CIDRS` | Your address, e.g. `203.0.113.4/32` (comma separated). Unset, the Kubernetes API is open to the internet. The infrastructure requires it: it is also who may reach `/postgres` and `/redis`. |
 | `CLOUDFLARE_API_TOKEN` | Only with `cloudflare` set: see [Load balancer](#load-balancer) for its permissions. |
+| `RUNNERS_GITHUB_APP_ID`, `RUNNERS_GITHUB_APP_INSTALLATION_ID`, `RUNNERS_GITHUB_APP_PRIVATE_KEY` | For the infrastructure: the runners' GitHub App, the same values as the secrets of environment `mk4` (environment secrets are not shared). |
+| `CERT_MANAGER_CLOUDFLARE_TOKEN` | Optional, for the infrastructure: a Cloudflare token with Zone → DNS → Edit and Zone → Zone → Read on `jithendar.com`, for cert-manager's DNS-01 certificates. Unset, `CLOUDFLARE_API_TOKEN` is used, which can do more. |
 
 Set one with `gh secret set NAME --env contabo-k3s -R $R` (it asks for the value), or in **Settings → Environments
 → contabo-k3s**. The AWS role for the state is the existing variable `MK4_TERRAFORM_ROLE_ARN`; the workflow limits
@@ -208,16 +235,18 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
 - **Image.** `image_id` is Contabo's standard Ubuntu 24.04 image (`ubuntu-24.04` in `cntb get images`).
 - **Network.** With `private_network = true`, Terraform creates a Contabo private network (`<cluster_name>-k3s`) and
   keeps every k3s node in it. k3s then uses the private addresses (`--node-ip`; the agents join the server there, and
-  flannel's WireGuard tunnels run between them), keeping the public ones for ServiceLB (`--node-external-ip`). A
+  flannel's WireGuard tunnels run between them), keeping the public ones as external addresses (`--node-external-ip`). A
   network lies in one data center, so buy every node at the same location; a server elsewhere stops the apply with
   that message. Without it, the nodes use their public addresses, still inside WireGuard. ufw limits the node ports
   to the nodes either way; k3s-ansible's own firewall rules are off (`manage_firewall: false`): they open those ports
   to everyone.
 - **SSH** is open to the internet, keys only, because GitHub's runners have no fixed address. Ansible logs in as
   `root` (`ssh_user`).
-- **ServiceLB.** k3s's ServiceLB publishes the edge on ports 80 and 443 of every worker (only workers carry its node
-  label); the load balancer sends traffic there. Traefik is disabled: this repository installs its own edge. This
-  repository's gateway expects a PROXY protocol header, so it needs its own settings here (see Load balancer).
+- **The edge.** k3s's own Traefik, ServiceLB, metrics-server and local-path storage are off: the infrastructure stage
+  installs them its own way. The Istio ingress gateway runs on NodePorts 31080/31443, and HAProxy on every worker
+  (`ansible/edge.yml`) listens on 80 and 443 and forwards there with the PROXY protocol header the gateway requires,
+  as mk4's Hetzner load balancer does. The load balancer (Cloudflare, or the `lb` server) sends traffic to those
+  80/443.
 - **One control-plane node.** If it is down, running workloads keep serving but nothing is rescheduled. Back up
   `/var/lib/rancher/k3s/server` on it. The plan stops with zero or several.
 - **Removing a worker** needs the cluster to have room for its pods; the drain waits five minutes per node and the
@@ -238,8 +267,9 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
 | `ansible/prepare.yml`, `ansible/drain-removed.yml`, `ansible/verify.yml` | SSH and firewall on every server; drain and k3s removal of removed workers; check that the nodes are Ready and HAProxy runs. |
 | `ansible/private-network.yml`, `ansible/k3s-rejoin.yml` | Private network cards and addresses; resetting workers of a replaced control plane. |
 | `ansible/load-balancer.yml`, `ansible/templates/haproxy.cfg.j2` | HAProxy on the `lb` server. |
+| `ansible/edge.yml`, `ansible/templates/edge-haproxy.cfg.j2` | HAProxy on every worker: 80/443 to the Istio gateway's NodePorts with the PROXY protocol. |
 | `ansible/group_vars/` | `k3s_cluster.yml`: k3s version, join secret, `ADMIN_CIDRS` (from the environment). `lb.yml`: who may reach HAProxy, PROXY protocol. `all.yml`: `ssh_cidrs`. |
-| `reconcile.sh` | The nine steps above (`--control-plane-only`, `--workers`, `--check`: the workflow's three stages). `--help` lists what it needs. |
+| `reconcile.sh` | The nine steps above (`--control-plane-only`, `--workers`, `--check`, `--edge`: the workflow's stages). `--help` lists what it needs. |
 | `../.github/actions/contabo-k3s-setup` | Terraform, Ansible, the SSH key and state credentials for each workflow job. |
 | `discover-nodes.sh`, `restart-instance.sh`, `contabo-api.sh` | The nodes among the servers in the account (run by Terraform); restarting a server through Contabo; their shared API calls. |
 | `download-kubeconfig.sh` | Copies the kubeconfig to your machine (see kubectl access). |

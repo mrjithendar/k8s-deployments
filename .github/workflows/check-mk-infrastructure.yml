@@ -65,6 +65,10 @@ jobs:
       - name: terraform test
         run: terraform -chdir=minikube-infrastructure test -no-color -var-file=vars/mk4.tfvars
 
+      # The same stack on the Contabo k3s cluster (create-contabo-k3s.yml): its variables must pass the same checks.
+      - name: terraform test (Contabo k3s variables)
+        run: terraform -chdir=minikube-infrastructure test -no-color -var-file=vars/contabo-k3s.tfvars
+
       # Local charts must render. Helm is preinstalled on GitHub's Ubuntu images.
       - name: helm lint & template (local charts)
         run: |

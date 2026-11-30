@@ -4,7 +4,7 @@
 locals {
   # Without var.private_network, nodes reach each other on their public addresses; with it, on their private ones.
   # Either way pod traffic between nodes runs inside flannel's WireGuard tunnels, and --node-external-ip keeps the
-  # public address for ServiceLB's 80/443. --node-name makes the Kubernetes node name the key in local.nodes (the
+  # public address known to Kubernetes (the edge's HAProxy listens there on 80/443). --node-name makes the Kubernetes node name the key in local.nodes (the
   # server's hostname is vmiNNNNNN), which ../ansible/drain-removed.yml relies on.
   k3s_args = { for name, node in local.nodes : name => join(" ", concat(
     ["--node-name=${name}", "--node-external-ip=${local.ipv4[name]}"],
@@ -16,13 +16,15 @@ locals {
       [
         # Keep workloads off the small control-plane node.
         "--node-taint=CriticalAddonsOnly=true:NoExecute",
-        # This repository installs its own edge; k3s's ServiceLB stays on and publishes it on every worker's 80/443.
+        # The stack of ../../minikube-infrastructure installs these itself (metrics-server, local-path storage under the
+        # same names) and its own edge: the Istio gateway's NodePorts behind HAProxy on each worker (../ansible/edge.yml)
+        # instead of Traefik and ServiceLB.
         "--disable=traefik",
+        "--disable=servicelb",
+        "--disable=metrics-server",
+        "--disable=local-storage",
       ],
-      ) : [
-      # Once any node has this label, ServiceLB runs on labelled nodes only: the workers, not the control plane.
-      "--node-label=svccontroller.k3s.cattle.io/enablelb=true",
-    ],
+    ) : [],
   )) if node.role != "lb" }
 }
 

@@ -141,6 +141,15 @@ grep -q 'server: https://192.0.2.10:6443' "$copy" || fail "not pointed at the se
 [[ "$(stat -c %a "$copy" 2>/dev/null || stat -f %Lp "$copy")" == 600 ]] || fail "the copy is readable by others"
 grep -q -- "--kubeconfig $copy get nodes" "$work/kubectl.log" || fail "no check against the API"
 
+# Through an SSH tunnel: a second ssh holds the tunnel, and the copy points at it. Not with --merge.
+: > "$work/ssh.log"
+kubeconfig -i "$work/key" --tunnel 16443 -o "$work/tunnel.yaml" 198.51.100.7 >/dev/null || fail "--tunnel"
+grep -q 'server: https://127.0.0.1:16443' "$work/tunnel.yaml" || fail "--tunnel: not pointed at the tunnel"
+grep -q -- "-f -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L 127.0.0.1:16443:127.0.0.1:6443 root@198.51.100.7" \
+  "$work/ssh.log" || fail "--tunnel: no tunnel: $(cat "$work/ssh.log")"
+! kubeconfig --tunnel 16443 --merge 198.51.100.7 >/dev/null 2>&1 || fail "--tunnel with --merge was accepted"
+! kubeconfig --tunnel 0 198.51.100.7 >/dev/null 2>&1 || fail "--tunnel 0 was accepted"
+
 # An address given; a bad one refused.
 kubeconfig -u admin 198.51.100.7 >/dev/null || fail "download-kubeconfig.sh with an address"
 grep -q 'admin@198.51.100.7 ' "$work/ssh.log" || fail "ssh with -u: $(tail -1 "$work/ssh.log")"
@@ -227,6 +236,10 @@ reconcile --workers worker-2 || fail "--workers: $(cat "$work/out.log")"
 ! grep -q -E '^terraform (plan|apply)' "$work/steps.log" || fail "--workers planned or applied"
 reconcile --workers worker-1,worker-2 && [[ "$(playbooks)" == 'k3s.orchestration.site --limit worker-1:worker-2:&agent|' ]] \
   || fail "--workers with two: $(playbooks)"
+
+reconcile --edge || fail "--edge: $(cat "$work/out.log")"
+[[ "$(playbooks)" == 'edge.yml|' ]] || fail "--edge ran: $(playbooks)"
+! grep -q -E '^terraform (plan|apply)' "$work/steps.log" || fail "--edge planned or applied"
 
 reconcile --check master-1,worker-1 || fail "--check: $(cat "$work/out.log")"
 [[ "$(playbooks)" == 'verify.yml -e {"desired_nodes": ["master-1","worker-1"]}|' ]] || fail "--check ran: $(playbooks)"

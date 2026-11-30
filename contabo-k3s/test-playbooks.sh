@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # CI only (.github/workflows/check-contabo-k3s.yml): installs ansible/requirements.yml, syntax-checks the playbooks and
-# runs prepare.yml and load-balancer.yml for real against THIS machine (firewall, SSH settings, HAProxy), with made-up
-# other servers, to check which rules they add and delete. Needs a throwaway Ubuntu machine with passwordless sudo.
+# runs prepare.yml, load-balancer.yml and edge.yml for real against THIS machine (firewall, SSH settings, HAProxy),
+# with made-up other servers, to check which rules they add and delete and what HAProxy sends. Needs a throwaway Ubuntu machine with passwordless sudo.
 set -euo pipefail
 [[ "${CI:-}" == true ]] || { echo "This rewrites the machine's firewall: run it in CI only." >&2; exit 1; }
 cd "$(dirname -- "${BASH_SOURCE[0]}")/ansible"
@@ -9,8 +9,8 @@ work="$(mktemp -d)"
 
 ansible-galaxy collection install -r requirements.yml
 
-# inventory server|lb <agent address>...: this machine (192.0.2.1) is the k3s server or the HAProxy server; the agents
-# only exist as addresses.
+# inventory server|lb|agent <agent address>...: this machine (192.0.2.1) is the k3s server, the HAProxy server or a
+# worker; the other agents only exist as addresses.
 inventory() {
   local role="$1" n=0 ip
   shift
@@ -30,13 +30,15 @@ inventory() {
     if [[ "$role" == server ]]; then echo "            $this"; else echo '            master-1: { ansible_host: 192.0.2.9 }'; fi
     echo '        agent:'
     echo '          hosts:'
+    if [[ "$role" == agent ]]; then echo "            $this"; fi
     for ip in "$@"; do n=$((n + 1)); echo "            worker-$n: { ansible_host: $ip }"; done
   } > "$work/hosts.yml"
 }
 
 inventory server 192.0.2.2 192.0.2.3
 ansible-playbook -i "$work/hosts.yml" --syntax-check \
-  prepare.yml drain-removed.yml load-balancer.yml private-network.yml k3s-rejoin.yml verify.yml k3s.orchestration.site
+  prepare.yml drain-removed.yml load-balancer.yml edge.yml private-network.yml k3s-rejoin.yml verify.yml \
+  k3s.orchestration.site
 
 play() { ansible-playbook -i "$work/hosts.yml" --limit this "$@"; }
 
@@ -87,4 +89,32 @@ play load-balancer.yml -e lb_send_proxy=true
 play prepare.yml -e '{"lb_allowed_cidrs": ["198.51.100.0/24"]}'
 expect 'HAProxy server, narrowed' 'allow 22/tcp' 'allow 9999/tcp' \
   'allow from 198.51.100.0/24 to any port 80 proto tcp' 'allow from 198.51.100.0/24 to any port 443 proto tcp'
+# The same machine as a worker: HAProxy on 80 and 443 sends to the gateway's NodePorts with a PROXY v2 header. A
+# stand-in gateway on 31080 keeps the first bytes of each connection that sends any (health checks send none).
+python3 - "$work/received" <<'GATEWAY' &
+import socket, sys
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 31080)); s.listen(8); s.settimeout(120)
+while True:
+    conn, _ = s.accept(); conn.settimeout(2)
+    try:
+        data = conn.recv(64)
+    except socket.timeout:
+        data = b""
+    conn.close()
+    if data:
+        open(sys.argv[1], "wb").write(data); break
+GATEWAY
+gateway=$!
+inventory agent 192.0.2.2
+play edge.yml -e private_ip=127.0.0.1
+systemctl is-active --quiet haproxy || { echo "HAProxy (edge) is not running." >&2; exit 1; }
+for want in 'bind :80' 'bind :443' 'server gateway 127.0.0.1:31080 send-proxy-v2' 'server gateway 127.0.0.1:31443 send-proxy-v2'; do
+  grep -q -- "$want" /etc/haproxy/haproxy.cfg || { echo "edge haproxy.cfg lacks: $want" >&2; exit 1; }
+done
+curl -s -o /dev/null --max-time 5 -H 'Host: jithendar.com' http://127.0.0.1/ || true
+wait "$gateway" || { echo "The stand-in gateway got nothing." >&2; exit 1; }
+# The PROXY protocol v2 signature: \r\n\r\n\0\r\nQUIT\n.
+[[ "$(head -c 12 "$work/received" | od -An -tx1 | tr -d ' \n')" == 0d0a0d0a000d0a515549540a ]] \
+  || { echo "The gateway got no PROXY v2 header: $(head -c 16 "$work/received" | od -An -c)" >&2; exit 1; }
 echo "Playbooks OK."

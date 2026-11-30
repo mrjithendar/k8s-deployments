@@ -1,5 +1,8 @@
-# Metrics Server for kubectl top and HPAs. Values: deploy/minikube/metrics-server/values.yaml.
+# Metrics Server for kubectl top and HPAs. Values: deploy/minikube/metrics-server/values.yaml. Not where k3s runs its
+# own (var.metrics_server false: the Contabo cluster), which would be the same objects under the same names.
 resource "helm_release" "metrics_server" {
+  count = var.metrics_server ? 1 : 0
+
   name       = "metrics-server"
   namespace  = "kube-system"
   repository = "https://kubernetes-sigs.github.io/metrics-server/"
@@ -11,4 +14,9 @@ resource "helm_release" "metrics_server" {
   take_ownership = true
   wait           = true
   timeout        = var.helm_timeout
+}
+
+moved {
+  from = helm_release.metrics_server
+  to   = helm_release.metrics_server[0]
 }

@@ -9,7 +9,7 @@ only the AppProject `mk-platform`.
 state (`terraform init -backend-config=key=terraform/contabo-k3s-infrastructure.tfstate`) and
 [`vars/contabo-k3s.tfvars`](vars/contabo-k3s.tfvars). Only variables differ: `ingressgateway_values_files` adds
 `deploy/minikube/istio/ingressgateway-nodeport.yaml` (NodePorts behind HAProxy on each worker instead of Hetzner's
-load balancer) and `runners_scale_set` is `contabo-k3s`. The defaults are mk4's, so mk4's plan does not change.
+load balancer), `runners_scale_set` is `contabo-k3s`, and `metrics_server` is false (k3s's own runs there). The defaults are mk4's, so mk4's plan does not change.
 `terraform test` runs with both variables files in `check-mk-infrastructure.yml`. Each state remembers its cluster
 (`cluster.tf`, `terraform_data.cluster`): a plan with the other cluster's variables would replace it, which
 `prevent_destroy` refuses, so the plan fails before anything changes.

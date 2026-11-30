@@ -9,6 +9,9 @@ kube_context = "contabo-k3s"
 # Contabo has no load balancer: NodePorts, with HAProxy on each worker in front (contabo-k3s/ansible/edge.yml).
 ingressgateway_values_files = ["ingressgateway.yaml", "ingressgateway-nodeport.yaml"]
 
+# k3s's own metrics-server runs here (contabo-k3s/terraform/inventory.tf does not disable it): no second one.
+metrics_server = false
+
 # Its own runner scale set (runs-on: contabo-k3s): mk4's is "mk4", and two clusters cannot register the same name.
 runners_scale_set         = "contabo-k3s"
 github_runners_config_url = "https://github.com/mrjithendar"

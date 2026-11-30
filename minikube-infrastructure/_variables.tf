@@ -42,6 +42,12 @@ variable "ingressgateway_values_files" {
   }
 }
 
+variable "metrics_server" {
+  description = "Install metrics-server (metrics-server.tf). false on a cluster whose k3s runs its own metrics-server (the Contabo cluster): two would be the same objects in kube-system under one name."
+  type        = bool
+  default     = true
+}
+
 variable "runners_scale_set" {
   description = "Name of the GitHub Actions runner scale set (the runs-on label). One per cluster: two clusters must not register the same name."
   type        = string

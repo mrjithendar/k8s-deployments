@@ -130,7 +130,7 @@ firewall, the k3s server, HAProxy), then one **Worker** job per worker of the pl
 (`reconcile.sh --check`). The jobs share `.github/actions/contabo-k3s-setup`; only the first may write the state.
 
 Then an **Infrastructure** job applies [`../minikube-infrastructure`](../minikube-infrastructure), the Helm stack mk4
-runs (metrics-server, cert-manager and Let's Encrypt, Istio with its gateway, Kiali, Prometheus, Grafana, Loki,
+runs (cert-manager and Let's Encrypt, Istio with its gateway, Kiali, Prometheus, Grafana, Loki,
 OpenTelemetry, Jaeger, local-path storage, CloudNativePG PostgreSQL, Valkey, Argo CD, Gatekeeper, KEDA, the GitHub
 runners), to this cluster:
 
@@ -244,11 +244,11 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
   k3s-ansible's own firewall rules are off (`manage_firewall: false`): they open those ports to everyone.
 - **SSH** is open to the internet, keys only, because GitHub's runners have no fixed address. Ansible logs in as
   `root` (`ssh_user`).
-- **The edge.** k3s's own Traefik, ServiceLB, metrics-server and local-path storage are off: the infrastructure stage
-  installs them its own way. The Istio ingress gateway runs on NodePorts 31080/31443, and HAProxy on every worker
-  (`ansible/edge.yml`) listens on 80 and 443 and forwards there with the PROXY protocol header the gateway requires,
-  as mk4's Hetzner load balancer does. The load balancer (Cloudflare, or the `lb` server) sends traffic to those
-  80/443.
+- **The edge.** k3s's own Traefik, ServiceLB and local-path storage are off: the infrastructure stage installs its
+  own. k3s's metrics-server stays, and the stack installs none here (`metrics_server = false`). The Istio ingress
+  gateway runs on NodePorts 31080/31443, and HAProxy on every worker (`ansible/edge.yml`) listens on 80 and 443 and
+  forwards there with the PROXY protocol header the gateway requires, as mk4's Hetzner load balancer does. The load
+  balancer (Cloudflare, or the `lb` server) sends traffic to those 80/443.
 - **One control-plane node.** If it is down, running workloads keep serving but nothing is rescheduled. Back up
   `/var/lib/rancher/k3s/server` on it. The plan stops with zero or several.
 - **Removing a worker** needs the cluster to have room for its pods; the drain waits five minutes per node and the

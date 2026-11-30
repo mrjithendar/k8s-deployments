@@ -435,15 +435,19 @@ jobs:
             --from-file=api-token=<(printf '%s' "$CERT_TOKEN") --dry-run=client -o yaml | kubectl apply -f - >/dev/null
           python3 scripts/istio/gateway-basic-auth.py --context contabo-k3s
 
-      # The stack installs metrics-server and StorageClass local-path itself; k3s's own copies (not Helm's) are only
-      # removed by the cluster stage (k3s --disable). Without that, Helm refuses to take them over.
+      # The stack installs StorageClass local-path (and metrics-server, where var.metrics_server) itself; k3s's own
+      # copies (not Helm's) are only removed by the cluster stage (k3s --disable). Without that, Helm refuses them.
       - name: k3s's own add-ons are off
         env:
           ACTION: ${{ inputs.action }}
         run: |
           set -euo pipefail
           left=()
-          for object in "storageclass local-path" "-n kube-system deployment metrics-server"; do
+          objects=("storageclass local-path")
+          if [[ "$(echo 'var.metrics_server' | terraform -chdir="$INFRA" console -var-file="$INFRA_VARS")" == true ]]; then
+            objects+=("-n kube-system deployment metrics-server")
+          fi
+          for object in "${objects[@]}"; do
             # shellcheck disable=SC2086
             owner="$(kubectl --request-timeout=20s get $object -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}' 2>/dev/null)" \
               || continue

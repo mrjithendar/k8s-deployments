@@ -96,10 +96,11 @@ run "servers_and_inventory" {
     error_message = "The inventory has each server's public IPv4 and login."
   }
   assert {
-    condition = (alltrue([for c in ["traefik", "servicelb", "metrics-server", "local-storage"] :
+    condition = (alltrue([for c in ["traefik", "servicelb", "local-storage"] :
       strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--disable=${c}")])
+      && !strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--disable=metrics-server")
     && !strcontains(ansible_host.node["worker-1"].variables.extra_agent_args, "--node-label"))
-    error_message = "k3s leaves the edge, metrics-server and local-path storage to minikube-infrastructure; workers get no ServiceLB label."
+    error_message = "k3s leaves the edge and local-path storage to minikube-infrastructure and keeps its metrics-server; workers get no ServiceLB label."
   }
   assert {
     condition = (tolist(ansible_host.node["lb-1"].groups) == tolist(["lb"])

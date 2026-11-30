@@ -20,12 +20,11 @@ locals {
       [
         # Keep workloads off the small control-plane node.
         "--node-taint=CriticalAddonsOnly=true:NoExecute",
-        # The stack of ../../minikube-infrastructure installs these itself (metrics-server, local-path storage under the
-        # same names) and its own edge: the Istio gateway's NodePorts behind HAProxy on each worker (../ansible/edge.yml)
-        # instead of Traefik and ServiceLB.
+        # The stack of ../../minikube-infrastructure installs its own local-path storage (same name, Retain) and edge: the
+        # Istio gateway's NodePorts behind HAProxy on each worker (../ansible/edge.yml) instead of Traefik and ServiceLB.
+        # k3s's metrics-server stays; the stack installs none here (vars/contabo-k3s.tfvars: metrics_server = false).
         "--disable=traefik",
         "--disable=servicelb",
-        "--disable=metrics-server",
         "--disable=local-storage",
       ],
     ) : [],

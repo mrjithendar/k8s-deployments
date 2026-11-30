@@ -24,6 +24,7 @@ mock_provider "cloudflare" {
 
 mock_provider "ansible" {}
 
+# Every variable is set here: terraform test also reads nodes.auto.tfvars, whose real values must not change the tests.
 variables {
   nodes = {
     master-1 = { role = "server", plan = "V153" }
@@ -32,6 +33,7 @@ variables {
     lb-1     = { role = "lb", plan = "V153" }
   }
   load_balancer  = "haproxy"
+  cloudflare     = null
   region         = "IND"
   period         = 1
   image_id       = "d64d5c6c-9dda-4e38-8174-0ee282474d8a"

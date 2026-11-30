@@ -17,10 +17,10 @@ nodes = {
 load_balancer = "cloudflare"
 
 # Optional: point a hostname at the active load balancer (needs the secret CLOUDFLARE_API_TOKEN).
-cloudflare = { 
-  account_id = "a5f17e1bb4331919a2c03c1798ab055b", 
-  zone_id = "0823d2dc1683fa70f89429562e3e5dab", 
-  hostname = "jithendar.com" 
+cloudflare = {
+  account_id = "a5f17e1bb4331919a2c03c1798ab055b",
+  zone_id    = "0823d2dc1683fa70f89429562e3e5dab",
+  hostname   = "jithendar.com"
 }
 
 # Region of every node: EU, US-central, US-east, US-west, SIN, UK, AUS, JPN or IND (India).

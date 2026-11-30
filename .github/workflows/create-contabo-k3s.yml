@@ -189,6 +189,31 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
           echo "cancel=$cancel" >> "$GITHUB_OUTPUT"
 
+          # Before anything is ordered: can CLOUDFLARE_API_TOKEN do what this plan asks of Cloudflare? Read requests
+          # only; each refusal names the permission the token lacks.
+          cf_can() { # cf_can <api path> <what it needs>
+            local code
+            code="$(curl -sS -o /dev/null -w '%{http_code}' "https://api.cloudflare.com/client/v4/$1" \
+              -H @<(printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN"))" || code=000
+            [[ "$code" == 200 ]] && return 0
+            echo "::error::CLOUDFLARE_API_TOKEN was refused (HTTP $code). It needs $2."
+            return 1
+          }
+          if [[ -n "$cloudflare" ]]; then
+            [[ -n "${CLOUDFLARE_API_TOKEN:-}" ]] || { echo "::error::Secret CLOUDFLARE_API_TOKEN is not set in environment contabo-k3s"; exit 1; }
+            account="$(jq -r '.variables.cloudflare.value.account_id // empty' "$RUNNER_TEMP/plan.json")"
+            zone="$(jq -r '.variables.cloudflare.value.zone_id // empty' "$RUNNER_TEMP/plan.json")"
+            allowed=true
+            cf_can "zones/$zone/dns_records?per_page=1" "Zone → DNS → Edit, with the zone of cloudflare.hostname under Zone Resources" || allowed=false
+            if jq -e 'any(.resource_changes[]?; .type | startswith("cloudflare_load_balancer"))' "$RUNNER_TEMP/plan.json" >/dev/null; then
+              cf_can "zones/$zone/load_balancers" "Zone → Load Balancers → Edit, with the zone under Zone Resources" || allowed=false
+              cf_can "accounts/$account/load_balancers/monitors" \
+                "Account → Load Balancing: Monitors and Pools → Edit, with the account under Account Resources (and Load Balancing switched on in Cloudflare)" \
+                || allowed=false
+            fi
+            $allowed || exit 1
+          fi
+
           # A hostname this plan starts serving (record or load balancer) that already has A, AAAA or CNAME records
           # not made here serves traffic elsewhere today: apply would move it to this cluster.
           read -r host zone < <(jq -r '[.resource_changes[]? | select(.mode == "managed"

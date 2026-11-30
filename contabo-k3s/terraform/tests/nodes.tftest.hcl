@@ -153,6 +153,18 @@ run "placeholder_instance_id_is_refused" {
   expect_failures = [var.nodes]
 }
 
+run "server_name_is_not_an_instance_id" {
+  command = plan
+  variables {
+    nodes = {
+      master-1 = { role = "server", plan = "V153" }
+      worker-1 = { role = "agent", instance_id = "vmi1234567" }
+      lb-1     = { role = "lb", plan = "V153" }
+    }
+  }
+  expect_failures = [var.nodes]
+}
+
 run "node_needs_plan_or_instance_id" {
   command = plan
   variables {

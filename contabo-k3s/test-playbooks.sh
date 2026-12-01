@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # CI only (.github/workflows/check-contabo-k3s.yml): installs ansible/requirements.yml, syntax-checks the playbooks and
-# runs prepare.yml, load-balancer.yml, edge.yml, flannel-backend.yml and api-tunnel.yml for real against THIS machine
-# (firewall, SSH settings, HAProxy, flannel's interface, the SSH tunnel user), with made-up other servers, to check
-# which rules they add and delete, what HAProxy sends, when k3s is stopped and what user kube-tunnel can reach. Needs a
-# throwaway Ubuntu machine with passwordless sudo.
+# runs prepare.yml, load-balancer.yml, edge.yml, flannel-backend.yml, api-tunnel.yml, admission-guard.yml and
+# server-ready.yml for real against THIS machine (firewall, SSH settings, HAProxy, flannel's interface, the SSH tunnel
+# user, a stand-in k3s), with made-up other servers, to check which rules they add and delete, what HAProxy sends, when
+# k3s is stopped, what user kube-tunnel can reach and when a k3s restart is refused. Needs a throwaway Ubuntu machine
+# with passwordless sudo.
 set -euo pipefail
 [[ "${CI:-}" == true ]] || { echo "This rewrites the machine's firewall: run it in CI only." >&2; exit 1; }
 cd "$(dirname -- "${BASH_SOURCE[0]}")/ansible"
@@ -40,7 +41,7 @@ inventory() {
 inventory server 192.0.2.2 192.0.2.3
 ansible-playbook -i "$work/hosts.yml" --syntax-check \
   prepare.yml drain-removed.yml load-balancer.yml edge.yml private-network.yml flannel-backend.yml k3s-rejoin.yml \
-  verify.yml api-tunnel.yml k3s.orchestration.site
+  verify.yml api-tunnel.yml admission-guard.yml server-ready.yml k3s.orchestration.site
 
 play() { ansible-playbook -i "$work/hosts.yml" --limit this "$@"; }
 
@@ -174,4 +175,49 @@ sudo /usr/sbin/sshd -T -C user=root,host=localhost,addr=127.0.0.1 | grep -qx 'al
   || { echo "root lost TCP forwarding." >&2; exit 1; }
 pkill -f 'L 127.0.0.1:1644[3-5]:' || true
 kill "${servers[@]}" 2>/dev/null || true
+
+# admission-guard.yml and server-ready.yml on the control-plane node, with a stand-in k3s: it prints the policies in
+# $work/policies.json (no file: the API is down) and answers /readyz while $work/ready exists.
+sudo tee /usr/local/bin/k3s >/dev/null <<EOF
+#!/bin/sh
+case "\$*" in
+  *validatingadmissionpolicies*) [ -f "$work/policies.json" ] && exec cat "$work/policies.json"
+    echo "connection refused" >&2; exit 1 ;;
+  *readyz*) [ -f "$work/ready" ] && echo ok && exit 0; exit 1 ;;
+esac
+exit 1
+EOF
+sudo chmod +x /usr/local/bin/k3s
+inventory server 192.0.2.2
+no_vap=/etc/rancher/k3s/config.yaml.d/90-no-vap.yaml
+sudo mkdir -p "$(dirname "$no_vap")"
+printf 'kube-apiserver-arg+:\n  - disable-admission-plugins=ValidatingAdmissionPolicy\n' | sudo tee "$no_vap" >/dev/null
+policy() {   # name failurePolicy paramKind-or-empty: one policy over every resource, as Gatekeeper generated them
+  jq -cn --arg name "$1" --arg fail "$2" --arg param "$3" '{metadata: {name: $name}, spec: ({failurePolicy: $fail,
+    matchConstraints: {resourceRules: [{apiGroups: ["*"], apiVersions: ["*"], operations: ["CREATE", "UPDATE"],
+    resources: ["*"], scope: "*"}]}} + (if $param == "" then {} else {paramKind: {apiVersion:
+    "constraints.gatekeeper.sh/v1beta1", kind: $param}} end))}'
+}
+# The API is down: nothing checked, the emergency file stays.
+play admission-guard.yml
+[[ -f "$no_vap" ]] || { echo "$no_vap removed without checking the policies." >&2; exit 1; }
+# Gatekeeper's policy: the run stops, the file stays.
+jq -n --argjson p "$(policy gatekeeper-k8spsphostfilesystem Fail K8sPSPHostFilesystem)" '{items: [$p]}' \
+  > "$work/policies.json"
+out="$(play admission-guard.yml 2>&1)" && { echo "admission-guard.yml let a blocking policy through." >&2; exit 1; }
+[[ "$out" == *gatekeeper-k8spsphostfilesystem* ]] || { echo "The stop does not name the policy: $out" >&2; exit 1; }
+[[ -f "$no_vap" ]] || { echo "$no_vap removed while a blocking policy is there." >&2; exit 1; }
+# Only policies that cannot block the start (no parameters, or Ignore): the file goes.
+jq -n --argjson a "$(policy practice-sandbox-pods Fail '')" --argjson b "$(policy ignored Ignore K8sPSPHostFilesystem)" \
+  '{items: [$a, $b]}' > "$work/policies.json"
+play admission-guard.yml
+[[ ! -f "$no_vap" ]] || { echo "$no_vap is still there." >&2; exit 1; }
+# server-ready.yml: passes while /readyz answers, stops when it never does.
+touch "$work/ready"
+play server-ready.yml -e ready_interval=1 -e ready_tries=4 -e ready_checks=2
+rm "$work/ready"
+out="$(play server-ready.yml -e ready_interval=1 -e ready_tries=3 -e ready_checks=2 2>&1)" \
+  && { echo "server-ready.yml passed without an API." >&2; exit 1; }
+[[ "$out" == *"did not stay up"* ]] || { echo "server-ready.yml failed another way: $out" >&2; exit 1; }
+sudo rm -f /usr/local/bin/k3s
 echo "Playbooks OK."

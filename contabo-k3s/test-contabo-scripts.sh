@@ -223,7 +223,7 @@ reconcile() {
 playbooks() { sed -n 's/^ansible-playbook -i terraform_provider.yml //p' "$work/steps.log" | tr '\n' '|'; }
 
 reconcile --yes --control-plane-only || fail "--control-plane-only: $(cat "$work/out.log")"
-want='drain-removed.yml -e {"desired_nodes": ["master-1","worker-1","worker-2"], "current_addresses": {}}|private-network.yml|prepare.yml|flannel-backend.yml --limit server|k3s.orchestration.site --limit server|k3s-rejoin.yml|load-balancer.yml|'
+want='drain-removed.yml -e {"desired_nodes": ["master-1","worker-1","worker-2"], "current_addresses": {}}|private-network.yml|prepare.yml|admission-guard.yml|flannel-backend.yml --limit server|k3s.orchestration.site --limit server|server-ready.yml|k3s-rejoin.yml|load-balancer.yml|'
 [[ "$(playbooks)" == "$want" ]] || fail "--control-plane-only ran: $(playbooks)"
 grep -q '^terraform apply -input=false /' "$work/steps.log" || fail "--control-plane-only did not apply the plan"
 

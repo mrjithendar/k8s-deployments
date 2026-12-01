@@ -300,6 +300,35 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
   `/var/lib/rancher/k3s/server` on it. The plan stops with zero or several.
 - **Removing a worker** needs the cluster to have room for its pods; the drain waits five minutes per node and the
   run stops if it cannot finish, before anything is cancelled.
+- **k3s-ansible restarts the server on every run** (`state: restarted`), so every run with the cluster stage restarts
+  the API server. `ansible/admission-guard.yml` runs first and stops the run when a ValidatingAdmissionPolicy would
+  keep k3s from starting again (`startup-blockers.py`). `ansible/server-ready.yml` runs after the restart and needs
+  `/readyz` to answer for 30 s in a row: k3s-ansible itself only waits for the port, which a k3s in a restart loop
+  opens every few seconds.
+
+### k3s server restarts in a loop
+
+`kubectl` alternates between `connection refused` and `apiserver not ready`, and the k3s log on master-1 ends in
+`level=fatal msg="failed to start controllers: ... failed to update crd 'addons.k3s.cattle.io': ... is forbidden:
+ValidatingAdmissionPolicy '<name>' denied request: failed to configure policy: failed to find resource referenced by
+paramKind"`. That policy takes its parameters from a CRD and has `failurePolicy: Fail`. While the API server starts it
+cannot read that CRD yet, so the policy refuses every write it matches, and k3s exits when its own CRD update is
+refused. systemd starts it again 5 s later, and the same thing happens. On 2026-12-01 Gatekeeper's generated policies
+did this for 13 minutes (84 restarts); Gatekeeper no longer generates them (`deploy/minikube/gatekeeper/values.yaml`).
+
+To get the API back, switch the API server's ValidatingAdmissionPolicy check off on master-1 and restart k3s:
+
+```bash
+mkdir -p /etc/rancher/k3s/config.yaml.d
+printf 'kube-apiserver-arg+:\n  - disable-admission-plugins=ValidatingAdmissionPolicy\n' \
+  > /etc/rancher/k3s/config.yaml.d/90-no-vap.yaml
+systemctl restart k3s
+```
+
+This switches off **every** ValidatingAdmissionPolicy, practice-programming's sandbox policies included, so remove the
+cause straight away: delete or fix the policy (for Gatekeeper's, run the workflow with scope "infrastructure only").
+The next run with the cluster stage then deletes `90-no-vap.yaml` once `admission-guard.yml` finds no blocking policy,
+and its restart turns the check back on.
 
 ## Layout
 
@@ -315,6 +344,7 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
 | `ansible/ansible.cfg` | SSH pipelining and one connection per server for the whole run: fewer round trips per task. |
 | `ansible/prepare.yml`, `ansible/drain-removed.yml`, `ansible/verify.yml` | SSH and firewall on every server; drain and k3s removal of removed workers; check that the nodes are Ready and HAProxy runs. |
 | `ansible/private-network.yml`, `ansible/k3s-rejoin.yml`, `ansible/flannel-backend.yml` | Private network cards and addresses; resetting workers of a replaced control plane; leaving flannel's WireGuard backend for VXLAN. |
+| `ansible/admission-guard.yml`, `startup-blockers.py`, `ansible/server-ready.yml` | Before the server restart: stop on admission policies that would keep k3s from starting, remove the emergency file; after it: the API stays up (see k3s server restarts in a loop). |
 | `ansible/load-balancer.yml`, `ansible/templates/haproxy.cfg.j2` | HAProxy on the `lb` server. |
 | `ansible/edge.yml`, `ansible/templates/edge-haproxy.cfg.j2` | HAProxy on every worker: 80/443 to the Istio gateway's NodePorts with the PROXY protocol. |
 | `ansible/group_vars/` | `k3s_cluster.yml`: k3s version, join secret, `ADMIN_CIDRS` (from the environment). `lb.yml`: who may reach HAProxy, PROXY protocol. `all.yml`: `ssh_cidrs`. |

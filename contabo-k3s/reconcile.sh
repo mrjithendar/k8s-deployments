@@ -143,10 +143,13 @@ echo "==> Firewall"
 ansible-playbook -i terraform_provider.yml prepare.yml
 
 # The server first: a replaced master is a new cluster, and agents of the old one are reset before they are pointed
-# at it (their service would wait for ever).
+# at it (their service would wait for ever). k3s-ansible restarts the server every time: admission-guard.yml stops
+# before that when an admission policy would keep it from starting again, and server-ready.yml checks that it stays up.
 echo "==> k3s control plane"
+ansible-playbook -i terraform_provider.yml admission-guard.yml
 ansible-playbook -i terraform_provider.yml flannel-backend.yml --limit server
 ansible-playbook -i terraform_provider.yml k3s.orchestration.site --limit server
+ansible-playbook -i terraform_provider.yml server-ready.yml
 
 echo "==> Agents of a previous control plane"
 ansible-playbook -i terraform_provider.yml k3s-rejoin.yml

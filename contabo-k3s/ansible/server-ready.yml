@@ -1,0 +1,46 @@
+# After k3s-ansible restarted the server: the API must answer /readyz `ready_checks` times in a row, `ready_interval`
+# seconds apart, within `ready_tries` tries (30 s in a row within 3 minutes). k3s-ansible only waits for the port to
+# open, and a k3s that exits a few seconds after every start opens it each time (2026-12-01: the control-plane job
+# passed, and the workers' k3s-agent waited for ever). On failure: how often systemd restarted k3s, and its last fatal
+# error.
+- name: The k3s API server stays up
+  hosts: server
+  become: true
+  gather_facts: false
+  vars:
+    ready_checks: 6
+    ready_interval: 5
+    ready_tries: 36
+  tasks:
+    - name: Wait for /readyz {{ ready_checks }} times in a row
+      ansible.builtin.shell: |
+        ok=0
+        for _ in $(seq 1 {{ ready_tries | int }}); do
+          if k3s kubectl get --raw /readyz --request-timeout=5s >/dev/null 2>&1; then
+            ok=$((ok + 1))
+            [ "$ok" -ge {{ ready_checks | int }} ] && exit 0
+          else
+            ok=0
+          fi
+          sleep {{ ready_interval | int }}
+        done
+        exit 1
+      register: ready
+      changed_when: false
+      failed_when: false
+
+    - name: Read k3s's restarts and last fatal error
+      ansible.builtin.shell: |
+        echo "restarts: $(systemctl show k3s -p NRestarts --value 2>/dev/null)"
+        journalctl -u k3s --since -10min --no-pager -o cat 2>/dev/null | grep 'level=fatal' | tail -1
+      register: fatal
+      changed_when: false
+      failed_when: false
+      when: ready.rc != 0
+
+    - name: Stop
+      ansible.builtin.fail:
+        msg: >-
+          The k3s API server did not stay up. {{ fatal.stdout_lines | join('. ') }}. A "forbidden:
+          ValidatingAdmissionPolicy" error is README.md, "k3s server restarts in a loop".
+      when: ready.rc != 0

@@ -38,15 +38,17 @@ The constraints match Pods, not the workloads that create them. So a Deployment 
 accepted, and its ReplicaSet then fails to create Pods: `kubectl -n <ns> describe rs` shows
 `admission webhook "validation.gatekeeper.sh" denied the request`.
 
-There are two enforcement paths:
+Every policy goes through Gatekeeper's webhook, the four pod-security templates (CEL code) and the other two (tags,
+memory limits, Rego only) alike. The webhook fails open (`failurePolicy: Ignore`, 3 s timeout): if Gatekeeper is down,
+requests are admitted, and the next audit reports them.
 
-- **The four pod-security templates** have CEL code. For each of their constraints, Gatekeeper generates a
-  ValidatingAdmissionPolicy and binding (`gatekeeper-<template>`, `kubectl get validatingadmissionpolicy`). The API
-  server enforces these itself, so they keep refusing Pods even while Gatekeeper's pods are down. The constraint's
-  `excludedNamespaces` apply there too.
-- **The other two templates** (tags, memory limits) are Rego only and go through Gatekeeper's webhook. The webhook
-  fails open (`failurePolicy: Ignore`, 3 s timeout): if Gatekeeper is down, requests are admitted, and the next audit
-  reports them.
+Gatekeeper does not generate ValidatingAdmissionPolicies (`defaultCreateVAPForTemplates` and
+`defaultCreateVAPBindingForConstraints` are false in `values.yaml`). It used to, one per CEL template, so the API server
+enforced the pod-security policies itself even while Gatekeeper was down. Those policies had `failurePolicy: Fail`,
+matched every resource, and took their parameters from the constraints' CRDs. A starting API server cannot read those
+CRDs yet, so they refused every write, k3s's own CRD updates included: k3s exited and restarted in a loop (Contabo,
+2026-12-01, 84 restarts in 13 minutes, see `contabo-k3s/README.md`). With generation off, Gatekeeper deletes the
+policies and bindings it made. `kubectl get validatingadmissionpolicy` should list no `gatekeeper-*` policy.
 
 ## Checking
 

@@ -85,7 +85,9 @@ time (below).
   `connection_limit` connections (default 50; the server allows 300);
 - a random password, kept in the encrypted Terraform state, in Secret `postgres-db/db-<name>` (the operator reads it);
 - Secret `<ns>/postgres-db-credentials` with `host`, `port`, `dbname`, `username`, `password`, `uri` (all through
-  PgBouncer, `postgres-cluster-pooler-rw.postgres-db.svc:5432`) and `direct-host`, `direct-uri` (the primary itself);
+  PgBouncer, `postgres-cluster-pooler-rw.postgres-db.svc:5432`) and `direct-host`, `direct-uri` (the primary itself).
+  A second database in one namespace needs its own Secret name, `secret_name` (Contabo: moks-rag's `rag` beside
+  `litellm` in namespace `rag` writes `postgres-rag-credentials`); two entries writing one Secret are refused;
 - the `extensions` it lists, created by the operator as the superuser: a tenant role cannot create an untrusted
   extension such as `vector` (pgvector, in the image), so `moks = { …, extensions = ["vector"] }` gives MOKS its
   vector search. Removing a name leaves the extension installed.

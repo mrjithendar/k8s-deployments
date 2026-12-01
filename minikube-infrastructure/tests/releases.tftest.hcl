@@ -120,6 +120,7 @@ run "postgres_tenants_get_a_database_role_and_credentials" {
     postgres_databases = {
       shop = { namespace = "shop-ns" }
       blog = { namespace = "blog-ns", connection_limit = 10, extensions = ["vector"] }
+      ml   = { namespace = "blog-ns", secret_name = "postgres-ml-credentials" }
     }
   }
 
@@ -138,6 +139,15 @@ run "postgres_tenants_get_a_database_role_and_credentials" {
 
   assert {
     condition = (
+      kubernetes_secret_v1.postgres_app["ml"].metadata[0].namespace == "blog-ns" &&
+      kubernetes_secret_v1.postgres_app["ml"].metadata[0].name == "postgres-ml-credentials" &&
+      kubernetes_secret_v1.postgres_app["ml"].data.dbname == "ml"
+    )
+    error_message = "A second database in a namespace writes its connection Secret under its own secret_name."
+  }
+
+  assert {
+    condition = (
       [for r in local.postgres_tenants.cluster.roles : r.connectionLimit if r.name == "blog"][0] == 10 &&
       [for r in local.postgres_tenants.cluster.roles : r.connectionLimit if r.name == "shop"][0] == 50 &&
       alltrue([for d in local.postgres_tenants.databases : d.owner == d.name && d.databaseReclaimPolicy == "retain"])
@@ -152,6 +162,20 @@ run "postgres_tenants_get_a_database_role_and_credentials" {
     )
     error_message = "A database lists the extensions the operator installs, and one without any lists none."
   }
+}
+
+run "postgres_tenants_cannot_share_a_connection_secret" {
+  command = plan
+
+  variables {
+    postgres_allowed_ips = ["192.0.2.1/32"]
+    postgres_databases = {
+      first  = { namespace = "same-ns" }
+      second = { namespace = "same-ns" }
+    }
+  }
+
+  expect_failures = [var.postgres_databases]
 }
 
 run "postgres_reserved_names_refused" {

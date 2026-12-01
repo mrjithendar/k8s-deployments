@@ -44,6 +44,9 @@ postgres_databases = {
   jithendar = { namespace = "jithendar" }
   moks      = { namespace = "moks-sre", extensions = ["vector"] }
   litellm   = { namespace = "rag" }
+  # moks-rag's ML data (its README "ML data"): query log, feedback, model versions, eval runs. Its own Secret name:
+  # namespace rag already has litellm's postgres-db-credentials.
+  rag = { namespace = "rag", secret_name = "postgres-rag-credentials" }
 }
 
 redis_tenants = {

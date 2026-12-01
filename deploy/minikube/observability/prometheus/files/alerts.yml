@@ -307,6 +307,54 @@ groups:
         annotations:
           summary: 'bge-m3 uses {{ $value | humanizePercentage }} of its memory limit and may be OOM-killed'
           runbook_url: 'https://github.com/mrjithendar/k8s-deployments/blob/master/docs/bge-m3-monitoring.md#monitoring'
+  # moks-rag's ML data (mrjithendar/moks-rag README "ML data"): rag-api reads its database rag at each scrape (job
+  # rag-api) and exports the latest stored live eval run per collection. CronJob rag/rag-eval stores one every week.
+  # Absent series (no database, no run stored yet) alert nothing. The recall floor is the owner's: rag-api's
+  # EVAL_RECALL_FLOORS; without one RagEvalRecallBelowFloor never fires.
+  - name: rag-data
+    rules:
+      - alert: RagEvalNotRunning
+        expr: time() - max by (collection) (rag_eval_last_run_timestamp_seconds{job="rag-api"}) > 14 * 86400
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: 'No live retrieval eval of {{ $labels.collection }} stored for 14 days (two weekly runs missed)'
+          description: >-
+            CronJob rag/rag-eval stores each run in rag_eval_runs. Check its last Job (kubectl -n rag get jobs -l
+            app=rag-eval) and the end of its log: "NOT stored" means no DATABASE_URL or the database refused the rows.
+      - alert: RagEvalRecallBelowFloor
+        expr: >-
+          max by (collection) (rag_eval_recall_at_3{job="rag-api"})
+          < on (collection) max by (collection) (rag_eval_recall_at_3_floor{job="rag-api"})
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Recall@3 of {{ $labels.collection }} is {{ $value }}, under its floor (EVAL_RECALL_FLOORS)'
+          description: >-
+            The latest live eval run found fewer expected documents in the top 3. Its misses (rag_eval_runs.metrics)
+            name the questions; a reindex, renamed or removed articles, or a retrieval change move it.
+      - alert: RagDatabaseUnreachable
+        expr: max(rag_api_db_up{job="rag-api"}) == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "rag-api's database rag has not answered for 15 minutes"
+          description: >-
+            Searches go on; the query log, feedback and the eval metrics stop. kubectl -n postgres-db get
+            cluster,pooler; Secret rag/postgres-rag-credentials (postgres_databases.rag).
+      - alert: RagDataLayerFailing
+        expr: sum by (table) (increase(rag_api_db_writes_total{job="rag-api", outcome="error"}[1h])) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'rag-api could not write rows of {{ $labels.table }}'
+          description: >-
+            Searches are unaffected. rag-api's log says db_writes_failing with the error type; a missing table means
+            the migration has not run yet (db_migrate_deferred).
   # Istio (deploy/minikube/istio): istiod's replicas and every proxy's Envoy stats. Dashboards: Platform / Istio mesh
   # and Platform / Istio control plane.
   - name: istio

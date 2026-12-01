@@ -6,7 +6,8 @@
 # Tenancy: each entry of var.postgres_databases gets a database and a login role of the same name that owns it (no
 # role can read another application's database), a random password kept in this (encrypted) state, the role's Secret
 # in postgres-db (CloudNativePG reads it) and a connection Secret in the application's own namespace:
-#   <namespace>/postgres-db-credentials: host, port, dbname, username, password, uri (through PgBouncer),
+#   <namespace>/postgres-db-credentials (or the entry's secret_name): host, port, dbname, username, password, uri
+#   (through PgBouncer),
 #   direct-host, direct-uri (straight to the primary; for migrations that need session features PgBouncer lacks).
 # Removing an entry drops the role's login and the Secrets but keeps the database (databaseReclaimPolicy retain).
 # `extensions` are created by the operator, which connects as the superuser, so a tenant gets pgvector without any
@@ -95,7 +96,7 @@ resource "kubernetes_secret_v1" "postgres_role" {
 resource "kubernetes_secret_v1" "postgres_app" {
   for_each = var.postgres_databases
   metadata {
-    name      = "postgres-db-credentials"
+    name      = each.value.secret_name
     namespace = each.value.namespace
     labels = {
       "app.kubernetes.io/part-of"    = "postgres-db"

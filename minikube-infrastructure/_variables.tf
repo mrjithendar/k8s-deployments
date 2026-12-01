@@ -84,10 +84,13 @@ variable "postgres_ui_admin_email" {
 }
 
 variable "postgres_databases" {
-  description = "Applications on the shared PostgreSQL cluster (postgres.tf): database and owning login role named by the key, connection Secret postgres-db-credentials written into namespace, extensions the operator installs in that database. Keys are PostgreSQL identifiers."
+  description = "Applications on the shared PostgreSQL cluster (postgres.tf): database and owning login role named by the key, connection Secret written into namespace (postgres-db-credentials, or secret_name), extensions the operator installs in that database. Keys are PostgreSQL identifiers."
   type = map(object({
     namespace        = string
     connection_limit = optional(number, 50)
+    # The connection Secret's name in namespace. The default suits one database per namespace; a second database in a
+    # namespace needs its own (moks-rag's rag beside litellm in namespace rag: postgres-rag-credentials).
+    secret_name = optional(string, "postgres-db-credentials")
     # Installed by the operator (superuser): tenant roles cannot create untrusted extensions such as vector (pgvector).
     # Each must ship in the image (ghcr.io/cloudnative-pg/postgresql:18 has vector). Removing a name leaves it installed.
     extensions = optional(list(string), [])
@@ -101,6 +104,15 @@ variable "postgres_databases" {
     # Names CloudNativePG itself uses: the bootstrap owner, the superuser, replication and PgBouncer roles.
     condition     = length(setintersection(keys(var.postgres_databases), ["app", "postgres", "streaming_replica", "cnpg_pooler_pgbouncer", "template0", "template1"])) == 0
     error_message = "app, postgres, streaming_replica, cnpg_pooler_pgbouncer, template0 and template1 are reserved."
+  }
+  validation {
+    condition     = alltrue([for db in values(var.postgres_databases) : can(regex("^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", db.secret_name))])
+    error_message = "secret_name: a Kubernetes name (lower case letters, digits and -, at most 63 characters)."
+  }
+  validation {
+    # Two entries writing one Secret would overwrite each other's credentials on every apply.
+    condition     = length(distinct([for db in values(var.postgres_databases) : "${db.namespace}/${db.secret_name}"])) == length(var.postgres_databases)
+    error_message = "Two databases would write the same connection Secret in one namespace: give one of them its own secret_name."
   }
 }
 

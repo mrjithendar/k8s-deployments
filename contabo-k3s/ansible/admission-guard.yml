@@ -1,0 +1,50 @@
+# Before k3s-ansible restarts the server (it does on every run): stop if a ValidatingAdmissionPolicy would keep k3s from
+# starting again (../startup-blockers.py says which and why), and otherwise remove the emergency file that switches
+# those policies off (README.md, "k3s server restarts in a loop"). Without the API (k3s not installed yet, or down) the
+# policies cannot be read: nothing is checked and the file stays.
+- name: Admission policies that would keep k3s from starting
+  hosts: server
+  become: true
+  gather_facts: false
+  vars:
+    no_vap_file: /etc/rancher/k3s/config.yaml.d/90-no-vap.yaml
+  tasks:
+    - name: Read the ValidatingAdmissionPolicies
+      ansible.builtin.command: k3s kubectl get validatingadmissionpolicies -o json --request-timeout=20s
+      register: policies
+      changed_when: false
+      failed_when: false
+
+    - name: Look for policies that refuse writes while the API server starts
+      ansible.builtin.command: python3 {{ playbook_dir }}/../startup-blockers.py
+      args:
+        stdin: "{{ policies.stdout }}"
+      delegate_to: localhost
+      become: false
+      register: blockers
+      changed_when: false
+      failed_when: blockers.rc not in [0, 1]
+      when: policies.rc == 0
+
+    - name: Stop before k3s restarts
+      ansible.builtin.fail:
+        msg: >-
+          k3s would not start again: {{ blockers.stdout_lines | join('; ') }}. While the API server starts these
+          policies refuse every write, k3s's own CRD updates included, and k3s exits and restarts in a loop. For
+          Gatekeeper's (gatekeeper-*): run the workflow with scope "infrastructure only" first, Gatekeeper then deletes
+          them (deploy/minikube/gatekeeper/values.yaml), and run this again. Any other: give it failurePolicy Ignore or
+          rules that leave CustomResourceDefinitions out.
+      when: policies.rc == 0 and blockers.rc == 1
+
+    - name: Without the API nothing is checked
+      ansible.builtin.debug:
+        msg: >-
+          Could not read the policies ({{ policies.stderr | default('no output', true) | truncate(200) }}).
+          {{ no_vap_file }} stays if it is there.
+      when: policies.rc != 0
+
+    - name: Remove the emergency file that switches ValidatingAdmissionPolicies off
+      ansible.builtin.file:
+        path: "{{ no_vap_file }}"
+        state: absent
+      when: policies.rc == 0

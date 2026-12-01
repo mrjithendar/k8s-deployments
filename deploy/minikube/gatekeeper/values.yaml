@@ -9,10 +9,17 @@ replicas: 2
 disableMutation: true
 
 # The webhook fails open: when Gatekeeper is down, the API server admits what the webhook would check (audit reports it
-# later), so a broken Gatekeeper cannot block deployments. Templates with CEL code are enforced by the API server
-# itself instead, through ValidatingAdmissionPolicies Gatekeeper generates (README.md).
+# later), so a broken Gatekeeper cannot block deployments. Every template, CEL or Rego, goes through it.
 validatingWebhookFailurePolicy: Ignore
 validatingWebhookTimeoutSeconds: 3
+
+# No ValidatingAdmissionPolicies. Gatekeeper would generate one per CEL template (the four pod-security ones) and a
+# binding per constraint: failurePolicy Fail, every resource, parameters from the constraint's own CRD. While the API
+# server starts it cannot read those CRDs yet, so the policies refuse every write, k3s's own CRD updates included, and
+# k3s exits and starts again for ever (Contabo, 2026-12-01: 84 restarts in 13 minutes). Off, Gatekeeper deletes the
+# ones it made (README.md).
+defaultCreateVAPForTemplates: false
+defaultCreateVAPBindingForConstraints: false
 
 # Audit every 5 minutes, keeping up to 50 violations per constraint in its status
 # (kubectl get constraints, README.md).

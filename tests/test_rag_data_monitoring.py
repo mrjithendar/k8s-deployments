@@ -1,5 +1,5 @@
 """moks-rag's ML data in Prometheus: the rag-data alerts read what rag-api exports from its database rag (moks-rag
-README "ML data") through scrape job rag-api, and the database itself comes from postgres_databases.rag."""
+docs/ML.md "Data") through scrape job rag-api, and the database itself comes from postgres_databases.rag."""
 from pathlib import Path
 import re
 

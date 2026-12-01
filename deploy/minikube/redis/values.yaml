@@ -1,15 +1,16 @@
 # Valkey (Redis-compatible) release "valkey" in namespace redis (chart cloudpirates/valkey, official valkey/valkey
 # image). Terraform: minikube-infrastructure/redis.tf. Public access and mesh policy: ./access (release redis-access).
 #
-# The one Redis for every application on mk4 (replacing each application's own Redis pod):
-#   - two pods (valkey-0 primary, valkey-1 replica), one on each k3s worker (required anti-affinity; the control plane
-#     jithendar-master1 runs no workloads) with a local-path volume pinned to it, AOF every second plus RDB snapshots;
-#   - Sentinel in both pods (quorum 2 of 2): planned moves (rolling updates, drains, pod deletion) hand the primary over
-#     first (preStop failover, no vote needed), and a crashed Valkey process with its node still up fails over after 5 s.
-#     Losing a whole worker takes one of the two Sentinels with it, so the survivor cannot win a vote: when the
-#     primary's node is gone, writes fail until it is back or someone runs `sentinel failover mk4` (README.md, Redis).
-#     The replica keeps a copy of every key either way; a third worker would bring automatic failover back (replicaCount
-#     3, minAvailable 2);
+# The one Redis for every application on the cluster (replacing each application's own Redis pod):
+#   - var.redis_replicas pods (redis.tf; 2 on mk4, 3 on contabo-k3s): valkey-0 starts as the primary, the others are
+#     replicas, at most one on each k3s worker (required anti-affinity; the control plane runs no workloads), each with
+#     a local-path volume pinned to it, AOF every second plus RDB snapshots;
+#   - Sentinel in every pod, quorum a majority of them (redis.tf): planned moves (rolling updates, drains, pod deletion)
+#     hand the primary over first (preStop failover, no vote needed), and a crashed Valkey process with its node still
+#     up fails over after 5 s. Losing a whole worker takes its Sentinel with it. With 3 pods the other two are still a
+#     majority and promote a replica. With 2 the survivor cannot win a vote: when the primary's node is gone, writes
+#     fail until it is back or someone runs `sentinel failover mk4` (README.md, Redis). The replicas keep a copy of
+#     every key either way;
 #   - an HAProxy sidecar in every pod forwards to whichever pod is primary right now, so applications keep one
 #     address across failovers and need no Sentinel support;
 #   - Istio sidecars, STRICT mTLS and an enforced ALLOW policy (namespace label in redis.tf, policies in ./access).
@@ -23,6 +24,7 @@
 fullnameOverride: valkey
 
 architecture: replication
+# mk4's count. redis.tf sets it (and sentinel.quorum) from var.redis_replicas.
 replicaCount: 2
 
 image:
@@ -74,6 +76,7 @@ sentinel:
     # Pods find each other by their stable DNS names (headless Service), which also keeps Istio on mTLS.
     announceHostnames: true
   masterName: mk4
+  # A majority of the Sentinels (2 of 2 here); redis.tf sets it from var.redis_replicas.
   quorum: 2
   # 5 s, not the chart's 1.5 s: a sidecar restart or a slow node must not start a failover.
   downAfterMilliseconds: 5000
@@ -115,10 +118,14 @@ affinity:
             app.kubernetes.io/name: valkey
             app.kubernetes.io/instance: valkey
 
-# A drain may take one pod (the other keeps serving); 2 would block every node drain, k3s upgrades included.
+# A drain may take one pod at a time, whatever the count: the others keep serving, and with 3 pods two Sentinels are
+# left, still a majority. Not the chart's minAvailable 1, which with 3 pods lets two go and leaves one Sentinel alone;
+# not 0 unavailable, which would block every node drain, k3s upgrades included. null clears the chart's minAvailable;
+# the chart's schema wants maxUnavailable as a string (it also takes a percentage), rendered as the number 1.
 pdb:
   enabled: true
-  minAvailable: 1
+  minAvailable: null
+  maxUnavailable: "1"
 
 resources:
   requests:

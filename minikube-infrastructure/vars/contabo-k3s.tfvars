@@ -53,3 +53,7 @@ redis_tenants = {
   practice = { namespace = "jithendar", databases = [1] }
   litellm  = { namespace = "rag", databases = [8] }
 }
+
+# One Valkey pod per worker (three here, two on mk4): losing a whole worker leaves two of three Sentinels, a majority,
+# so a replica takes over on its own. mk4 keeps the default 2, where that needs a hand-run `sentinel failover`.
+redis_replicas = 3

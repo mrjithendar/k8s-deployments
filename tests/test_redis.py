@@ -2,6 +2,7 @@
 over nodes on pinned volumes, STRICT mTLS with an enforced allow policy, the allowlist fails closed, routes point at
 the master proxy, the edge routes /redis behind a login and terminates redis.jithendar.com."""
 from pathlib import Path
+import re
 import subprocess
 
 import pytest
@@ -10,6 +11,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 ACCESS = ROOT / 'deploy/minikube/redis/access'
 VALUES = yaml.safe_load((ROOT / 'deploy/minikube/redis/values.yaml').read_text())
+ALERTS = yaml.safe_load((ROOT / 'deploy/minikube/observability/prometheus/files/alerts.yml').read_text())
 EDGE = yaml.safe_load((ROOT / 'deploy/minikube/istio/edge/values.yaml').read_text())
 PROMETHEUS = yaml.safe_load((ROOT / 'deploy/minikube/observability/prometheus/values.yaml').read_text())
 POSTRENDER = ROOT / 'deploy/minikube/redis/postrender-haproxy.sh'
@@ -33,11 +35,30 @@ def allowed():
 
 
 def test_sentinel_fails_over_and_the_master_proxy_hides_it():
+    # mk4's count; redis.tf sets replicaCount and quorum from var.redis_replicas (terraform test redis_releases).
     assert VALUES['architecture'] == 'replication' and VALUES['replicaCount'] == 2
     s = VALUES['sentinel']
     assert s['enabled'] and s['quorum'] == 2 and s['masterProxy']['enabled']
     assert s['valkeyShutdownWaitFailover'] and s['preStop']['enabled']
-    assert VALUES['pdb'] == {'enabled': True, 'minAvailable': 1}   # one per worker: a drain may take one, never both
+    # One pod at a time, whatever the count: with 3, minAvailable 1 would let a drain take two and leave one Sentinel.
+    # The chart's schema wants maxUnavailable as a string; null drops its default minAvailable.
+    assert VALUES['pdb'] == {'enabled': True, 'minAvailable': None, 'maxUnavailable': '1'}
+
+
+def test_contabo_runs_a_pod_on_each_of_its_three_workers():
+    # Three Sentinels: losing a worker leaves a majority, so a replica takes over without a hand-run failover.
+    contabo = (ROOT / 'minikube-infrastructure/vars/contabo-k3s.tfvars').read_text()
+    assert re.search(r'^redis_replicas\s*=\s*3$', contabo, re.M)
+    # mk4 has two workers: the default 2.
+    assert 'redis_replicas' not in (ROOT / 'minikube-infrastructure/vars/mk4.tfvars').read_text()
+
+
+def test_replica_alert_expects_every_other_pod_as_a_replica():
+    group = next(g for g in ALERTS['groups'] if g['name'] == 'redis')
+    expr = next(r for r in group['rules'] if r['alert'] == 'ValkeyReplicaMissing')['expr']
+    # The pods Prometheus scrapes, less the primary; the floor of 1 for a primary whose replicas have no target.
+    assert 'max(redis_connected_slaves{job="redis"}) < count(up{job="redis"}) - 1' in expr
+    assert 'max(redis_connected_slaves{job="redis"}) < 1' in expr
 
 
 def test_pods_spread_over_nodes_on_pinned_volumes():

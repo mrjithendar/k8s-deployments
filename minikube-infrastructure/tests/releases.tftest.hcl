@@ -209,6 +209,49 @@ run "redis_releases" {
   }
 }
 
+# The run's variables win over -var-file, so both CI passes (mk4 and Contabo variables) test each count.
+run "redis_two_pods" {
+  command = plan
+
+  variables {
+    redis_replicas = 2
+  }
+
+  assert {
+    condition = (
+      yamldecode(helm_release.redis.values[2]).replicaCount == 2 &&
+      yamldecode(helm_release.redis.values[2]).sentinel.quorum == 2
+    )
+    error_message = "2 Valkey pods (mk4): Sentinel quorum 2 of 2."
+  }
+}
+
+run "redis_three_pods" {
+  command = plan
+
+  variables {
+    redis_replicas = 3
+  }
+
+  assert {
+    condition = (
+      yamldecode(helm_release.redis.values[2]).replicaCount == 3 &&
+      yamldecode(helm_release.redis.values[2]).sentinel.quorum == 2
+    )
+    error_message = "3 Valkey pods (contabo-k3s): Sentinel quorum 2 of 3, so a lost worker still leaves a majority."
+  }
+}
+
+run "redis_needs_a_replica" {
+  command = plan
+
+  variables {
+    redis_replicas = 1
+  }
+
+  expect_failures = [var.redis_replicas]
+}
+
 run "keda_release" {
   command = plan
 

@@ -224,13 +224,19 @@ groups:
         annotations:
           summary: 'Valkey pod {{ $labels.pod }} ({{ $labels.instance }}) is down; if it was the primary, writes fail until a replica takes over'
           runbook_url: 'https://github.com/moks-tech/kubernetes/blob/master/minikube-infrastructure/README.md#redis-valkey'
+      # Every other Valkey pod should be the primary's replica (var.redis_replicas - 1: one on mk4, two on contabo-k3s).
+      # No kube-state-metrics here, so the expected count is the pods Prometheus scrapes; a pod that never got an
+      # address (Pending) is no target, and the floor of 1 still catches a primary left alone.
       - alert: ValkeyReplicaMissing
-        expr: max(redis_connected_slaves{job="redis"}) < 1
+        expr: |
+          max(redis_connected_slaves{job="redis"}) < 1
+            or
+          max(redis_connected_slaves{job="redis"}) < count(up{job="redis"}) - 1
         for: 10m
         labels:
           severity: warning
         annotations:
-          summary: 'The Valkey primary has {{ $value }} of 1 replica connected'
+          summary: 'The Valkey primary has {{ $value }} replica(s) connected, fewer than the other Valkey pods'
           runbook_url: 'https://github.com/moks-tech/kubernetes/blob/master/minikube-infrastructure/README.md#redis-valkey'
       # maxmemory-policy volatile-lru: past maxmemory with only TTL-less keys left, writes fail with OOM.
       - alert: ValkeyMemoryHigh

@@ -40,6 +40,14 @@ locals {
     # The chart rolls nothing when its ConfigMap changes: this does, so new or changed users are loaded.
     podAnnotations = { "checksum/acl" = sha1(join("\n", local.redis_acl_lines)) }
   }
+
+  # How many pods (var.redis_replicas) and the Sentinel quorum, a majority of them: 2 of 2, 2 of 3, 3 of 4 or 5. A
+  # values document of its own, known at plan time (the overrides above carry password hashes). The chart lists every
+  # pod in the HAProxy and Sentinel start-up scripts, so a new count rolls the StatefulSet once (preStop hand-over).
+  redis_topology = {
+    replicaCount = var.redis_replicas
+    sentinel     = { quorum = floor(var.redis_replicas / 2) + 1 }
+  }
 }
 
 # In the mesh: every pod gets an Istio sidecar (native sidecar, started before the init container asks Sentinel for the
@@ -138,9 +146,9 @@ resource "kubernetes_secret_v1" "redis_ui_auth" {
   }
 }
 
-# StatefulSet valkey (2 pods, one per worker: Valkey, Sentinel, HAProxy, exporter, Istio proxy), Services, PodDisruptionBudget.
-# The chart pulls from Docker Hub's OCI registry; a local docker credsStore that is not installed breaks the pull
-# (README.md, Commands: DOCKER_CONFIG).
+# StatefulSet valkey (var.redis_replicas pods, one per worker: Valkey, Sentinel, HAProxy, exporter, Istio proxy),
+# Services, PodDisruptionBudget. The chart pulls from Docker Hub's OCI registry; a local docker credsStore that is not
+# installed breaks the pull (README.md, Commands: DOCKER_CONFIG).
 resource "helm_release" "redis" {
   name       = local.redis_release
   namespace  = kubernetes_namespace_v1.redis.metadata[0].name
@@ -150,6 +158,7 @@ resource "helm_release" "redis" {
   values = [
     file("${local.minikube}/redis/values.yaml"),
     yamlencode(local.redis_overrides),
+    yamlencode(local.redis_topology),
   ]
 
   # The chart's HAProxy closes a connection after 30 s without traffic, which would cut idle Pub/Sub subscribers and

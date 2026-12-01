@@ -143,15 +143,18 @@ that instance's PVC (or `kubectl cnpg destroy`) makes the operator rebuild it on
 
 ## Redis (Valkey)
 
-**One Redis for every application on mk4.** StatefulSet `valkey` in namespace `redis`: Valkey 9.1 (Redis 7.2
-protocol), a primary and one replica, one pod on each of the two k3s workers (the control plane runs no workloads),
-each with a 2Gi `local-path` volume (AOF every second plus RDB). Each pod runs Valkey, Sentinel, an HAProxy "master
-proxy", the exporter and an Istio sidecar. Sentinel (quorum 2 of 2) promotes the replica after 5 s without an answer
-from a crashed primary whose node is still up. **A lost worker is not failed over automatically:** its Sentinel goes
-with it and the survivor cannot win a vote alone. If the primary's worker is down for good, promote the replica by hand:
+**One Redis for every application on the cluster.** StatefulSet `valkey` in namespace `redis`: Valkey 9.1 (Redis 7.2
+protocol), a primary and `redis_replicas - 1` replicas (`redis_replicas`: 2 on mk4, the default; 3 on contabo-k3s),
+at most one pod on each k3s worker (the control plane runs no workloads), each with a 2Gi `local-path` volume (AOF
+every second plus RDB). Each pod runs Valkey, Sentinel, an HAProxy "master proxy", the exporter and an Istio sidecar.
+Sentinel (quorum a majority: 2 of 2, 2 of 3) promotes a replica after 5 s without an answer from a crashed primary
+whose node is still up. The PodDisruptionBudget lets a drain take one pod at a time. **With 3 pods a lost worker fails
+over on its own:** the two Sentinels left are a majority. **With 2 (mk4) it does not:** its Sentinel goes with it and
+the survivor cannot win a vote alone. If the primary's worker is down for good, promote the replica by hand:
 `$K -n redis exec valkey-1 -c valkey -- sh -c 'REDISCLI_AUTH=$VALKEY_PASSWORD valkey-cli -p 26379 sentinel failover mk4'`.
-A third worker brings automatic failover back (`replicaCount: 3`, `pdb.minAvailable: 2`). HAProxy in every pod forwards to whichever pod is primary right
-now, so applications use one address and need no Sentinel support. A rolling update or pod deletion hands the primary
+More pods need as many workers (required anti-affinity): set `redis_replicas` in `vars/<cluster>.tfvars`; the apply
+rolls the StatefulSet once. HAProxy in every pod forwards to whichever pod is primary right now, so applications use
+one address and need no Sentinel support. A rolling update or pod deletion hands the primary
 over first (preStop failover): measured on 2026-11-09, deleting the primary cost a writing client 2 failed writes over
 about 4 s, after which writes resumed on the new primary through the same address.
 
@@ -219,7 +222,8 @@ Both public ways in are refused on the gateway unless the client address is in `
 `$K -n redis get secret redis-ui-auth -o jsonpath='{.data.password}' | base64 -d`.
 
 **Health:** `$K -n redis exec valkey-0 -c valkey -- sh -c 'REDISCLI_AUTH=$VALKEY_PASSWORD valkey-cli -p 26379 sentinel master mk4'`
-(also `sentinel ckquorum mk4`; `info replication` on the primary shows `connected_slaves:1`). Alerts (Prometheus job
+(also `sentinel ckquorum mk4`; `info replication` on the primary shows `connected_slaves:` one less than the pods).
+Alerts (Prometheus job
 `redis`): `ValkeyDown`, `ValkeyReplicaMissing`, `ValkeyMemoryHigh`, `ValkeyEvictingKeys`.
 
 **First install, in stages:** the edge chart refuses to plan until the gateway has a `redis` login line, which needs

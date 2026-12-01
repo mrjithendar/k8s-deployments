@@ -142,6 +142,16 @@ variable "redis_tenants" {
   }
 }
 
+variable "redis_replicas" {
+  description = "Valkey pods (redis.tf): one primary, the rest replicas, at most one pod per k3s worker (required anti-affinity), each with a Sentinel. With 2, losing the primary's whole worker leaves one Sentinel, which cannot win a vote: writes fail until the worker is back or someone fails over by hand. With 3 or more, the others still make a majority and promote a replica on their own."
+  type        = number
+  default     = 2
+  validation {
+    condition     = var.redis_replicas >= 2 && floor(var.redis_replicas) == var.redis_replicas
+    error_message = "redis_replicas: a whole number, at least 2 (a primary and a replica)."
+  }
+}
+
 variable "redis_allowed_ips" {
   description = "Client addresses (CIDRs) allowed through https://jithendar.com/redis/ and redis.jithendar.com:443 (redis.tf). Everything else is refused on the gateway."
   type        = list(string)

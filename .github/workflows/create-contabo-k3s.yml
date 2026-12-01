@@ -464,6 +464,9 @@ jobs:
           for ns in istio-ingress cert-manager roboshop-ai monitoring $apps; do
             kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
           done
+          # Prometheus scrapes the STRICT namespaces (redis, rag, moks-sre, jithendar) through its own Istio sidecar, so
+          # monitoring is in the mesh before Helm starts anything there (mk4 has the label by hand, from this file).
+          kubectl apply -f deploy/minikube/namespaces/monitoring.yaml >/dev/null
           kubectl -n cert-manager create secret generic cloudflare-api-token \
             --from-file=api-token=<(printf '%s' "$CERT_TOKEN") --dry-run=client -o yaml | kubectl apply -f - >/dev/null
           # Grafana does not start without monitoring-auth, and keeps the admin password it first started with:
@@ -611,6 +614,20 @@ jobs:
             touch "$1"
             terraform -chdir="$INFRA" apply -input=false -no-color -lock-timeout=5m tf.tfplan
           ' _ "$RUNNER_TEMP/apply-attempted" 2>&1 | sed -u -E "$REDACT"
+
+      # Pods that started before their namespace joined the mesh have no Istio sidecar until they restart (the label
+      # can come later: cluster-migration's "secrets" step copies mk4's). A plan lists them; an apply restarts their
+      # Deployments, StatefulSets and DaemonSets and checks the new pods have one.
+      - name: Mesh sidecars (contabo-k3s/mesh-sidecars.sh)
+        env:
+          ACTION: ${{ inputs.action }}
+        run: |
+          set -euo pipefail
+          if [[ "$ACTION" == apply ]]; then
+            bash contabo-k3s/mesh-sidecars.sh
+          else
+            bash contabo-k3s/mesh-sidecars.sh --check
+          fi
 
       # Now that the gateway runs: HAProxy on every worker's 80/443 in front of its NodePorts.
       - name: Edge (reconcile.sh --edge)

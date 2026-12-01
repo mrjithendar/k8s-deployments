@@ -361,6 +361,47 @@ groups:
           description: >-
             Searches are unaffected. rag-api's log says db_writes_failing with the error type; a missing table means
             the migration has not run yet (db_migrate_deferred).
+  # moks-rag's models (moks-rag docs/ML.md "Metrics and alerts"): rag-api exports the model registry it holds
+  # (rag_ml_*), the searches where a model failed (rag_api_ml_fallbacks_total) and the training runs (rag_ml_runs).
+  # What to do for each: docs/ML.md "When an alert fires".
+  - name: rag-ml
+    rules:
+      - alert: RagMlModelFallback
+        expr: max by (model, collection, reason) (rag_ml_fallback{job="rag-api"}) == 1
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Model {{ $labels.model }} ({{ $labels.collection }}) is not used: {{ $labels.reason }}'
+          description: >-
+            Searches use its rule instead. stale: no weekly run refreshed it for 14 days (CronJob rag/rag-ml);
+            load_failed: its artifact does not load in this rag-api; no_longer_beats_rule: the latest run kept the
+            rule and switched the previous version off. GET /ml/models says why; setting the override to rule ends
+            the alert when the rule is what you want.
+      - alert: RagMlSearchFallbacks
+        expr: sum by (kind, collection) (increase(rag_api_ml_fallbacks_total{job="rag-api"}[1h])) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Model {{ $labels.kind }} ({{ $labels.collection }}) failed during searches in the last hour'
+          description: >-
+            rag-api answered those searches with the rule. Its log has an ml_fallback event per search with the
+            reason (kubectl -n rag logs deploy/rag-api -c rag-api | grep ml_fallback). PUT /ml/models/<kind>
+            {"override": "rule"} stops the model at once.
+      - alert: RagMlRunFailed
+        expr: >-
+          max(rag_ml_last_run_timestamp_seconds{job="rag-api", status="failed"})
+          > (max(rag_ml_last_run_timestamp_seconds{job="rag-api", status="finished"}) or vector(0))
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The latest moks-rag training run failed'
+          description: >-
+            No run has finished since. GET /ml/models lists the runs: the error, or the failed trainer in the
+            summary. The pod's log: kubectl -n rag get jobs -l app=rag-ml (weekly) or -l app=rag-ml-requests
+            (POST /ml/run), then kubectl -n rag logs job/<job>.
   # Istio (deploy/minikube/istio): istiod's replicas and every proxy's Envoy stats. Dashboards: Platform / Istio mesh
   # and Platform / Istio control plane.
   - name: istio

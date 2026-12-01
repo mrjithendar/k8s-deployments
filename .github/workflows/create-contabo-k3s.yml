@@ -449,8 +449,8 @@ jobs:
       # What the stack reads or writes into but does not make (mk4 has them by hand): the applications' namespaces for
       # their database and Valkey credentials, roboshop-ai (the OpenTelemetry collector's alias Service lives there),
       # cert-manager's Cloudflare token, Grafana's admin login (monitoring-auth, also the gateway's /prometheus login),
-      # and the gateway's logins (all locked until the applications' own login Secrets exist here). Each is created
-      # when missing or updated; nothing else changes.
+      # and the gateway's logins (all locked until the applications' own login Secrets exist here). Namespaces are
+      # only created when missing; Secrets are created when missing or updated; nothing else changes.
       - name: Prerequisites on the cluster
         env:
           ACTION: ${{ inputs.action }}
@@ -461,8 +461,11 @@ jobs:
           set -euo pipefail
           apps="$(echo 'jsonencode(sort(distinct(concat([for d in values(var.postgres_databases) : d.namespace], [for t in values(var.redis_tenants) : t.namespace]))))' \
             | terraform -chdir="$INFRA" console -var-file="$INFRA_VARS" | jq -r 'fromjson[]')"
+          # Only create a missing namespace, never apply over one: the applications apply their own Namespace (with
+          # istio-injection=enabled), and a bare `kubectl apply` here would drop labels that their last apply set.
+          # On 2026-12-01 that removed jithendar's label, so new pods there started without a sidecar.
           for ns in istio-ingress cert-manager roboshop-ai monitoring $apps; do
-            kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+            kubectl get namespace "$ns" -o name >/dev/null 2>&1 || kubectl create namespace "$ns" >/dev/null
           done
           # Prometheus scrapes the STRICT namespaces (redis, rag, moks-sre, jithendar) through its own Istio sidecar, so
           # monitoring is in the mesh before Helm starts anything there (mk4 has the label by hand, from this file).

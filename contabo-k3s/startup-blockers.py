@@ -7,10 +7,15 @@ CustomResourceDefinition creates or updates. A starting API server cannot resolv
 refuses every request it matches, and k3s exits when its own CRD update is refused; systemd starts it again and the
 same happens, for ever (Contabo, 2026-12-01: Gatekeeper's generated policies, 84 restarts in 13 minutes).
 
-Exit status: 0 none, 1 found (listed on stdout), 2 the input is not a list of policies.
-ansible/admission-guard.yml runs this before k3s-ansible restarts the server.
+    startup-blockers.py < policies.json
+    startup-blockers.py --kubectl k3s kubectl     # runs `<that> get validatingadmissionpolicies -o json` itself
+
+Exit status: 0 none, 1 found (listed on stdout), 2 the input is not a list of policies, 3 --kubectl failed (no API).
+ansible/admission-guard.yml runs it on the server (--kubectl k3s kubectl) before k3s-ansible restarts the server; the
+policies go straight from kubectl to this script, never through Ansible, whose templating turns JSON into a dict.
 """
 import json
+import subprocess
 import sys
 
 CRD_GROUP = 'apiextensions.k8s.io'
@@ -41,9 +46,29 @@ def blocks_startup(policy):
     return any(covers_crd_writes(r) for r in match.get('resourceRules') or [])
 
 
-def main():
+def read_policies(argv):
+    """The policies as text: from `<kubectl...> get validatingadmissionpolicies -o json`, or stdin."""
+    if argv[:1] != ['--kubectl']:
+        return sys.stdin.read()
+    if len(argv) < 2:
+        print('--kubectl needs a command, e.g. --kubectl k3s kubectl', file=sys.stderr)
+        sys.exit(2)
+    command = argv[1:] + ['get', 'validatingadmissionpolicies', '-o', 'json', '--request-timeout=20s']
     try:
-        policies = json.load(sys.stdin)
+        out = subprocess.run(command, capture_output=True, text=True, check=False, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f'Cannot read the policies: {error}', file=sys.stderr)
+        sys.exit(3)
+    if out.returncode != 0:
+        print(f'Cannot read the policies: {out.stderr.strip()[:300] or "no output"}', file=sys.stderr)
+        sys.exit(3)
+    return out.stdout
+
+
+def main(argv=None):
+    text = read_policies(sys.argv[1:] if argv is None else argv)
+    try:
+        policies = json.loads(text)
         items = policies['items']
         assert isinstance(items, list)
     except (ValueError, KeyError, TypeError, AssertionError):

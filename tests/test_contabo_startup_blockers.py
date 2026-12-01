@@ -3,6 +3,7 @@ Fail, parameters from the constraints' CRDs, every resource) refused k3s's own C
 Gatekeeper no longer generates them, contabo-k3s/startup-blockers.py finds such policies, and reconcile.sh checks for
 them before k3s-ansible restarts the server and checks that the API stays up after."""
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -101,8 +102,44 @@ def test_the_guard_runs_before_the_server_restarts_and_the_ready_check_after():
 
 def test_the_guard_removes_the_emergency_file_only_after_reading_the_policies():
     tasks = yaml.safe_load((ROOT / 'contabo-k3s/ansible/admission-guard.yml').read_text())[0]['tasks']
+    check = next(t for t in tasks if 'ansible.builtin.script' in t)
+    # The script reads the policies itself on the server: JSON passed through Ansible's templating becomes a dict.
+    assert check['ansible.builtin.script'] == '../startup-blockers.py --kubectl k3s kubectl'
+    assert check['failed_when'] == 'blockers.rc not in [0, 1, 3]'
     remove = next(t for t in tasks if 'ansible.builtin.file' in t)
     assert remove['ansible.builtin.file'] == {'path': '{{ no_vap_file }}', 'state': 'absent'}
-    assert remove['when'] == 'policies.rc == 0'
+    assert remove['when'] == 'blockers.rc == 0'
     stop = next(t for t in tasks if 'ansible.builtin.fail' in t)
-    assert tasks.index(stop) < tasks.index(remove)
+    assert stop['when'] == 'blockers.rc == 1'
+    assert tasks.index(check) < tasks.index(stop) < tasks.index(remove)
+
+
+@pytest.fixture
+def kubectl(tmp_path):
+    """A stand-in kubectl: prints $POLICIES, or fails like an API that is down when it is unset."""
+    path = tmp_path / 'kubectl'
+    path.write_text('#!/bin/sh\n[ -n "$POLICIES" ] && exec cat "$POLICIES"\n'
+                    'echo "The connection to the server was refused" >&2; exit 1\n')
+    path.chmod(0o755)
+    return path
+
+
+def run_kubectl(kubectl, tmp_path, policies=None):
+    env = dict(os.environ)
+    env.pop('POLICIES', None)
+    if policies is not None:
+        (tmp_path / 'policies.json').write_text(json.dumps({'items': policies}))
+        env['POLICIES'] = str(tmp_path / 'policies.json')
+    return subprocess.run([sys.executable, '-I', str(SCRIPT), '--kubectl', str(kubectl)], capture_output=True,
+                          text=True, check=False, env=env)
+
+
+def test_kubectl_mode_reads_the_policies_itself(kubectl, tmp_path):
+    out = run_kubectl(kubectl, tmp_path, [policy('gatekeeper-k8spsphostnamespace')])
+    assert out.returncode == 1 and out.stdout.startswith('gatekeeper-k8spsphostnamespace:')
+    assert run_kubectl(kubectl, tmp_path, [policy('harmless', param=None)]).returncode == 0
+
+
+def test_kubectl_mode_without_an_api_is_status_3(kubectl, tmp_path):
+    out = run_kubectl(kubectl, tmp_path)
+    assert out.returncode == 3 and 'refused' in out.stderr

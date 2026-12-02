@@ -226,3 +226,24 @@ def test_a_public_path_leaves_cloudflare_access():
     public = paths(render('--set', 'cloudflare.proxied=true', *ACCESS, '--set-json', 'cloudflare.public=["/grafana"]'))
     assert {'/grafana', '/grafana/*'} <= set(private)
     assert set(private) - set(public) == {'/grafana', '/grafana/*'}
+
+
+# Root delegates that stay public, and why. Anything else must be behind Cloudflare Access (cloudflare.access.prefixes):
+# a tool's own sign-in page, public on jithendar.com, got the whole host flagged "Deceptive pages" by Safe Browsing.
+NOT_BEHIND_ACCESS = {
+    '/rag': 'the public RAG API and /rag/docs; its sign-in page, /rag/playground, is behind Access',
+    '/moks': 'MOKS SRE, the owner\'s own product and sign-in (not installed on the cluster today)',
+    '/roboshop': 'the Roboshop demo shop (not installed on the cluster today)',
+}
+
+
+def test_every_sign_in_page_is_behind_cloudflare_access():
+    prefixes = VALUES['cloudflare']['access']['prefixes']
+    for delegate in VALUES['root']['delegates']:
+        assert delegate['prefix'] in prefixes or delegate['prefix'] in NOT_BEHIND_ACCESS, (
+            f"{delegate['prefix']}: add it to cloudflare.access.prefixes, or to NOT_BEHIND_ACCESS with the reason")
+    assert {'/chat', '/rag/playground'} <= set(prefixes)
+    paths = of(render('--set', 'cloudflare.proxied=true', *ACCESS), 'AuthorizationPolicy',
+               'cloudflare-access')['spec']['rules'][0]['to'][0]['operation']['paths']
+    assert {'/chat', '/chat/*', '/rag/playground', '/rag/playground/*'} <= set(paths)
+    assert not {'/rag', '/rag/*'} & set(paths)   # the RAG API itself stays public

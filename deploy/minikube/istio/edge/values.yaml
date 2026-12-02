@@ -171,6 +171,10 @@ cloudflare:
     # Path prefixes behind Access (each also matches prefix/*). Machine endpoints with their own gateway login are in
     # `except`; CI reaches the others with an Access service token (CF-Access-Client-Id / -Secret headers). A prefix
     # that is also in `public` below is left out.
+    # Every path that shows a tool's own sign-in page belongs here. Google Safe Browsing flagged jithendar.com
+    # "Deceptive pages" (2026-12-02) while the Argo CD, LiteLLM, Open WebUI, Kiali and Qdrant logins were public on
+    # the site's own host: a well-known product's login on a domain that is not the vendor's looks like phishing.
+    # tests/test_istio_edge.py fails for a new root delegate that is neither here nor listed there as public.
     prefixes:
       - /argocd
       - /kiali
@@ -181,6 +185,11 @@ cloudflare:
       - /redis
       - /qdrant
       - /docling
+      # Open WebUI (sign-in page, its API and WebSocket); it talks to LiteLLM and rag-api inside the cluster.
+      - /chat
+      # rag-api's Docling Playground: its sign-in page and the /rag/playground/api/... it calls. The rest of /rag
+      # (the RAG API and /rag/docs) stays public.
+      - /rag/playground
       # LiteLLM: the Admin UI and the public API. In-cluster callers (rag-api, moks-cms) use litellm.rag:4000 and
       # never pass here; a caller from outside then needs an Access service token.
       - /llm

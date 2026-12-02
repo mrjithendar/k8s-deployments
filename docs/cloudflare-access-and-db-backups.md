@@ -59,7 +59,9 @@ Order matters: each step keeps the site working.
    Settings → Authentication add a login method (One-time PIN by email works with no setup; Google if preferred).
 3. Access → Applications → **Add an application → Self-hosted**, name `jithendar.com admin tools`. Destinations (one
    per path): `jithendar.com/argocd`, `/kiali`, `/grafana`, `/prometheus`, `/loki`, `/postgres`,
-   `/redis`, `/qdrant`, `/docling`, `/llm`, `/ui`, `/v1`. Leave `/grafana` out while `grafana_public` is set in `vars/mk4.tfvars`: Grafana
+   `/redis`, `/qdrant`, `/docling`, `/chat`, `/rag/playground`, `/llm`, `/ui`, `/v1` (the same list as
+   `cloudflare.access.prefixes` in `deploy/minikube/istio/edge/values.yaml`; a path missing here answers 403 once
+   Access is enforced). Leave `/grafana` out while `grafana_public` is set in `vars/mk4.tfvars`: Grafana
    is then public behind Cloudflare's human check instead ([grafana-public.md](grafana-public.md)). Policies:
    - *Owner*: Allow, Include → Emails → your address.
    - *CI*: **Service Auth**, Include → Service Token → the token from step 5.
@@ -87,7 +89,9 @@ Order matters: each step keeps the site working.
    }
    ```
    This enforces the Access token on those paths at the gateway and switches off the `/postgres` and `/redis` UI
-   allowlists (`postgres.jithendar.com` and `redis.jithendar.com` keep theirs).
+   allowlists (`postgres.jithendar.com` and `redis.jithendar.com` keep theirs). On contabo-k3s the same values are the
+   environment variables `CLOUDFLARE_ACCESS_TEAM_DOMAIN` and `CLOUDFLARE_ACCESS_AUDIENCES`
+   ([contabo-k3s README](../contabo-k3s/README.md)), applied by the next **Create Contabo k3s** run.
 9. Verify:
    ```bash
    # Through Cloudflare, not signed in: a redirect to the Access login
@@ -97,12 +101,43 @@ Order matters: each step keeps the site working.
    # The site itself is unaffected
    curl -s -o /dev/null -w '%{http_code}\n' https://jithendar.com/                                                 # 200
    ```
-   In a browser, `/argocd` asks for the Access login, then Argo CD's own.
+   In a browser, `/argocd` asks for the Access login, then Argo CD's own. Every tool's sign-in page is now behind the
+   Access login (expect a 302 to `<team>.cloudflareaccess.com` on each line; `/grafana` stays 403 from the human
+   check while it is public):
+   ```bash
+   for p in /argocd/ /kiali/ /chat/auth /llm/ui/login /qdrant/dashboard /rag/playground/ /docling/ /prometheus/ \
+            /loki/ /postgres/ /redis/ /ui/; do
+     printf '%-20s ' "$p"; curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' "https://jithendar.com$p"
+   done
+   ```
 10. Optional, for speed: Caching → **Cache Rules** → *Eligible for cache*, Edge TTL **Use cache-control header**, when
     hostname is `jithendar.com` and the path does not start with `/admin`, `/api`, `/account`, `/login`, `/preview`,
     `/setup` or any admin-tool prefix above. Public pages already send `s-maxage=300, stale-while-revalidate`, so
     Cloudflare then serves them from the nearest edge; pages for signed-in users send `private`/`no-store` and are
     never cached.
+
+### Google Safe Browsing ("Deceptive pages")
+
+On 2026-12-02 Search Console → Security issues showed **Deceptive pages** for jithendar.com, with no sample URLs, and
+Chrome warns visitors. www.jithendar.com was not flagged. Nothing was injected into the site. The likely cause: the
+Argo CD, LiteLLM, Open WebUI, Kiali and Qdrant logins were public on the site's own host, and a well-known product's
+login on a domain that is not the vendor's looks like phishing to Safe Browsing. Access in front of them (steps 2-9)
+is the fix. Then:
+
+1. Run the loop in step 9: no line may show a tool's own page (200).
+2. Search Console → Security & Manual Actions → Security issues → **Request review**, once. Say what changed, e.g.
+   *"The self-hosted admin tools on jithendar.com (Argo CD, LiteLLM, Open WebUI, Kiali, Qdrant) now sit behind
+   Cloudflare Access: their sign-in pages are no longer reachable without signing in to Cloudflare first. The site
+   collects no credentials for any other service."* Do not request a review before step 1 passes: a failed review
+   costs days, and a site flagged again after passing one can be treated as a repeat offender (no review for 30 days).
+3. Google usually answers within a few days. Check the current status without a browser (the second number is `1` once clean, `3`
+   while some pages are flagged; the fifth field, `true`, is the social-engineering flag):
+   ```bash
+   curl -s 'https://transparencyreport.google.com/transparencyreport/api/v3/safebrowsing/status?site=jithendar.com'
+   ```
+
+A new tool on a path of jithendar.com goes into `cloudflare.access.prefixes` and this Access application before it
+ships; `tests/test_istio_edge.py` fails for a root delegate that is in neither the prefixes nor its public list.
 
 ### Rolling back
 

@@ -102,6 +102,70 @@ groups:
         annotations:
           summary: 'jithendar.com p95 response time is {{ $value | humanizeDuration }}'
           runbook_url: 'https://github.com/moks-tech/jithendar.com/blob/master/www/docs/OBSERVABILITY.md#slow-responses'
+  # MOKS-CMS AI media generation (mrjithendar/moks-cms D-147, docs/MEDIA_GENERATION.md): featured images, article images
+  # and infographics, each a job of image_generation_flow in a flow-run pod, through LiteLLM. Metrics from the web app
+  # (job jithendar-com, src/lib/metrics.ts); dashboard Jithendar.com / MOKS-CMS – AI Media Generation
+  # (mrjithendar/monitoring jithendar-com-ai-media). Thresholds are starting points: change them here.
+  - name: moks-cms-media
+    rules:
+      # Half of the jobs that ended in the last hour failed, at least three of them (one bad prompt does not page).
+      - alert: MoksMediaHighFailureRate
+        expr: |
+          (
+            sum(increase(moks_media_jobs_failed_total{job="jithendar-com"}[1h]))
+              / (sum(increase(moks_media_jobs_failed_total{job="jithendar-com"}[1h])) + sum(increase(moks_media_jobs_completed_total{job="jithendar-com"}[1h])))
+          ) > 0.5
+          and sum(increase(moks_media_jobs_failed_total{job="jithendar-com"}[1h])) >= 3
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $value | humanizePercentage }} of AI media generation jobs failed in the last hour'
+          runbook_url: 'https://github.com/mrjithendar/moks-cms/blob/master/docs/MEDIA_GENERATION.md#troubleshooting'
+      # A generation run has waited 15 minutes for its pod (no node with room, or FLOW_MAX_CONCURRENT reached).
+      - alert: MoksMediaQueueBacklog
+        expr: max(moks_media_worker_pods_active{job="jithendar-com", status="queued"}) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $value }} AI media generation run(s) have waited more than 15 minutes for a pod'
+          runbook_url: 'https://github.com/mrjithendar/moks-cms/blob/master/docs/MEDIA_GENERATION.md#troubleshooting'
+      # Runners that went away (pod evicted, OOM-killed, node lost): the watchdog hands the job to a new pod, and fails it
+      # after three tries (stalled) or when no agent takes it (agent_unavailable).
+      - alert: MoksMediaWorkerPodFailures
+        expr: |
+          sum(increase(moks_media_generation_retries_total{job="jithendar-com", reason="restart"}[1h])) >= 3
+          or sum(increase(moks_media_jobs_failed_total{job="jithendar-com", error_category=~"stalled|agent_unavailable|agent_refused"}[1h])) >= 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'AI media generation runners keep stopping or not starting ({{ $value }} in the last hour)'
+          runbook_url: 'https://github.com/mrjithendar/moks-cms/blob/master/docs/MEDIA_GENERATION.md#troubleshooting'
+      # A quarter of the image requests to LiteLLM failed in 30 minutes, at least three (budget, quota, provider errors).
+      - alert: MoksMediaLiteLLMErrors
+        expr: |
+          (
+            sum(increase(moks_media_litellm_errors_total{job="jithendar-com", endpoint!="model_info"}[30m]))
+              / sum(increase(moks_media_litellm_requests_total{job="jithendar-com", endpoint!="model_info"}[30m]))
+          ) > 0.25
+          and sum(increase(moks_media_litellm_errors_total{job="jithendar-com", endpoint!="model_info"}[30m])) >= 3
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $value | humanizePercentage }} of AI image requests to LiteLLM failed in 30 minutes'
+          runbook_url: 'https://github.com/mrjithendar/moks-cms/blob/master/docs/MEDIA_GENERATION.md#troubleshooting'
+      # An image or infographic job normally ends within minutes; the watchdog gives up on a silent one after ~30.
+      - alert: MoksMediaLongRunningJob
+        expr: max(moks_media_oldest_active_job_seconds{job="jithendar-com", job_type!="video_generation"}) > 1800
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'An AI media generation job has been running for {{ $value | humanizeDuration }}'
+          runbook_url: 'https://github.com/mrjithendar/moks-cms/blob/master/docs/MEDIA_GENERATION.md#troubleshooting'
   # MOKS's own health: the portal, its agent runs and the dependencies they use. Not the clusters MOKS investigates.
   - name: moks
     rules:

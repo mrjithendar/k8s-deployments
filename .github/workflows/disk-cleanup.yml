@@ -1,16 +1,10 @@
 name: Disk cleanup
 
-# Runs disk-cleanup.sh --apply against mk4 and the Contabo cluster (one job each) every day at 06:00 IST (00:30 UTC),
-# and by hand from the Actions tab (dry run and --only as inputs). GitHub may start a scheduled run late. In a public repository GitHub turns schedules off after
-# 60 days without a commit; re-enable the workflow in the Actions tab if that happens.
+# Runs disk-cleanup.sh --apply against the Contabo cluster every day at 06:00 IST (00:30 UTC), and by hand from the
+# Actions tab (dry run and --only as inputs). mk4 is no longer cleaned (its job was removed with the move to Contabo).
+# GitHub may start a scheduled run late. In a public repository GitHub turns schedules off after 60 days without a
+# commit; re-enable the workflow in the Actions tab if that happens.
 #
-# Access, in the GitHub environment "mk4" (master only) so pull requests never see it:
-#   mk4      MK4_API_SERVER, MK4_CA_DATA (variables) and MK4_TERRAFORM_TOKEN (environment secret), the Terraform
-#            workflow's ServiceAccount (scripts/setup-minikube-terraform-ci.sh); kubeconfig .github/mk4-terraform-kubeconfig.yaml.
-#   nodes    MK4_NODE_SSH_KEY (environment secret): the private key the nodes accept for root (~/.ssh/hetzner_k3s):
-#              gh secret set MK4_NODE_SSH_KEY --env mk4 --repo mrjithendar/k8s-deployments < ~/.ssh/hetzner_k3s
-#            MK4_SSH_KNOWN_HOSTS (variable, optional): the nodes' known_hosts lines; without it each run trusts the host
-#            keys it first sees.
 # Access to the Contabo cluster, in the GitHub environment "contabo-k3s" (master only), as create-contabo-k3s.yml has it:
 #   SSH_PRIVATE_KEY (root on every node) opens an SSH tunnel to the API on the control-plane node and copies its
 #   kubeconfig (contabo-k3s/download-kubeconfig.sh --tunnel); the variable MK4_TERRAFORM_ROLE_ARN reads the cluster's

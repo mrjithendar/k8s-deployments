@@ -1,4 +1,5 @@
-"""disk-cleanup.yml: disk-cleanup.sh --apply on mk4 every day at 06:00 IST and by hand, from master only."""
+"""disk-cleanup.yml: disk-cleanup.sh --apply on the Contabo cluster every day at 06:00 IST and by hand, from master only.
+mk4's job was removed (4310f7b): Contabo is the only cluster it cleans."""
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
@@ -8,7 +9,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 TEXT = (ROOT / '.github/workflows/disk-cleanup.yml').read_text()
 WORKFLOW = yaml.safe_load(TEXT)
-JOB = WORKFLOW['jobs']['cleanup']
+JOB = WORKFLOW['jobs']['cleanup-contabo-k3s']
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
@@ -30,8 +31,12 @@ def test_runs_every_day_at_six_ist_and_by_hand():
     assert set(WORKFLOW[True]['workflow_dispatch']['inputs']) == {'dry_run', 'only'}
 
 
-def test_applies_from_master_through_environment_mk4_one_run_at_a_time():
-    assert JOB['environment'] == 'mk4' and JOB['if'] == "github.ref == 'refs/heads/master'"
+def test_cleans_only_the_contabo_cluster():
+    assert set(WORKFLOW['jobs']) == {'cleanup-contabo-k3s'}
+
+
+def test_applies_from_master_through_environment_contabo_k3s_one_run_at_a_time():
+    assert JOB['environment'] == 'contabo-k3s' and JOB['if'] == "github.ref == 'refs/heads/master'"
     assert WORKFLOW['permissions'] == {'contents': 'read'}
     assert WORKFLOW['concurrency']['cancel-in-progress'] is False
     run = JOB['steps'][step('./disk-cleanup.sh')]['run']
@@ -51,9 +56,10 @@ def test_node_addresses_are_masked_before_the_script_prints_them():
     assert step('::add-mask::$ip') < step('./disk-cleanup.sh')
 
 
-def test_credentials_are_removed_whatever_happened():
+def test_credentials_and_the_tunnel_are_removed_whatever_happened():
     last = JOB['steps'][-1]
     assert last['if'] == 'always()'
-    assert '"$RUNNER_TEMP/kubeconfig"' in last['run'] and '"$RUNNER_TEMP/mk4-ssh-key"' in last['run']
+    assert "pkill -f 'L 127.0.0.1:6443:'" in last['run']
+    assert '"$RUNNER_TEMP/kubeconfig"' in last['run'] and '~/.ssh/k3s' in last['run']
     access = JOB['steps'][step('$GITHUB_ENV')]['run']
-    assert 'KUBECONFIG="$RUNNER_TEMP/kubeconfig" SSH_KEY="$RUNNER_TEMP/mk4-ssh-key"' in access
+    assert '"$RUNNER_TEMP/kubeconfig" "$HOME/.ssh/k3s" >> "$GITHUB_ENV"' in access

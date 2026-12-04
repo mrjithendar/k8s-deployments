@@ -20,6 +20,8 @@ repositories:
     rbac:
       - kubernetes/80-ci-deployer.yaml # restarts only: practice-programming rolls the sites with it
       - kubernetes/85-ci-applier.yaml
+      # ServiceAccount github-ci-restarter, for moks-cms below.
+      - kubernetes/86-ci-restarter.yaml
       # ServiceAccounts flow-runner and seo-agent-manager, and the agent's Role. CI never applies them (they grant
       # identity and rights), but the deploy refuses to start until they exist.
       - kubernetes/flow-runs-10-access.yaml
@@ -38,6 +40,12 @@ repositories:
     tokens:
       CONTABO_K3S_CI_APPLY_TOKEN: jithendar/github-ci-applier
       CONTABO_K3S_CI_TOKEN: jithendar/github-ci-deployer
+  # After each release (job `restart` of ci-moks-cms.yml) moks-cms restarts every Deployment, StatefulSet and
+  # DaemonSet in namespace jithendar. Its ServiceAccount (list, watch and patch those, read pods) comes from
+  # jithendar.com's rbac above.
+  mrjithendar/moks-cms:
+    tokens:
+      CONTABO_K3S_RESTART_TOKEN: jithendar/github-ci-restarter
   mrjithendar/moks-rag:
     rbac:
       - deploy/argocd/ci-rbac.yaml

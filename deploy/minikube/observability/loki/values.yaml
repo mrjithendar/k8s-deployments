@@ -1,7 +1,7 @@
 # Image references only, kept here (not in templates/) so Dependabot's helm updater can bump them.
 # Loki and Alloy configuration stays in loki.yaml and config.alloy.
 loki:
-  image: grafana/loki:3.7.10
+  image: grafana/loki:3.7.11
 alloy:
   image: grafana/alloy:v1.22.0
 # init container that fixes data-volume ownership

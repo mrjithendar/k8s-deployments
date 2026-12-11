@@ -289,6 +289,10 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
   WireGuard tunnels. Switching between the two, `ansible/flannel-backend.yml` stops k3s on a node that still has
   WireGuard's interface and removes it before k3s starts again. ufw limits the node ports to the nodes either way;
   k3s-ansible's own firewall rules are off (`manage_firewall: false`): they open those ports to everyone.
+- **Workers outside Contabo.** `../oci-k3s` adds an Oracle Cloud Always Free Arm instance as a worker, linked to every
+  node here by WireGuard (`wg-k3s`), with PostgreSQL on it. The reconcile leaves it alone (`ansible/drain-removed.yml`
+  skips nodes labelled `node.jithendar.com/provider=oci`). After adding, replacing or reinstalling a node here, run
+  `oci-k3s/apply.sh --ansible-only` so the new node gets its link.
 - **SSH** is open to the internet, keys only, because GitHub's runners have no fixed address. Ansible logs in as
   `root` (`ssh_user`).
 - **The edge.** k3s's own Traefik, ServiceLB and local-path storage are off: the infrastructure stage installs its

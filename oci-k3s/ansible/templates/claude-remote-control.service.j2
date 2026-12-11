@@ -1,0 +1,19 @@
+# Written by oci-k3s/ansible/claude-remote-control.yml.
+[Unit]
+Description=Claude Code Remote Control ({{ inventory_hostname }})
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User={{ claude_user }}
+WorkingDirectory={{ claude_home }}/work
+Environment=HOME={{ claude_home }}
+Environment=PATH={{ claude_home }}/.local/bin:/usr/local/bin:/usr/bin:/bin
+# remote-control wants a terminal: script(1) gives it one.
+ExecStart=/usr/bin/script -qfec "{{ claude_home }}/.local/bin/claude remote-control --name {{ inventory_hostname }}" /dev/null
+Restart=always
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target

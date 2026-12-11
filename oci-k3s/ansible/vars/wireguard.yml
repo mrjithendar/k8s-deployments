@@ -1,0 +1,14 @@
+# The WireGuard link between the OCI nodes and the Contabo nodes (wireguard.yml, prepare-oci.yml).
+# wg-k3s and its port are not flannel's own WireGuard (flannel-wg, 51820), which the Contabo cluster does not use with
+# its private network but may again (../../contabo-k3s/ansible/flannel-backend.yml).
+wg_interface: wg-k3s
+wg_oci_hosts: "{{ groups['oci'] | default([]) }}"
+wg_contabo_hosts: "{{ groups['k3s_cluster'] | default([]) | difference(wg_oci_hosts) }}"
+# From the OCI nodes' Terraform (../terraform/inventory.tf): the same for every OCI node.
+wg_cidr: "{{ hostvars[wg_oci_hosts[0]]['wireguard_cidr'] }}"
+wg_port: "{{ hostvars[wg_oci_hosts[0]]['wireguard_port'] }}"
+# Inside a 1500-byte path, with room for WireGuard's 80 bytes over IPv6. Flannel's VXLAN packets from the Contabo nodes
+# (up to 1500 bytes) are split to fit, and flannel on an OCI node sizes its own to this.
+wg_mtu: 1420
+# k3s's default pod and service networks.
+k3s_cidrs: ["10.42.0.0/16", "10.43.0.0/16"]

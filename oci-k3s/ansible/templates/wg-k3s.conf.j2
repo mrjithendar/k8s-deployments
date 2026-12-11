@@ -1,0 +1,33 @@
+# Written by oci-k3s/ansible/wireguard.yml: changes here are overwritten. The private key is in
+# /etc/wireguard/{{ wg_interface }}.key, on this node only.
+[Interface]
+{% if is_oci %}
+Address = {{ wireguard_ip }}/{{ wg_cidr | ansible.utils.ipaddr('prefix') }}
+{% else %}
+# No address: this node keeps its private one (route below), which the OCI nodes know it by.
+Table = off
+PostUp = ip route replace {{ wg_cidr }} dev %i src {{ private_ip }}
+{% endif %}
+ListenPort = {{ wg_port }}
+MTU = {{ wg_mtu }}
+PostUp = wg set %i private-key /etc/wireguard/%i.key
+{% if is_oci %}
+{% for host in wg_contabo_hosts %}
+
+# {{ host }}
+[Peer]
+PublicKey = {{ hostvars[host]['public_key']['stdout'] }}
+AllowedIPs = {{ hostvars[host]['private_ip'] }}/32
+Endpoint = {{ hostvars[host]['ansible_host'] }}:{{ wg_port }}
+PersistentKeepalive = 25
+{% endfor %}
+{% endif %}
+{% for host in wg_oci_hosts | reject('equalto', inventory_hostname) %}
+
+# {{ host }}
+[Peer]
+PublicKey = {{ hostvars[host]['public_key']['stdout'] }}
+AllowedIPs = {{ hostvars[host]['wireguard_ip'] }}/32
+Endpoint = {{ hostvars[host]['ansible_host'] }}:{{ wg_port }}
+PersistentKeepalive = 25
+{% endfor %}

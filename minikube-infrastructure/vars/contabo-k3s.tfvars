@@ -57,3 +57,15 @@ redis_tenants = {
 # One Valkey pod per worker (three here, two on mk4): losing a whole worker leaves two of three Sentinels, a majority,
 # so a replica takes over on its own. mk4 keeps the default 2, where that needs a hand-run `sentinel failover`.
 redis_replicas = 3
+
+# PostgreSQL (instances and PgBouncer) on the OCI Arm node (oci-k3s/), on its own block volume, two instances there.
+# Off until the move: uncomment at step 3 of "Move PostgreSQL to OCI" in oci-k3s/README.md, which streams the data to
+# new instances on OCI before the primary switches over. Applied earlier, it would leave an instance Pending (its data
+# is on a Contabo worker), and a plan stops while no node carries the label. One node gives no node-level redundancy:
+# the R2 backups stay the safety net.
+# postgres_placement = {
+#   node_selector = { "node.jithendar.com/provider" = "oci" }
+#   # The OCI node's taint (oci-k3s/terraform/oci.auto.tfvars) keeps every other pod off it.
+#   tolerations = [{ key = "node.jithendar.com/dedicated" }]
+#   instances   = 2
+# }

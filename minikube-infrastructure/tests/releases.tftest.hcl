@@ -881,3 +881,69 @@ run "no_metrics_server_where_k3s_runs_its_own" {
     error_message = "Without metrics_server (k3s's own runs), Terraform installs none."
   }
 }
+
+# PostgreSQL pinned to the OCI node (vars/contabo-k3s.tfvars): instances and PgBouncer get the nodeSelector and the
+# toleration, and the file's other pooler settings stay.
+run "postgres_placement" {
+  command = plan
+
+  variables {
+    postgres_placement = {
+      node_selector = { "node.jithendar.com/provider" = "oci" }
+      tolerations   = [{ key = "node.jithendar.com/dedicated" }]
+      instances     = 1
+    }
+  }
+
+  override_data {
+    target = data.kubernetes_nodes.postgres[0]
+    values = { nodes = [{ metadata = [{ name = "oci-1" }] }] }
+  }
+
+  assert {
+    condition = (
+      yamldecode(helm_release.postgres_cluster.values[3]).cluster.instances == 1 &&
+      yamldecode(helm_release.postgres_cluster.values[3]).cluster.affinity.nodeSelector["node.jithendar.com/provider"] == "oci" &&
+      yamldecode(helm_release.postgres_cluster.values[3]).cluster.affinity.podAntiAffinityType == "preferred" &&
+      yamldecode(helm_release.postgres_cluster.values[3]).cluster.affinity.tolerations == [{ key = "node.jithendar.com/dedicated", operator = "Exists" }]
+    )
+    error_message = "The Cluster's instances must get the placement's nodeSelector, tolerations and instance count."
+  }
+
+  assert {
+    condition = (
+      yamldecode(helm_release.postgres_cluster.values[3]).poolers[0].template.spec.nodeSelector["node.jithendar.com/provider"] == "oci" &&
+      yamldecode(helm_release.postgres_cluster.values[3]).poolers[0].poolMode == "session" &&
+      length(yamldecode(helm_release.postgres_cluster.values[3]).poolers[0].template.spec.containers) == 1
+    )
+    error_message = "PgBouncer must follow PostgreSQL to its nodes and keep cluster.yaml's pooler settings."
+  }
+}
+
+# No node carries the labels: the plan stops before the instances would wait Pending.
+run "postgres_placement_without_nodes" {
+  command = plan
+
+  variables {
+    postgres_placement = {
+      node_selector = { "node.jithendar.com/provider" = "oci" }
+      instances     = 1
+    }
+  }
+
+  override_data {
+    target = data.kubernetes_nodes.postgres[0]
+    values = { nodes = [] }
+  }
+
+  expect_failures = [helm_release.postgres_cluster]
+}
+
+run "postgres_placement_default" {
+  command = plan
+
+  assert {
+    condition     = helm_release.postgres_cluster.values[3] == "{}" && length(data.kubernetes_nodes.postgres) == 0
+    error_message = "Without postgres_placement, PostgreSQL keeps cluster.yaml's placement."
+  }
+}

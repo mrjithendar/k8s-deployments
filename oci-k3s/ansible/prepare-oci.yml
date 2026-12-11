@@ -1,0 +1,154 @@
+# The OCI nodes, before WireGuard and k3s: SSH, Oracle's firewall rules and the data volume. Run from
+# ../../contabo-k3s/ansible with both inventories (../apply.sh).
+- name: Prepare the OCI nodes
+  hosts: oci
+  become: true
+  gather_facts: false
+  vars_files:
+    - vars/wireguard.yml
+  vars:
+    local_path_dir: /var/local-path-provisioner
+  handlers:
+    - name: Reload SSH
+      ansible.builtin.service:
+        name: ssh
+        state: reloaded
+  tasks:
+    - name: Wait for a new instance to accept SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 600
+
+    - name: Turn off SSH password login
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/00-keys-only.conf
+        content: |
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+        mode: "0644"
+      notify: Reload SSH
+
+    - name: Let apt wait for the package lock
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/90-lock-timeout
+        content: |
+          DPkg::Lock::Timeout "600";
+        mode: "0644"
+
+    # Oracle's Ubuntu images come with iptables rules (/etc/iptables/rules.v4, loaded at boot) that reject every new
+    # connection but SSH, and every forwarded packet: pods could not talk to anything. The OCI security list
+    # (../terraform/network.tf) is the firewall in front of the node; here WireGuard, everything that comes through it
+    # (the other nodes) and the pod and service networks are let in, and forwarding is left to k3s.
+    - name: Read Oracle's saved firewall rules
+      ansible.builtin.slurp:
+        src: /etc/iptables/rules.v4
+      register: saved_rules
+      failed_when: false
+
+    - name: Let WireGuard and the cluster in, in the saved rules
+      ansible.builtin.lineinfile:
+        path: /etc/iptables/rules.v4
+        line: "{{ item }}"
+        insertbefore: '^-A INPUT -j REJECT'
+      loop:
+        - "-A INPUT -p udp -m udp --dport {{ wg_port }} -j ACCEPT"
+        - "-A INPUT -i {{ wg_interface }} -j ACCEPT"
+        - "-A INPUT -s {{ k3s_cidrs[0] }} -j ACCEPT"
+        - "-A INPUT -s {{ k3s_cidrs[1] }} -j ACCEPT"
+      when: "'-A INPUT -j REJECT' in (saved_rules.content | default('') | b64decode)"
+
+    - name: Stop rejecting forwarded packets, in the saved rules
+      ansible.builtin.lineinfile:
+        path: /etc/iptables/rules.v4
+        regexp: '^-A FORWARD -j REJECT'
+        state: absent
+      when: saved_rules.content is defined
+
+    - name: Let WireGuard and the cluster in, now
+      ansible.builtin.iptables:
+        chain: INPUT
+        action: insert
+        protocol: "{{ item.protocol | default(omit) }}"
+        destination_port: "{{ item.port | default(omit) }}"
+        in_interface: "{{ item.interface | default(omit) }}"
+        source: "{{ item.source | default(omit) }}"
+        jump: ACCEPT
+      loop:
+        - { protocol: udp, port: "{{ wg_port }}" }
+        - { interface: "{{ wg_interface }}" }
+        - { source: "{{ k3s_cidrs[0] }}" }
+        - { source: "{{ k3s_cidrs[1] }}" }
+
+    - name: Stop rejecting forwarded packets, now
+      ansible.builtin.iptables:
+        chain: FORWARD
+        jump: REJECT
+        reject_with: icmp-host-prohibited
+        state: absent
+
+    # The data volume (data_device, ../terraform/instances.tf) holds local-path's volumes, PostgreSQL's among them.
+    # Formatted only when it has no file system yet: a volume that comes back to a rebuilt instance keeps its data.
+    - name: Data volume
+      when: data_device | default('') | length > 0
+      block:
+        - name: Wait for the volume
+          ansible.builtin.wait_for:
+            path: "{{ data_device }}"
+            timeout: 300
+
+        - name: Give it a file system if it has none
+          community.general.filesystem:
+            dev: "{{ data_device }}"
+            fstype: ext4
+            opts: -L local-path
+
+        - name: Look at the folder before mounting
+          ansible.builtin.shell: |
+            set -e
+            if findmnt -n "{{ local_path_dir }}" >/dev/null; then echo mounted
+            elif [ -n "$(ls -A "{{ local_path_dir }}" 2>/dev/null)" ]; then echo not-empty
+            else echo empty; fi
+          args:
+            executable: /bin/bash
+          register: folder
+          changed_when: false
+
+        - name: Refuse to hide volumes already on the boot volume
+          ansible.builtin.assert:
+            that: folder.stdout != 'not-empty'
+            fail_msg: >-
+              {{ local_path_dir }} already holds volumes on the boot volume. Move them onto the data volume first
+              (../README.md, Data volume), or the mount would hide them.
+
+        - name: Read the volume's UUID
+          ansible.builtin.command: blkid -o value -s UUID {{ data_device }}
+          register: uuid
+          changed_when: false
+
+        - name: Mount it where local-path keeps volumes
+          ansible.posix.mount:
+            path: "{{ local_path_dir }}"
+            src: UUID={{ uuid.stdout }}
+            fstype: ext4
+            opts: defaults,nofail
+            state: mounted
+
+        # Without the volume, k3s would not start rather than give PostgreSQL an empty folder on the boot volume.
+        - name: Make k3s's drop-in folder
+          ansible.builtin.file:
+            path: /etc/systemd/system/k3s-agent.service.d
+            state: directory
+            mode: "0755"
+
+        - name: Start k3s only with the volume mounted
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/k3s-agent.service.d/10-local-path-volume.conf
+            content: |
+              [Unit]
+              RequiresMountsFor={{ local_path_dir }}
+            mode: "0644"
+          register: dropin
+
+        - name: Reload systemd
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+          when: dropin is changed

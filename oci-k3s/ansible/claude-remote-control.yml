@@ -1,0 +1,60 @@
+# Claude Code on the OCI nodes, as a Remote Control session that you open from claude.ai or the Claude app: user
+# claude, folder /home/claude/work, systemd service claude-remote-control (always restarted). It cannot sign itself in:
+# once per node, sign in by hand (../README.md, Claude Remote Control); until then the service retries every minute.
+# The claude user has no sudo and no access to the cluster.
+- name: Claude Remote Control
+  hosts: oci
+  become: true
+  gather_facts: false
+  vars:
+    claude_user: claude
+    claude_home: /home/claude
+  handlers:
+    - name: Restart Claude Remote Control
+      ansible.builtin.systemd_service:
+        name: claude-remote-control
+        state: restarted
+        daemon_reload: true
+  tasks:
+    - name: Install what Claude Code uses
+      ansible.builtin.apt:
+        name: [curl, git, ripgrep, util-linux]
+        lock_timeout: 600
+
+    - name: Add the claude user
+      ansible.builtin.user:
+        name: "{{ claude_user }}"
+        home: "{{ claude_home }}"
+        shell: /bin/bash
+
+    - name: Make the working folder
+      ansible.builtin.file:
+        path: "{{ claude_home }}/work"
+        state: directory
+        owner: "{{ claude_user }}"
+        group: "{{ claude_user }}"
+        mode: "0755"
+
+    # Anthropic's installer, stable channel, into ~/.local/bin; Claude Code then updates itself.
+    - name: Install Claude Code, once
+      ansible.builtin.shell: curl -fsSL https://claude.ai/install.sh | bash -s stable
+      args:
+        executable: /bin/bash
+        creates: "{{ claude_home }}/.local/bin/claude"
+      become_user: "{{ claude_user }}"
+      environment:
+        HOME: "{{ claude_home }}"
+
+    - name: Write the service
+      ansible.builtin.template:
+        src: templates/claude-remote-control.service.j2
+        dest: /etc/systemd/system/claude-remote-control.service
+        mode: "0644"
+      notify: Restart Claude Remote Control
+
+    - name: Start it now and at boot
+      ansible.builtin.systemd_service:
+        name: claude-remote-control
+        state: started
+        enabled: true
+        daemon_reload: true

@@ -1,0 +1,106 @@
+# The WireGuard link (wg-k3s) between every OCI node and every Contabo k3s node, so that an OCI node reaches the
+# Contabo nodes on their private addresses: its k3s address is its WireGuard address (wireguard_ip), and flannel's
+# VXLAN runs inside the link. Each node makes its own key (/etc/wireguard/wg-k3s.key, which never leaves it); only
+# public keys go into the configurations. Run from ../../contabo-k3s/ansible with both inventories (../apply.sh), again
+# whenever a Contabo node is added, replaced or reinstalled.
+#
+#   Contabo node   no address of its own on the link: a route to the OCI nodes' addresses through it, from its private
+#                  address, and one peer per OCI node.
+#   OCI node       its wireguard_ip, a peer per Contabo node (allowed: that node's private address) and per other OCI
+#                  node.
+- name: The inventory has what the link needs
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - vars/wireguard.yml
+  tasks:
+    - name: Check the groups and addresses
+      ansible.builtin.assert:
+        that:
+          - wg_oci_hosts | length > 0
+          - groups['server'] | default([]) | length == 1
+          - wg_contabo_hosts | map('extract', hostvars) | map(attribute='private_ip', default='') | select | list | length
+            == wg_contabo_hosts | length
+        fail_msg: >-
+          Needs both inventories (the OCI nodes in group oci, the Contabo control plane in group server), and the
+          Contabo nodes in their private network (private_network = true in ../../contabo-k3s/terraform): the OCI nodes
+          reach them on their private addresses.
+
+- name: WireGuard link between the OCI and the Contabo nodes
+  hosts: k3s_cluster
+  become: true
+  gather_facts: false
+  vars_files:
+    - vars/wireguard.yml
+  vars:
+    is_oci: "{{ inventory_hostname in wg_oci_hosts }}"
+    oci_public_ips: "{{ wg_oci_hosts | map('extract', hostvars, 'ansible_host') | list }}"
+  handlers:
+    - name: Restart WireGuard
+      ansible.builtin.service:
+        name: wg-quick@{{ wg_interface }}
+        state: restarted
+  tasks:
+    - name: Install WireGuard's tools
+      ansible.builtin.apt:
+        name: wireguard-tools
+        update_cache: true
+        lock_timeout: 600
+
+    - name: Make this node's private key, once
+      ansible.builtin.shell: umask 077 && wg genkey > /etc/wireguard/{{ wg_interface }}.key
+      args:
+        creates: /etc/wireguard/{{ wg_interface }}.key
+
+    - name: Read its public key
+      ansible.builtin.shell: wg pubkey < /etc/wireguard/{{ wg_interface }}.key
+      register: public_key
+      changed_when: false
+
+    - name: Write the link's configuration
+      ansible.builtin.template:
+        src: templates/wg-k3s.conf.j2
+        dest: /etc/wireguard/{{ wg_interface }}.conf
+        mode: "0600"
+      notify: Restart WireGuard
+
+    - name: Start the link now and at boot
+      ansible.builtin.service:
+        name: wg-quick@{{ wg_interface }}
+        state: started
+        enabled: true
+
+    # The Contabo nodes' firewall (ufw, ../../contabo-k3s/ansible/prepare.yml, which leaves these rules alone): the
+    # link's port from the OCI nodes, and everything that comes through the link.
+    - name: Contabo firewall
+      when: not is_oci
+      block:
+        - name: Allow the link from the OCI nodes
+          community.general.ufw:
+            rule: allow
+            port: "{{ wg_port }}"
+            proto: udp
+            from_ip: "{{ item }}"
+          loop: "{{ oci_public_ips }}"
+
+        - name: Allow what comes through the link
+          community.general.ufw:
+            rule: allow
+            direction: in
+            interface: "{{ wg_interface }}"
+            from_ip: "{{ wg_cidr }}"
+
+        - name: List the firewall rules
+          ansible.builtin.command: ufw show added
+          register: added
+          changed_when: false
+
+        # An OCI node that is gone (its address goes to someone else).
+        - name: Delete the link's rules for addresses no longer in it
+          ansible.builtin.command: "ufw delete {{ item }}"
+          loop: >-
+            {{ added.stdout_lines | map('regex_replace', '^ufw ', '')
+               | select('match', '^allow from \S+ to any port ' ~ wg_port ~ ' proto udp$')
+               | reject('in', oci_public_ips | map('regex_replace', '^(.*)$', 'allow from \1 to any port ' ~ wg_port ~ ' proto udp') | list)
+               | list }}
+          changed_when: true

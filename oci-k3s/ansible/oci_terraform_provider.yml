@@ -1,0 +1,7 @@
+# Dynamic inventory: the ansible_host resources in ../terraform's state (inventory.tf): the OCI nodes, in groups agent
+# and oci. Always used together with the Contabo cluster's inventory, from ../../contabo-k3s/ansible (../apply.sh):
+#   cd contabo-k3s/ansible
+#   ansible-playbook -i terraform_provider.yml -i ../../oci-k3s/ansible/oci_terraform_provider.yml <playbook>
+# project_path is relative to that directory. The plugin only accepts a file whose name ends in terraform_provider.yml.
+plugin: cloud.terraform.terraform_provider
+project_path: ../../oci-k3s/terraform

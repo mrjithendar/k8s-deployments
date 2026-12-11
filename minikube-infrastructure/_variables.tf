@@ -176,6 +176,36 @@ variable "postgres_backups" {
   }
 }
 
+variable "postgres_placement" {
+  description = "Which nodes run PostgreSQL (postgres.tf): the Cluster's instances and its PgBouncer pods get this nodeSelector and these tolerations. null = any node, one instance per node (deploy/minikube/postgres/cluster.yaml). On the Contabo cluster: the OCI Arm node (oci-k3s/README.md, \"Move PostgreSQL to OCI\" says how to move a running cluster there)."
+  type = object({
+    node_selector = map(string)
+    tolerations = optional(list(object({
+      key      = string
+      operator = optional(string, "Exists")
+      value    = optional(string)
+      effect   = optional(string)
+    })), [])
+    # 1 on a single node. 2 while moving: both may run on the same node (anti_affinity "preferred").
+    instances     = number
+    anti_affinity = optional(string, "preferred")
+  })
+  default = null
+
+  validation {
+    condition     = var.postgres_placement == null || try(length(var.postgres_placement.node_selector) > 0, false)
+    error_message = "node_selector needs at least one label."
+  }
+  validation {
+    condition     = var.postgres_placement == null || try(var.postgres_placement.instances >= 1 && var.postgres_placement.instances <= 3, false)
+    error_message = "instances is 1, 2 or 3."
+  }
+  validation {
+    condition     = var.postgres_placement == null || try(contains(["preferred", "required"], var.postgres_placement.anti_affinity), false)
+    error_message = "anti_affinity is \"preferred\" or \"required\"."
+  }
+}
+
 variable "tempo" {
   description = "Grafana Tempo in place of Jaeger (tempo.tf, deploy/minikube/observability/tempo/README.md): every span the OpenTelemetry Collector accepts is written to a private Cloudflare R2 bucket and kept for retention; Grafana's Tempo data source reads it. null = Jaeger as before (in memory, the newest 5000 traces, lost on restart). The keys are not here: scripts/tempo/r2-secret.sh puts them in Secret observability/tempo-r2, which must exist first."
   type = object({

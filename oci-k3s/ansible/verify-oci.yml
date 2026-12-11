@@ -1,0 +1,23 @@
+# After the join: every OCI node is a Ready node of the cluster, with the label that keeps the Contabo reconcile from
+# draining it.
+- name: The OCI nodes are in the cluster
+  hosts: server
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Wait for them to be Ready
+      ansible.builtin.command: k3s kubectl wait --for=condition=Ready node/{{ item }} --timeout=60s
+      loop: "{{ groups['oci'] }}"
+      register: ready
+      until: ready.rc == 0
+      retries: 5
+      delay: 15
+      changed_when: false
+
+    - name: Read their provider label
+      ansible.builtin.command: >-
+        k3s kubectl get node {{ item }} -o jsonpath={.metadata.labels.node\.jithendar\.com/provider}
+      loop: "{{ groups['oci'] }}"
+      register: label
+      changed_when: false
+      failed_when: label.stdout != 'oci'

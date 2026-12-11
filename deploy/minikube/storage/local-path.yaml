@@ -22,6 +22,14 @@ nodePathMap:
     paths:
       - /var/local-path-provisioner
 
+# The helper pod that makes and deletes a volume's folder runs on the volume's node, so it tolerates the taint of a
+# dedicated node (oci-k3s: the OCI node that holds PostgreSQL).
+configmap:
+  helperPod:
+    tolerations:
+      - key: node.jithendar.com/dedicated
+        operator: Exists
+
 image:
   pullPolicy: Always
 helperImage:

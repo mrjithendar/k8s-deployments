@@ -21,9 +21,10 @@
         ansible_host: "{{ current_addresses[inventory_hostname] }}"
       when: inventory_hostname in (current_addresses | default({}))
 
+    # Not the OCI nodes (../../oci-k3s): they are not in the Contabo account, and ../../oci-k3s/apply.sh owns them.
     - name: List the cluster's workers
       ansible.builtin.command: >-
-        k3s kubectl get nodes -l '!node-role.kubernetes.io/control-plane'
+        k3s kubectl get nodes -l '!node-role.kubernetes.io/control-plane,node.jithendar.com/provider!=oci'
         -o jsonpath='{.items[*].metadata.name}'
       register: workers
       changed_when: false

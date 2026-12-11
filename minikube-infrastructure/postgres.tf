@@ -156,6 +156,40 @@ locals {
   }
 }
 
+# var.postgres_placement: the instances and PgBouncer on chosen nodes. poolers is a list, which Helm replaces rather
+# than merges, so the file's poolers are copied with the nodeSelector and tolerations added.
+locals {
+  postgres_file        = yamldecode(file("${local.minikube}/postgres/cluster.yaml"))
+  postgres_tolerations = [for t in try(var.postgres_placement.tolerations, []) : { for k, v in t : k => v if v != null }]
+  # YAML, so that both answers have one type.
+  postgres_placement_values = var.postgres_placement == null ? "{}" : yamlencode({
+    cluster = {
+      instances = var.postgres_placement.instances
+      affinity = {
+        nodeSelector        = var.postgres_placement.node_selector
+        tolerations         = local.postgres_tolerations
+        podAntiAffinityType = var.postgres_placement.anti_affinity
+      }
+    }
+    poolers = [for pooler in local.postgres_file.poolers : merge(pooler, {
+      template = merge(pooler.template, {
+        spec = merge(pooler.template.spec, {
+          nodeSelector = var.postgres_placement.node_selector
+          tolerations  = local.postgres_tolerations
+        })
+      })
+    })]
+  })
+}
+
+# Placement on nodes that do not exist leaves the instances Pending: the plan stops instead.
+data "kubernetes_nodes" "postgres" {
+  count = var.postgres_placement == null ? 0 : 1
+  metadata {
+    labels = var.postgres_placement.node_selector
+  }
+}
+
 # The Cluster, its Pooler, PodDisruptionBudget, and one Database object per application. Helm only waits for the
 # objects to be accepted; the operator then runs initdb on the first instance and clones the replicas from it (a few
 # minutes on first install):
@@ -173,6 +207,7 @@ resource "helm_release" "postgres_cluster" {
     file("${local.minikube}/postgres/cluster.yaml"),
     yamlencode(local.postgres_tenants),
     yamlencode(local.postgres_backup_values),
+    local.postgres_placement_values,
   ]
 
   wait    = true
@@ -184,6 +219,10 @@ resource "helm_release" "postgres_cluster" {
     precondition {
       condition     = var.postgres_backups == null || nonsensitive(contains(keys(try(data.kubernetes_secret_v1.postgres_backup[0].data, {})), "ACCESS_SECRET_KEY"))
       error_message = "var.postgres_backups is set but Secret postgres-db/postgres-backup-r2 is missing: run scripts/postgres/backup-secret.sh first."
+    }
+    precondition {
+      condition     = var.postgres_placement == null || length(try(data.kubernetes_nodes.postgres[0].nodes, [])) > 0
+      error_message = "var.postgres_placement names nodes the cluster does not have (no node carries its node_selector labels): join them first (oci-k3s/README.md)."
     }
   }
 

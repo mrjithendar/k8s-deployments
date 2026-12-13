@@ -47,8 +47,11 @@ spec:
             - sh
             - -ec
             - |
-              chown -R 65534:65534 /prometheus-data
-              chmod -R u+rwX /prometheus-data
+              # Only the first time: a recursive walk over every TSDB block slows each restart (see loki-deployment.yaml).
+              if [ "$(stat -c %u:%g /prometheus-data)" != 65534:65534 ]; then
+                chown -R 65534:65534 /prometheus-data
+                chmod -R u+rwX /prometheus-data
+              fi
           securityContext:
             runAsNonRoot: false
             runAsUser: 0

@@ -77,7 +77,8 @@ spec:
         command:
         - sh
         - -ec
-        - chown -R 473:473 /data
+        # Only the first time (see loki-deployment.yaml).
+        - '[ "$(stat -c %u:%g /data)" = 473:473 ] || chown -R 473:473 /data'
         securityContext:
           runAsUser: 0
           runAsNonRoot: false

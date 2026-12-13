@@ -45,6 +45,20 @@ extraScrapeConfigs:
     relabel_configs:
       - target_label: service
         replacement: seo-agent
+  # The lab's tool cache (moks-cms seo-agent app/tool_cache.py, KAN-95): GET /metrics counts files served from the
+  # cache / R2 / a fresh download, refused and failed requests, prefetch failures and skipped files. Headless Service
+  # lab-tool-cache-metrics and NetworkPolicy lab-tool-cache in jithendar.com kubernetes/seo-agent-45-lab-tool-cache.yaml.
+  # KEDA scales the cache to zero when idle: then the name resolves to nothing and there is simply no target.
+  # Dashboard: Jithendar.com · Lab sandbox.
+  - job_name: lab-tool-cache
+    metrics_path: /metrics
+    dns_sd_configs:
+      - names: ["lab-tool-cache-metrics.jithendar.svc.cluster.local"]
+        type: A
+        port: 8080
+    relabel_configs:
+      - target_label: service
+        replacement: lab-tool-cache
   # Shared Hybrid RAG API (mrjithendar/moks-rag, namespace rag): retrieval and ingest latency by stage, zero-hit
   # searches, LLM tokens by service/model/purpose, upstream errors, which index version each collection serves.
   # /metrics on rag-api's own port 9464 (never routed by the edge) through the headless Service rag-api-metrics:

@@ -74,6 +74,10 @@ ADMIN_CIDRS='' play prepare.yml
 expect 'no ADMIN_CIDRS' "${nodes[@]}" 'allow 22/tcp' 'allow 9999/tcp' 'allow 6443/tcp'
 
 sudo /usr/sbin/sshd -T | grep -qx 'passwordauthentication no' || { echo "SSH still allows passwords." >&2; exit 1; }
+for key in all default; do
+  [[ "$(sysctl -n "net.ipv6.conf.$key.disable_ipv6")" == 1 ]] || { echo "IPv6 is still on ($key) on a k3s node." >&2; exit 1; }
+done
+grep -qx 'net.ipv6.conf.all.disable_ipv6=1' /etc/sysctl.d/90-node-ipv6.conf || { echo "The IPv6 setting is not kept across reboots." >&2; exit 1; }
 
 # The same machine as the HAProxy server: the cluster's rules go, 80 and 443 open, HAProxy sends to both workers.
 inventory lb 192.0.2.2 192.0.2.3

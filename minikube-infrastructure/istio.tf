@@ -6,7 +6,7 @@ resource "helm_release" "istio_base" {
   name             = "istio-base"
   namespace        = "istio-system"
   create_namespace = true
-  repository       = "https://istio-release.storage.googleapis.com/charts"
+  repository       = "oci://gcr.io/istio-release/charts" # GCS chart repo returns 403 since 2026-12-13
   chart            = "base"
   version          = "1.30.7"
 
@@ -20,7 +20,7 @@ resource "helm_release" "istio_base" {
 resource "helm_release" "istio_cni" {
   name       = "istio-cni"
   namespace  = "istio-system"
-  repository = "https://istio-release.storage.googleapis.com/charts"
+  repository = "oci://gcr.io/istio-release/charts" # GCS chart repo returns 403 since 2026-12-13
   chart      = "cni"
   version    = "1.30.7"
   values     = [file("${local.minikube}/istio/cni.yaml")]
@@ -34,7 +34,7 @@ resource "helm_release" "istio_cni" {
 resource "helm_release" "istiod" {
   name       = "istiod"
   namespace  = "istio-system"
-  repository = "https://istio-release.storage.googleapis.com/charts"
+  repository = "oci://gcr.io/istio-release/charts" # GCS chart repo returns 403 since 2026-12-13
   chart      = "istiod"
   version    = "1.30.7"
   values     = [file("${local.minikube}/istio/istiod.yaml")]
@@ -53,7 +53,7 @@ resource "helm_release" "istio_ingressgateway" {
   name             = "istio-ingressgateway"
   namespace        = "istio-ingress"
   create_namespace = true
-  repository       = "https://istio-release.storage.googleapis.com/charts"
+  repository       = "oci://gcr.io/istio-release/charts" # GCS chart repo returns 403 since 2026-12-13
   chart            = "gateway"
   version          = "1.30.7"
   values           = [for f in var.ingressgateway_values_files : file("${local.minikube}/istio/${f}")]

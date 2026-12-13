@@ -51,6 +51,18 @@
           DPkg::Lock::Timeout "600";
         mode: "0644"
 
+    # k3s nodes only (group_vars/k3s_cluster.yml node_ipv6). Applied at once; no restart needed.
+    - name: Turn IPv6 on or off on a k3s node
+      ansible.posix.sysctl:
+        name: "{{ item }}"
+        value: "{{ '0' if node_ipv6 | default(true) | bool else '1' }}"
+        sysctl_file: /etc/sysctl.d/90-node-ipv6.conf
+        reload: true
+      loop:
+        - net.ipv6.conf.all.disable_ipv6
+        - net.ipv6.conf.default.disable_ipv6
+      when: inventory_hostname in groups['k3s_cluster'] | default([])
+
     - name: Install ufw
       ansible.builtin.apt:
         name: ufw

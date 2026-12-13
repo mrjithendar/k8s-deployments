@@ -17,3 +17,10 @@ admin_cidrs: >-
   {{ (lookup('ansible.builtin.env', 'ADMIN_CIDRS') | default('0.0.0.0/0', true))
      | regex_replace('\s', '') | split(',') | select | list }}
 # ssh_cidrs is in all.yml: the HAProxy server needs it too.
+
+# prepare.yml: false turns IPv6 off on the nodes (sysctl, kept across reboots; loopback keeps ::1). The cluster runs
+# on IPv4 only (node addresses, flannel, Cloudflare A records), but the nodes still reached the internet over IPv6:
+# image pulls from GHCR's blob host (pkg-containers.githubusercontent.com) were reset mid-download over IPv6 on
+# worker-2 ("read tcp [2a02:...]->[2606:50c0:...]:443: connection reset by peer"), so releases timed out (KAN-22).
+# containerd is a Go program: it does not read /etc/gai.conf, so preferring IPv4 there would change nothing.
+node_ipv6: false

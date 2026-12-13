@@ -73,7 +73,9 @@ spec:
         command:
         - sh
         - -ec
-        - chown -R 10001:10001 /data
+        # Only the first time: a recursive chown walks every chunk file and held Loki in Init for 10+ minutes
+        # on each restart. Files Loki writes are already 10001-owned, so a right-owned top folder means done.
+        - '[ "$(stat -c %u:%g /data)" = 10001:10001 ] || chown -R 10001:10001 /data'
         securityContext:
           runAsUser: 0
           runAsNonRoot: false

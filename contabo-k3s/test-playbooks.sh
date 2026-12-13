@@ -78,6 +78,8 @@ for key in all default; do
   [[ "$(sysctl -n "net.ipv6.conf.$key.disable_ipv6")" == 1 ]] || { echo "IPv6 is still on ($key) on a k3s node." >&2; exit 1; }
 done
 grep -qx 'net.ipv6.conf.all.disable_ipv6=1' /etc/sysctl.d/90-node-ipv6.conf || { echo "The IPv6 setting is not kept across reboots." >&2; exit 1; }
+grep -qx 'IPV6=no' /etc/default/ufw || { echo "ufw still manages IPv6 on a node with IPv6 off." >&2; exit 1; }
+sudo ufw status verbose >/dev/null || { echo "ufw status fails on a k3s node." >&2; exit 1; }
 clamps() { sudo iptables -t mangle -S POSTROUTING | grep -c -e '--comment node-mss-clamp' || true; }
 sudo iptables -t mangle -S POSTROUTING | grep -q -e '--set-mss 1360' || { echo "No MSS clamp on a k3s node." >&2; exit 1; }
 systemctl is-enabled --quiet node-mss-clamp || { echo "The MSS clamp is not kept across reboots." >&2; exit 1; }

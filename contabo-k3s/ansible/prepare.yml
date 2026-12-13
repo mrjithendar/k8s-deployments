@@ -137,6 +137,9 @@
         update_cache: true
         lock_timeout: 600
 
+    # k3s's network policy controller (kube-router) rewrites the whole filter table with iptables-restore whenever
+    # pods change. A ufw command that lands in between loses the chain it just made ("initcaps ... No chain/target/
+    # match by that name", "Could not load logging rules", "problem running ip6tables"), so each ufw call retries.
     - name: Allow SSH (before the firewall is enabled)
       community.general.ufw:
         rule: allow
@@ -144,6 +147,10 @@
         proto: tcp
         from_ip: "{{ item }}"
       loop: "{{ ssh_cidrs }}"
+      register: ufw_run
+      until: ufw_run is succeeded
+      retries: 5
+      delay: 5
 
     - name: Allow the Kubernetes API from the administrators
       community.general.ufw:
@@ -152,18 +159,30 @@
         proto: tcp
         from_ip: "{{ item }}"
       loop: "{{ api_cidrs }}"
+      register: ufw_run
+      until: ufw_run is succeeded
+      retries: 5
+      delay: 5
 
     - name: Allow everything from the other nodes (API, kubelet, flannel's VXLAN or WireGuard)
       community.general.ufw:
         rule: allow
         from_ip: "{{ item }}"
       loop: "{{ node_ips }}"
+      register: ufw_run
+      until: ufw_run is succeeded
+      retries: 5
+      delay: 5
 
     - name: Allow pod and service traffic
       community.general.ufw:
         rule: allow
         from_ip: "{{ item }}"
       loop: "{{ cluster_cidrs }}"
+      register: ufw_run
+      until: ufw_run is succeeded
+      retries: 5
+      delay: 5
 
     - name: Allow HTTP and HTTPS
       community.general.ufw:
@@ -172,12 +191,20 @@
         proto: tcp
         from_ip: "{{ item.1 }}"
       loop: "{{ ['80', '443'] | product(web_cidrs) | list }}"
+      register: ufw_run
+      until: ufw_run is succeeded
+      retries: 5
+      delay: 5
 
     - name: Deny other incoming traffic and enable the firewall
       community.general.ufw:
         state: enabled
         default: deny
         direction: incoming
+      register: ufw_run
+      until: ufw_run is succeeded
+      retries: 5
+      delay: 5
 
     - name: List the firewall rules
       ansible.builtin.command: ufw show added
@@ -193,6 +220,10 @@
            | select('match', '^allow (from \S+|from \S+ to any port (22|80|443|6443) proto tcp|(22|80|443|6443)/tcp)$')
            | reject('in', wanted_nodes + wanted_ssh + wanted_api + wanted_web) | list }}
       changed_when: true
+      register: ufw_run
+      until: ufw_run is succeeded
+      retries: 5
+      delay: 5
       vars:
         wanted_nodes: "{{ (node_ips + cluster_cidrs) | map('regex_replace', '^', 'allow from ') | list }}"
         wanted_ssh: >-

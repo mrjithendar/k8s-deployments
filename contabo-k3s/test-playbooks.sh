@@ -78,6 +78,15 @@ for key in all default; do
   [[ "$(sysctl -n "net.ipv6.conf.$key.disable_ipv6")" == 1 ]] || { echo "IPv6 is still on ($key) on a k3s node." >&2; exit 1; }
 done
 grep -qx 'net.ipv6.conf.all.disable_ipv6=1' /etc/sysctl.d/90-node-ipv6.conf || { echo "The IPv6 setting is not kept across reboots." >&2; exit 1; }
+clamps() { sudo iptables -t mangle -S POSTROUTING | grep -c -e '--comment node-mss-clamp' || true; }
+sudo iptables -t mangle -S POSTROUTING | grep -q -e '--set-mss 1360' || { echo "No MSS clamp on a k3s node." >&2; exit 1; }
+systemctl is-enabled --quiet node-mss-clamp || { echo "The MSS clamp is not kept across reboots." >&2; exit 1; }
+ADMIN_CIDRS='' play prepare.yml -e node_tcp_mss=1300
+[[ "$(clamps)" == 1 ]] && sudo iptables -t mangle -S POSTROUTING | grep -q -e '--set-mss 1300' \
+  || { echo "A new node_tcp_mss did not replace the old clamp." >&2; exit 1; }
+ADMIN_CIDRS='' play prepare.yml -e node_tcp_mss=
+[[ "$(clamps)" == 0 ]] || { echo "An empty node_tcp_mss left the clamp on." >&2; exit 1; }
+ADMIN_CIDRS='' play prepare.yml
 
 # The same machine as the HAProxy server: the cluster's rules go, 80 and 443 open, HAProxy sends to both workers.
 inventory lb 192.0.2.2 192.0.2.3

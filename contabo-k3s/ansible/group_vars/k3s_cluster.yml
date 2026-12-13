@@ -24,3 +24,11 @@ admin_cidrs: >-
 # worker-2 ("read tcp [2a02:...]->[2606:50c0:...]:443: connection reset by peer"), so releases timed out (KAN-22).
 # containerd is a Go program: it does not read /etc/gai.conf, so preferring IPv4 there would change nothing.
 node_ipv6: false
+
+# prepare.yml: the largest TCP segment the nodes and pods ask the other side to send (MSS clamp on every SYN leaving a
+# node, kept across reboots by node-mss-clamp.service). Empty turns the clamp off. Without it a pod (MTU 1450, so MSS
+# 1410) asks for segments that never arrive from Fastly and GitHub's CDN (pypi.org, dl.k8s.io,
+# release-assets.githubusercontent.com): the path drops packets above about 1420-1430 bytes and no "fragmentation
+# needed" comes back, so about half the TLS handshakes hung (no sidecar involved). Measured from a pod without a
+# sidecar on 2026-12-14: MSS 1410 0/12 handshakes, 1400 4/12, 1380 down to 1240 12/12. 1360 leaves a margin.
+node_tcp_mss: "1360"

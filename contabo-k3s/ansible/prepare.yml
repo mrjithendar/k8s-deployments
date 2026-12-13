@@ -26,6 +26,11 @@
       ansible.builtin.service:
         name: ssh
         state: reloaded
+    - name: Apply the MSS clamp
+      ansible.builtin.systemd_service:
+        name: node-mss-clamp
+        state: restarted
+        daemon_reload: true
   tasks:
     - name: Wait for a new server to accept SSH
       ansible.builtin.wait_for_connection:
@@ -62,6 +67,69 @@
         - net.ipv6.conf.all.disable_ipv6
         - net.ipv6.conf.default.disable_ipv6
       when: inventory_hostname in groups['k3s_cluster'] | default([])
+
+    # k3s nodes only (group_vars/k3s_cluster.yml node_tcp_mss): lowers the MSS of every TCP SYN leaving the node, the
+    # pods' (forwarded) and the node's own, so the far side never sends segments the path to Contabo drops.
+    - name: Install the MSS clamp script
+      ansible.builtin.copy:
+        dest: /usr/local/sbin/node-mss-clamp
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          # node-mss-clamp <mss>|off: replaces this script's rule in the mangle table (comment node-mss-clamp).
+          set -eu
+          while rule="$(iptables -t mangle -S POSTROUTING | grep -m1 -e '--comment node-mss-clamp')"; do
+            eval "iptables -t mangle $(printf '%s' "$rule" | sed 's/^-A /-D /')"
+          done
+          [ "$1" = off ] || iptables -t mangle -A POSTROUTING -p tcp --tcp-flags SYN,RST SYN \
+            -m comment --comment node-mss-clamp -j TCPMSS --set-mss "$1"
+      when: inventory_hostname in groups['k3s_cluster'] | default([])
+      notify: Apply the MSS clamp
+
+    - name: Install the MSS clamp service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/node-mss-clamp.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Clamp the TCP MSS of SYNs leaving this node to {{ node_tcp_mss }}
+          After=network-online.target
+          Wants=network-online.target
+          Before=k3s.service k3s-agent.service
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=true
+          ExecStart=/usr/local/sbin/node-mss-clamp {{ node_tcp_mss }}
+          ExecStop=/usr/local/sbin/node-mss-clamp off
+
+          [Install]
+          WantedBy=multi-user.target
+      when:
+        - inventory_hostname in groups['k3s_cluster'] | default([])
+        - node_tcp_mss | default('') | string | length > 0
+      notify: Apply the MSS clamp
+
+    - name: Start the MSS clamp at boot
+      ansible.builtin.systemd_service:
+        name: node-mss-clamp
+        enabled: true
+        state: started
+        daemon_reload: true
+      when:
+        - inventory_hostname in groups['k3s_cluster'] | default([])
+        - node_tcp_mss | default('') | string | length > 0
+
+    - name: Turn the MSS clamp off (node_tcp_mss empty)
+      ansible.builtin.shell: |
+        systemctl disable --now node-mss-clamp 2>/dev/null || true
+        rm -f /etc/systemd/system/node-mss-clamp.service
+        systemctl daemon-reload
+        /usr/local/sbin/node-mss-clamp off
+      changed_when: false
+      when:
+        - inventory_hostname in groups['k3s_cluster'] | default([])
+        - node_tcp_mss | default('') | string | length == 0
 
     - name: Install ufw
       ansible.builtin.apt:

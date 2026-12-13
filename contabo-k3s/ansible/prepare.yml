@@ -137,6 +137,32 @@
         update_cache: true
         lock_timeout: 600
 
+    # k3s nodes with IPv6 off (node_ipv6: false): ufw manages IPv4 only and keeps IPv6 to loopback. With IPV6=yes a
+    # ufw enable that failed half way (the race below) left the IPv4 chains loaded and the IPv6 ones gone, and every
+    # later ufw call then stopped at its status check ("problem running ip6tables"), retries or not.
+    - name: Match ufw's IPv6 handling to the node
+      ansible.builtin.lineinfile:
+        path: /etc/default/ufw
+        regexp: '^IPV6='
+        line: "IPV6={{ 'yes' if node_ipv6 | default(true) | bool else 'no' }}"
+      register: ufw_ipv6
+      when: inventory_hostname in groups['k3s_cluster'] | default([])
+
+    - name: Check that ufw's rules load
+      ansible.builtin.command: ufw status verbose
+      register: ufw_status
+      changed_when: false
+      failed_when: false
+
+    # Reloads only an enabled ufw ("Firewall not enabled (skipping reload)" otherwise).
+    - name: Reload ufw (IPv6 handling changed, or its rules are half loaded)
+      ansible.builtin.command: ufw reload
+      when: ufw_ipv6 is changed or ufw_status.rc != 0
+      register: ufw_run
+      until: ufw_run is succeeded
+      retries: 5
+      delay: 5
+
     # k3s's network policy controller (kube-router) rewrites the whole filter table with iptables-restore whenever
     # pods change. A ufw command that lands in between loses the chain it just made ("initcaps ... No chain/target/
     # match by that name", "Could not load logging rules", "problem running ip6tables"), so each ufw call retries.

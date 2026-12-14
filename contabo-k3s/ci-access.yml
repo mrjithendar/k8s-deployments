@@ -25,6 +25,9 @@ repositories:
       # ServiceAccounts flow-runner and seo-agent-manager, and the agent's Role. CI never applies them (they grant
       # identity and rights), but the deploy refuses to start until they exist.
       - kubernetes/flow-runs-10-access.yaml
+      # Namespace moks-lab for the lab's throwaway vCluster per run (moks-cms D-302, KAN-130): its ServiceAccounts and
+      # their Role, the agent's Role there, the quota, the LimitRange and the network rules.
+      - kubernetes/flow-runs-20-moks-lab.yaml
     tokens:
       CONTABO_K3S_CI_APPLY_TOKEN: jithendar/github-ci-applier
   mrjithendar/practice-programming:

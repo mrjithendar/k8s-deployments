@@ -25,7 +25,7 @@ spec:
               type: RuntimeDefault
           initContainers:
           - name: ecr-token
-            image: public.ecr.aws/aws-cli/aws-cli:2.43.3
+            image: public.ecr.aws/aws-cli/aws-cli:2.43.7
             command:
             - /bin/sh
             - -ec

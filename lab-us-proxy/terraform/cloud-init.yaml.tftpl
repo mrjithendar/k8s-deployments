@@ -1,0 +1,24 @@
+#cloud-config
+# First boot of the lab's US proxy (moks-cms D-277). Rendered by main.tf.
+package_update: true
+package_upgrade: true
+packages:
+  - squid
+  - apache2-utils
+  - unattended-upgrades
+write_files:
+  - path: /etc/squid/squid.conf
+    permissions: "0644"
+    encoding: b64
+    content: ${base64encode(squid_conf)}
+runcmd:
+  - [sh, -c, 'htpasswd -cbm /etc/squid/passwords "$0" "$1"', "${proxy_user}", "${proxy_password}"]
+  - [chown, "root:proxy", /etc/squid/passwords]
+  - [chmod, "0640", /etc/squid/passwords]
+  # Oracle's Ubuntu images reject everything but SSH in iptables: let Squid's port in (the security list still allows
+  # only the cluster's nodes), and keep the rule over reboots.
+  - [sh, -c, 'iptables -C INPUT -p tcp --dport 3128 -j ACCEPT 2>/dev/null || iptables -I INPUT 1 -p tcp --dport 3128 -j ACCEPT']
+  - [sh, -c, 'command -v netfilter-persistent >/dev/null && netfilter-persistent save || true']
+  - [systemctl, enable, --now, unattended-upgrades]
+  - [systemctl, enable, squid]
+  - [systemctl, restart, squid]

@@ -1,0 +1,161 @@
+# The cluster's nodes: the browser's requests leave from their public IPv4 addresses (k3s masquerades pod traffic),
+# so the firewall lets only them reach Squid. Read from the cluster's own state, so a new node is let in on the next run.
+data "terraform_remote_state" "cluster" {
+  backend = "s3"
+  config = {
+    bucket = "jithendardharmapuri"
+    key    = "terraform/contabo-k3s.tfstate"
+    region = "us-east-1"
+  }
+}
+
+locals {
+  node_ips = sort(distinct([for node in values(data.terraform_remote_state.cluster.outputs.nodes) : node.ipv4]))
+  name     = "lab-us-proxy"
+}
+
+# Not every availability domain offers the micro shape: use the first that does.
+data "oci_identity_availability_domains" "all" {
+  compartment_id = var.tenancy_ocid
+}
+
+data "oci_core_shapes" "in_ad" {
+  for_each            = toset(data.oci_identity_availability_domains.all.availability_domains[*].name)
+  compartment_id      = var.tenancy_ocid
+  availability_domain = each.key
+}
+
+locals {
+  ads_with_shape = [for ad, shapes in data.oci_core_shapes.in_ad : ad if contains(shapes.shapes[*].name, var.shape)]
+}
+
+data "oci_core_images" "ubuntu" {
+  compartment_id           = var.tenancy_ocid
+  operating_system         = "Canonical Ubuntu"
+  operating_system_version = "24.04"
+  shape                    = var.shape
+  sort_by                  = "TIMECREATED"
+  sort_order               = "DESC"
+}
+
+resource "oci_core_vcn" "proxy" {
+  compartment_id = var.tenancy_ocid
+  cidr_blocks    = ["10.77.0.0/24"]
+  display_name   = local.name
+}
+
+resource "oci_core_internet_gateway" "proxy" {
+  compartment_id = var.tenancy_ocid
+  vcn_id         = oci_core_vcn.proxy.id
+  display_name   = local.name
+  enabled        = true
+}
+
+resource "oci_core_route_table" "proxy" {
+  compartment_id = var.tenancy_ocid
+  vcn_id         = oci_core_vcn.proxy.id
+  display_name   = local.name
+
+  route_rules {
+    destination       = "0.0.0.0/0"
+    destination_type  = "CIDR_BLOCK"
+    network_entity_id = oci_core_internet_gateway.proxy.id
+  }
+}
+
+# In: Squid's port from the cluster's nodes only, and the ICMP that path MTU discovery needs. No SSH: the VM is set up
+# by cloud-init and replaced, never logged in to. Out: anything (websites, DNS, Ubuntu's updates).
+resource "oci_core_security_list" "proxy" {
+  compartment_id = var.tenancy_ocid
+  vcn_id         = oci_core_vcn.proxy.id
+  display_name   = local.name
+
+  dynamic "ingress_security_rules" {
+    for_each = local.node_ips
+    content {
+      protocol    = "6"
+      source      = "${ingress_security_rules.value}/32"
+      description = "Squid from a cluster node"
+      tcp_options {
+        min = 3128
+        max = 3128
+      }
+    }
+  }
+
+  ingress_security_rules {
+    protocol    = "1"
+    source      = "0.0.0.0/0"
+    description = "Path MTU discovery"
+    icmp_options {
+      type = 3
+      code = 4
+    }
+  }
+
+  egress_security_rules {
+    protocol    = "all"
+    destination = "0.0.0.0/0"
+  }
+}
+
+resource "oci_core_subnet" "proxy" {
+  compartment_id    = var.tenancy_ocid
+  vcn_id            = oci_core_vcn.proxy.id
+  cidr_block        = "10.77.0.0/24"
+  display_name      = local.name
+  route_table_id    = oci_core_route_table.proxy.id
+  security_list_ids = [oci_core_security_list.proxy.id]
+}
+
+resource "random_password" "proxy" {
+  length  = 32
+  special = false
+}
+
+resource "oci_core_instance" "proxy" {
+  compartment_id      = var.tenancy_ocid
+  availability_domain = local.ads_with_shape[0]
+  shape               = var.shape
+  display_name        = local.name
+
+  create_vnic_details {
+    subnet_id        = oci_core_subnet.proxy.id
+    assign_public_ip = true
+    display_name     = local.name
+  }
+
+  source_details {
+    source_type             = "image"
+    source_id               = data.oci_core_images.ubuntu.images[0].id
+    boot_volume_size_in_gbs = 50
+  }
+
+  # The VM reads this once, at first boot. The password is also in the state (encrypted S3) and in the cluster's
+  # Secret; OCI keeps user_data in the instance's metadata, which Squid refuses to reach (169.254.0.0/16 is denied).
+  metadata = {
+    user_data = base64encode(templatefile("${path.module}/cloud-init.yaml.tftpl", {
+      proxy_user     = var.proxy_user
+      proxy_password = random_password.proxy.result
+      squid_conf     = file("${path.module}/squid.conf")
+    }))
+  }
+
+  lifecycle {
+    # A newer Ubuntu image must not replace the VM (and change its address): unattended-upgrades patches it in place.
+    ignore_changes = [source_details[0].source_id]
+
+    precondition {
+      condition     = length(local.ads_with_shape) > 0
+      error_message = "No availability domain of this region offers ${var.shape}."
+    }
+    precondition {
+      condition     = length(data.oci_core_images.ubuntu.images) > 0
+      error_message = "No Ubuntu 24.04 image for ${var.shape} in this region."
+    }
+    precondition {
+      condition     = length(local.node_ips) > 0
+      error_message = "The cluster's state names no node addresses: nothing could use the proxy."
+    }
+  }
+}

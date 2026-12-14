@@ -11,7 +11,7 @@ with a US home region, or a paid VM in a subscribed US region. Squid:
 
 - only the cluster's nodes may connect (OCI security list, from the addresses in the cluster's Terraform state);
 - a password is required (random, in this Terraform state and in Secret `jithendar/lab-browser-proxy`);
-- websites only (ports 80 and 443); private, link-local and metadata addresses are refused;
+- any website on any port except the mail ports (25, 465, 587); private, link-local and metadata addresses are refused;
 - no cache, no `X-Forwarded-For`, no `Via`; no SSH port open (the VM is set up by cloud-init and replaced, never
   logged in to); Ubuntu security updates install themselves.
 

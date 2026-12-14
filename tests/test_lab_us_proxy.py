@@ -37,7 +37,12 @@ def test_squid_carries_websites_only_and_names_nobody():
     rules = access_rules()
     assert rules.index("deny !Safe_ports") < rules.index("allow authed")
     assert rules.index("deny CONNECT !SSL_ports") < rules.index("allow authed")
-    assert set(re.findall(r"^acl Safe_ports port (\d+)$", SQUID, re.M)) == {"80", "443"}
+    # Any website on any port (the lab browser reaches anything on the internet), but no mail ports, and the private
+    # networks stay refused.
+    assert re.findall(r"^acl Safe_ports port (.+)$", SQUID, re.M) == ["1-65535"]
+    assert re.findall(r"^acl mail_ports port (.+)$", SQUID, re.M) == ["25 465 587"]
+    assert rules.index("deny mail_ports") < rules.index("allow authed")
+    assert rules.index("deny to_private") < rules.index("allow authed")
     for line in ("forwarded_for delete", "via off", "cache deny all"):
         assert line in SQUID
 

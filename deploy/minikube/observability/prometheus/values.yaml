@@ -1,4 +1,4 @@
-image: prom/prometheus:v3.16.0
+image: prom/prometheus:v3.17.0
 storage: 5Gi
 # Minikube hostPath-backed storage may not apply fsGroup ownership automatically.
 volumePermissions:

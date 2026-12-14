@@ -26,6 +26,10 @@ on:
         type: choice
         options: [max, micro]
         default: max
+      replace_vm:
+        description: "Destroy and recreate the VM (needed once when switching size between micro and max: Oracle cannot change an AMD VM into an Arm one). New address; the Secret is rewritten."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -136,6 +140,7 @@ jobs:
           set -euo pipefail
           terraform -chdir="$TF_DIR" init -input=false -no-color | sed -u -E "$REDACT"
           flags=(); [[ "${{ inputs.action }}" == destroy ]] && flags=(-destroy)
+          [[ "${{ inputs.replace_vm }}" == true && "${{ inputs.action }}" != destroy ]] && flags+=(-replace=oci_core_instance.proxy)
           terraform -chdir="$TF_DIR" plan -input=false -no-color "${flags[@]}" -out=tfplan 2>&1 | sed -u -E "$REDACT"
 
       # The control-plane node is in the proxy's allow list, so it can check the proxy; and it is the way to the API.

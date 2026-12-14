@@ -115,7 +115,8 @@ resource "random_password" "proxy" {
 
 # Oracle cannot move a VM between hardware series (AMD E2 micro ↔ Arm A1): a change of shape replaces the VM, which
 # also takes the new shape's Ubuntu image (aarch64 or x86_64). The replacement gets a new address; the workflow then
-# writes the new Secret.
+# writes the new Secret. replace_triggered_by fires only when terraform_data.shape CHANGES, not when it is first
+# created: for a VM made before it existed, run the workflow once with replace_vm.
 resource "terraform_data" "shape" {
   input = var.shape
 }

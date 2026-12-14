@@ -208,15 +208,12 @@ jobs:
             echo "Waiting for Squid on the new VM ($i/40)"; sleep 15
           done
           [[ "$country" =~ ^[A-Z]{2}$ ]] || { echo "::error::The proxy did not answer through the control-plane node within 10 minutes"; exit 1; }
-          # The country websites see is the home region's: never Germany (the nodes' own), or the proxy is not in use.
-          case "$TF_VAR_region" in
-            us-*) want=US ;;
-            ap-hyderabad-*|ap-mumbai-*) want=IN ;;
-            *) want="" ;;
-          esac
-          if [[ -n "$want" && "$country" != "$want" ]] || [[ "$country" == DE ]]; then
-            echo "::error::Websites see the proxy in $country, not ${want:-a country other than Germany}"; exit 1
+          # Geolocation of Oracle addresses varies (a Hyderabad VM can show as US), so only Germany,
+          # the nodes' own country, fails: that means the proxy is not in use.
+          if [[ "$country" == DE ]]; then
+            echo "::error::Websites see the proxy in Germany: traffic is not going through it"; exit 1
           fi
+          echo "Websites see the proxy in: $country"
           code="$(ssh_master "curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -x '$PROXY_SERVER' http://example.com/" || true)"
           [[ "$code" == 407 ]] || { echo "::error::Without the password the proxy answered $code, not 407"; exit 1; }
           echo "Proxy answers from: $country; without the password: $code" >> "$GITHUB_STEP_SUMMARY"

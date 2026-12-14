@@ -1,18 +1,18 @@
 #cloud-config
 # First boot of the lab's US proxy (moks-cms D-277). Rendered by main.tf.
-package_update: true
-package_upgrade: true
-packages:
-  - squid
-  - apache2-utils
-  - unattended-upgrades
-  - tcpdump
+# The VM has no address of its own: it reaches the internet once Terraform moves the reserved address to it, a few
+# seconds after it starts. So the packages are installed in runcmd, after waiting for the mirror, not by cloud-init's
+# packages module, which would try once and give up.
 write_files:
   - path: /etc/squid/squid.conf
     permissions: "0644"
     encoding: b64
     content: ${base64encode(squid_conf)}
 runcmd:
+  # apt-get update can exit 0 with every mirror unreachable, so its warnings count as a failure too (15 minutes).
+  - [sh, -c, 'for i in $(seq 1 90); do apt-get update -q >/var/log/lab-apt-update.log 2>&1 && ! grep -qE "^(W|E):" /var/log/lab-apt-update.log && break; sleep 10; done']
+  # --force-confold keeps the squid.conf written above.
+  - [sh, -c, 'for i in 1 2 3 4 5; do DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o Dpkg::Options::=--force-confold squid apache2-utils unattended-upgrades tcpdump && break; sleep 20; done']
   - [sh, -c, 'htpasswd -cbm /etc/squid/passwords "$0" "$1"', "${proxy_user}", "${proxy_password}"]
   - [chown, "root:proxy", /etc/squid/passwords]
   - [chmod, "0640", /etc/squid/passwords]

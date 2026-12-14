@@ -133,8 +133,14 @@ resource "random_password" "proxy" {
 # writes the new Secret. replace_triggered_by fires only when terraform_data.shape CHANGES, not when it is first
 # created: for a VM made before it existed, run the workflow once with replace_vm.
 resource "terraform_data" "shape" {
-  # The SSH key and Squid's settings too: cloud-init writes them only at first boot, so a change needs a new VM.
-  input = { shape = var.shape, ssh_public_key = var.ssh_public_key, squid_conf = filesha256("${path.module}/squid.conf") }
+  # The SSH key, Squid's settings and the first-boot script too: cloud-init uses them only at first boot, so a change
+  # needs a new VM. The address stays (oci_core_public_ip.proxy).
+  input = {
+    shape          = var.shape
+    ssh_public_key = var.ssh_public_key
+    squid_conf     = filesha256("${path.module}/squid.conf")
+    cloud_init     = filesha256("${path.module}/cloud-init.yaml.tftpl")
+  }
 }
 
 resource "oci_core_instance" "proxy" {
@@ -151,9 +157,10 @@ resource "oci_core_instance" "proxy" {
     }
   }
 
+  # No address of its own: the reserved one below moves to each new VM, so the cluster's Secret keeps one address.
   create_vnic_details {
     subnet_id        = oci_core_subnet.proxy.id
-    assign_public_ip = true
+    assign_public_ip = false
     display_name     = local.name
   }
 
@@ -195,4 +202,24 @@ resource "oci_core_instance" "proxy" {
       error_message = "The cluster's state names no node addresses: nothing could use the proxy."
     }
   }
+}
+
+# The proxy's fixed public address (KAN-114): reserved, so it outlives the VM. A replacement VM (new shape, new
+# settings, or the workflow's repair) takes it over before the old VM goes (create_before_destroy above), and the
+# cluster's Secret never changes address. Oracle does not let a Free Tier account incur charges: if reserved addresses
+# were not free there, creating it would fail rather than bill.
+data "oci_core_vnic_attachments" "proxy" {
+  compartment_id = var.tenancy_ocid
+  instance_id    = oci_core_instance.proxy.id
+}
+
+data "oci_core_private_ips" "proxy" {
+  vnic_id = data.oci_core_vnic_attachments.proxy.vnic_attachments[0].vnic_id
+}
+
+resource "oci_core_public_ip" "proxy" {
+  compartment_id = var.tenancy_ocid
+  lifetime       = "RESERVED"
+  display_name   = local.name
+  private_ip_id  = one([for ip in data.oci_core_private_ips.proxy.private_ips : ip.id if ip.is_primary])
 }

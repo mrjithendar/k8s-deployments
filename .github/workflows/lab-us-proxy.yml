@@ -10,16 +10,24 @@ name: Lab US proxy (Oracle Cloud)
 # jithendar.com's lab-pool-browser reads it (optional until it exists). "destroy" deletes the Secret first, then the VM.
 # Run "apply" again after the cluster's nodes change: the firewall lets in the addresses in the cluster's state.
 #
+# The address is reserved (oci_core_public_ip.proxy): every new VM takes it over, so the Secret keeps one address.
+# Every 30 minutes the scheduled "check" runs the same check from the cluster; if the proxy does not answer, it makes
+# a new VM on the same address (same shape, same password) and checks again. If that fails too, the run fails and
+# GitHub's failed-run e-mail is the alert. jithendar.com's browser refuses pages without the proxy
+# (LAB_BROWSER_PROXY_REQUIRED), so a dead proxy is an error in lab runs, never a silent German address.
+#
 # Secrets of environment contabo-k3s: OCI_TENANCY_OCID, OCI_USER_OCID, OCI_FINGERPRINT, OCI_PRIVATE_KEY (the API key's
 # PEM), OCI_REGION (the tenancy's home region, such as ap-hyderabad-1) and the cluster's SSH_PRIVATE_KEY; variable MK4_TERRAFORM_ROLE_ARN for the
 # state. This repository is public: addresses are masked and every value comes from secrets.
 on:
+  schedule:
+    - cron: "*/30 * * * *"
   workflow_dispatch:
     inputs:
       action:
-        description: "plan: show the changes. apply: create or update the proxy and the cluster's Secret. destroy: remove both. diagnose: apply, then capture the proxy's traffic while the lab browser opens Google and Bing (SSH from the control-plane node only, closed again at the end)."
+        description: "plan: show the changes. apply: create or update the proxy and the cluster's Secret. check: what the schedule runs, check the proxy and replace a VM that does not answer (same address). destroy: remove both. diagnose: apply, then capture the proxy's traffic while the lab browser opens Google and Bing (SSH from the control-plane node only, closed again at the end)."
         type: choice
-        options: [plan, apply, destroy, diagnose]
+        options: [plan, apply, check, destroy, diagnose]
         default: plan
       size:
         description: "max: Always Free maximum (Arm A1, 2 OCPUs, 12 GB, 200 GB disk). micro: AMD 1/8 OCPU, 1 GB, 50 GB, when A1 answers \"Out of host capacity\". Changing it replaces the VM (new address, new Secret)."
@@ -43,7 +51,7 @@ env:
 
 jobs:
   proxy:
-    name: Lab US proxy (${{ inputs.action }})
+    name: Lab US proxy (${{ inputs.action || 'check' }})
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04-arm
     environment: contabo-k3s
@@ -56,6 +64,7 @@ jobs:
         shell: bash
     env:
       TF_IN_AUTOMATION: "1"
+      ACTION: ${{ inputs.action || 'check' }}
       TF_DIR: lab-us-proxy/terraform
       TF_VAR_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
       TF_VAR_user_ocid: ${{ secrets.OCI_USER_OCID }}
@@ -141,14 +150,28 @@ jobs:
         run: |
           set -euo pipefail
           terraform -chdir="$TF_DIR" init -input=false -no-color | sed -u -E "$REDACT"
-          flags=(); [[ "${{ inputs.action }}" == destroy ]] && flags=(-destroy)
-          [[ "${{ inputs.replace_vm }}" == true && "${{ inputs.action }}" != destroy ]] && flags+=(-replace=oci_core_instance.proxy)
-          [[ "${{ inputs.action }}" == diagnose ]] && export TF_VAR_ssh_from_master=true
+          if [[ "$ACTION" == check ]]; then
+            # The schedule has no inputs: keep the shape the VM has, for a repair.
+            shape="$(terraform -chdir="$TF_DIR" output -raw shape 2>/dev/null || true)"
+            boot="$(terraform -chdir="$TF_DIR" output -raw boot_volume_gbs 2>/dev/null || true)"
+            if [[ -z "$shape" ]]; then
+              instance="$(terraform -chdir="$TF_DIR" show -json | jq -c '.values.root_module.resources[] | select(.address == "oci_core_instance.proxy") | .values')"
+              shape="$(jq -r '.shape // empty' <<< "$instance")"
+              boot="$(jq -r '.source_details[0].boot_volume_size_in_gbs // empty' <<< "$instance")"
+            fi
+            [[ -n "$shape" && -n "$boot" ]] || { echo "::error::No proxy in the state to check: run the workflow with apply first"; exit 1; }
+            { echo "REPAIR_SHAPE=$shape"; echo "REPAIR_BOOT_GBS=$boot"; } >> "$GITHUB_ENV"
+            echo "Checking the proxy ($shape); nothing planned."
+            exit 0
+          fi
+          flags=(); [[ "$ACTION" == destroy ]] && flags=(-destroy)
+          [[ "${{ inputs.replace_vm }}" == true && "$ACTION" != destroy ]] && flags+=(-replace=oci_core_instance.proxy)
+          [[ "$ACTION" == diagnose ]] && export TF_VAR_ssh_from_master=true
           terraform -chdir="$TF_DIR" plan -input=false -no-color "${flags[@]}" -out=tfplan 2>&1 | sed -u -E "$REDACT"
 
       # The control-plane node is in the proxy's allow list, so it can check the proxy; and it is the way to the API.
       - name: Kubernetes API through SSH
-        if: inputs.action != 'plan'
+        if: env.ACTION != 'plan'
         run: |
           set -euo pipefail
           master="$(terraform -chdir="$TF_DIR" output -raw cluster_master 2>/dev/null || true)"
@@ -165,7 +188,7 @@ jobs:
           echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
 
       - name: Remove the cluster's Secret (destroy)
-        if: inputs.action == 'destroy'
+        if: env.ACTION == 'destroy'
         run: |
           set -euo pipefail
           kubectl -n jithendar delete secret lab-browser-proxy --ignore-not-found
@@ -175,13 +198,13 @@ jobs:
           echo "Secret lab-browser-proxy removed: the lab browser goes out directly again (or refuses pages, if LAB_BROWSER_PROXY_REQUIRED is on)." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Apply
-        if: inputs.action != 'plan'
+        if: env.ACTION != 'plan' && env.ACTION != 'check'
         run: |
           set -euo pipefail
           terraform -chdir="$TF_DIR" apply -input=false -no-color tfplan 2>&1 | sed -u -E "$REDACT"
 
       - name: Proxy settings
-        if: inputs.action == 'apply' || inputs.action == 'diagnose'
+        if: env.ACTION == 'apply' || env.ACTION == 'diagnose' || env.ACTION == 'check'
         run: |
           set -euo pipefail
           server="$(terraform -chdir="$TF_DIR" output -raw proxy_server)"
@@ -193,38 +216,38 @@ jobs:
           echo "VM_IP=$vm" >> "$GITHUB_ENV"
           { echo "PROXY_SERVER=$server"; echo "PROXY_USER=$user"; echo "PROXY_PASSWORD=$password"; } >> "$GITHUB_ENV"
 
-      # A new VM installs Squid at first boot (cloud-init): allow it ten minutes. The check runs on the control-plane
-      # node, which the firewall lets in; the password goes to curl on stdin, never on a command line.
+      # A new VM installs Squid at first boot (cloud-init): allow it ten minutes. lab-us-proxy/check-proxy.sh runs the
+      # check on the control-plane node, which the firewall lets in.
       - name: Check the proxy from the cluster
-        if: inputs.action == 'apply' || inputs.action == 'diagnose'
+        id: check
+        if: env.ACTION == 'apply' || env.ACTION == 'diagnose' || env.ACTION == 'check'
         run: |
           set -euo pipefail
-          ssh_master() { ssh -i ~/.ssh/k3s -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -o BatchMode=yes "root@$MASTER" "$@"; }
-          country=""
-          for i in $(seq 1 40); do
-            country="$(printf 'proxy-user = "%s:%s"\n' "$PROXY_USER" "$PROXY_PASSWORD" \
-              | ssh_master "curl -sS --max-time 15 -K - -x '$PROXY_SERVER' https://ipinfo.io/country" 2>/dev/null | tr -d '[:space:]' || true)"
-            [[ "$country" =~ ^[A-Z]{2}$ ]] && break
-            echo "Waiting for Squid on the new VM ($i/40)"; sleep 15
-          done
-          [[ "$country" =~ ^[A-Z]{2}$ ]] || { echo "::error::The proxy did not answer through the control-plane node within 10 minutes"; exit 1; }
-          # Geolocation of Oracle addresses varies (a Hyderabad VM can show as US), so only Germany,
-          # the nodes' own country, fails: that means the proxy is not in use.
-          if [[ "$country" == DE ]]; then
-            echo "::error::Websites see the proxy in Germany: traffic is not going through it"; exit 1
+          if [[ "$ACTION" == check ]]; then
+            if CHECK_LEVEL=warning bash lab-us-proxy/check-proxy.sh 3 | tee -a "$GITHUB_STEP_SUMMARY"; then
+              echo "repair=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "repair=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            bash lab-us-proxy/check-proxy.sh 40 | tee -a "$GITHUB_STEP_SUMMARY"
           fi
-          echo "Websites see the proxy in: $country"
-          # cloud-init may still restart Squid right after the first answer: wait for it again (000 = no connection).
-          for i in $(seq 1 12); do
-            code="$(ssh_master "curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -x '$PROXY_SERVER' http://example.com/" || true)"
-            [[ "$code" != 000 ]] && break
-            echo "Waiting for Squid to answer again ($i/12)"; sleep 10
-          done
-          [[ "$code" == 407 ]] || { echo "::error::Without the password the proxy answered $code, not 407"; exit 1; }
-          echo "Proxy answers from: $country; without the password: $code" >> "$GITHUB_STEP_SUMMARY"
+
+      # The scheduled check found the proxy down: a new VM (same shape, settings and password) takes over the reserved
+      # address before the old one goes; then the same check, with time for first boot. Failing here fails the run.
+      - name: Repair (new VM on the same address)
+        if: env.ACTION == 'check' && steps.check.outputs.repair == 'true'
+        run: |
+          set -euo pipefail
+          echo "::warning::The proxy did not pass the check: replacing its VM"
+          export TF_VAR_shape="$REPAIR_SHAPE" TF_VAR_boot_volume_gbs="$REPAIR_BOOT_GBS"
+          terraform -chdir="$TF_DIR" plan -input=false -no-color -replace=oci_core_instance.proxy -out=repair 2>&1 | sed -u -E "$REDACT"
+          terraform -chdir="$TF_DIR" apply -input=false -no-color repair 2>&1 | sed -u -E "$REDACT"
+          bash lab-us-proxy/check-proxy.sh 60 | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Repaired: a new VM answers on the same address." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create or update the cluster's Secret
-        if: inputs.action == 'apply' || inputs.action == 'diagnose'
+        if: env.ACTION == 'apply' || env.ACTION == 'diagnose' || env.ACTION == 'check'
         run: |
           set -euo pipefail
           kubectl -n jithendar create secret generic lab-browser-proxy \
@@ -233,9 +256,10 @@ jobs:
             --from-file=LAB_BROWSER_PROXY_PASSWORD=<(printf '%s' "$PROXY_PASSWORD") \
             --dry-run=client -o yaml \
             | kubectl label --local -f - app.kubernetes.io/part-of=jithendar-com app.kubernetes.io/managed-by=lab-us-proxy-workflow -o yaml \
-            | kubectl apply -f - >/dev/null
-          # The browser reads the Secret when its pod starts; it is usually at zero, so the next run picks it up.
-          if [[ "$(kubectl -n jithendar get deploy lab-pool-browser -o jsonpath='{.spec.replicas}')" != "0" ]]; then
+            | kubectl apply -f - | tee /tmp/secret.out >/dev/null
+          # The browser reads the Secret when its pod starts; it is usually at zero, so the next run picks it up. An
+          # unchanged Secret (the scheduled check, a repair on the same address) restarts nothing.
+          if ! grep -q unchanged /tmp/secret.out && [[ "$(kubectl -n jithendar get deploy lab-pool-browser -o jsonpath='{.spec.replicas}')" != "0" ]]; then
             kubectl -n jithendar rollout restart deploy/lab-pool-browser
           fi
           echo "Secret lab-browser-proxy: set" >> "$GITHUB_STEP_SUMMARY"

@@ -72,13 +72,29 @@ def test_the_workflow_runs_from_master_with_the_environments_secrets():
     assert job["environment"] == "contabo-k3s"
     assert WORKFLOW["permissions"] == {"contents": "read"}
     on = WORKFLOW.get("on", WORKFLOW.get(True))
-    assert list(on) == ["workflow_dispatch"]
+    assert list(on) == ["schedule", "workflow_dispatch"]
+    # The schedule has no inputs: it runs "check", never an apply or a destroy.
+    assert job["env"]["ACTION"] == "${{ inputs.action || 'check' }}"
+    steps = {s.get("name"): s for s in job["steps"]}
+    assert steps["Apply"]["if"] == "env.ACTION != 'plan' && env.ACTION != 'check'"
+    assert "env.ACTION == 'check'" in steps["Repair (new VM on the same address)"]["if"]
+    assert "-replace=oci_core_instance.proxy" in steps["Repair (new VM on the same address)"]["run"]
 
 
 def test_the_password_never_reaches_a_command_line_or_the_log():
     steps = {s.get("name"): s for s in WORKFLOW["jobs"]["proxy"]["steps"]}
-    check = steps["Check the proxy from the cluster"]["run"]
+    check = (ROOT / "lab-us-proxy" / "check-proxy.sh").read_text()
     assert '-K -' in check and "PROXY_PASSWORD" in check.split("| ssh_master")[0]
+    assert "lab-us-proxy/check-proxy.sh" in steps["Check the proxy from the cluster"]["run"]
     assert 'add-mask::$password' in steps["Proxy settings"]["run"]
     secret = steps["Create or update the cluster's Secret"]["run"]
     assert '--from-file=LAB_BROWSER_PROXY_PASSWORD=<(printf' in secret
+
+
+def test_the_address_is_reserved_and_moves_to_each_new_vm():
+    assert "assign_public_ip = false" in MAIN
+    reserved = MAIN.split('resource "oci_core_public_ip" "proxy"')[1]
+    assert 'lifetime       = "RESERVED"' in reserved
+    assert "create_before_destroy = true" in MAIN
+    outputs = (TF / "outputs.tf").read_text()
+    assert "oci_core_public_ip.proxy.ip_address" in outputs

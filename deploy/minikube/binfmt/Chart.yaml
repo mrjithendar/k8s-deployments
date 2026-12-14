@@ -1,0 +1,5 @@
+apiVersion: v2
+name: binfmt
+description: qemu user emulation for arm64 on every node (binfmt_misc), so the lab can run arm64 images on amd64 nodes (moks-cms D-264, KAN-110).
+type: application
+version: 0.1.0

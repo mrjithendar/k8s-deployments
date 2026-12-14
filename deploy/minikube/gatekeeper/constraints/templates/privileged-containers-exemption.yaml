@@ -1,0 +1,23 @@
+{{- /* privilegedContainers.exemption: its namespace is left out of disallow-privileged-containers and gets this
+       constraint instead, which refuses every privileged container there but the exempt images (exact references). */}}
+{{- $c := .Values.privilegedContainers }}
+{{- with $c.exemption }}
+{{- if not (and .namespace .images) }}{{ fail "privilegedContainers.exemption needs a namespace and images" }}{{ end }}
+{{- range .images }}{{ if not (contains "@sha256:" .) }}{{ fail (printf "exempt image %s must be pinned by digest" .) }}{{ end }}{{ end }}
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: K8sPSPPrivilegedContainer
+metadata:
+  name: disallow-privileged-containers-{{ .namespace }}
+  labels:
+    app.kubernetes.io/part-of: minikube-infrastructure
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+spec:
+  enforcementAction: {{ $c.enforcementAction }}
+  match:
+    kinds:
+      - apiGroups: [""]
+        kinds: [Pod]
+    namespaces: [{{ .namespace | quote }}]
+  parameters:
+    exemptImages: {{ .images | toJson }}
+{{- end }}

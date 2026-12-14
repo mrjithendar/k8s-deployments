@@ -9,6 +9,9 @@ kube_context = "contabo-k3s"
 # Contabo has no load balancer: NodePorts, with HAProxy on each worker in front (contabo-k3s/ansible/edge.yml).
 ingressgateway_values_files = ["ingressgateway.yaml", "ingressgateway-nodeport.yaml"]
 
+# qemu arm64 emulation on every node (all amd64): the lab's failover layer `qemu` (owner 2026-12-14, KAN-110).
+binfmt = true
+
 # k3s's own metrics-server runs here (contabo-k3s/terraform/inventory.tf does not disable it): no second one.
 metrics_server = false
 

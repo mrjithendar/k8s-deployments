@@ -18,7 +18,8 @@ Every constraint matches Pods, in every namespace except `kube-system` and `gate
 
 | Constraint | Kind | Action | Also excluded |
 |---|---|---|---|
-| `disallow-privileged-containers` | `K8sPSPPrivilegedContainer` | deny | |
+| `disallow-privileged-containers` | `K8sPSPPrivilegedContainer` | deny | `runners` (dind), `binfmt` (below) |
+| `disallow-privileged-containers-binfmt` | `K8sPSPPrivilegedContainer`, namespace `binfmt` only | deny | the qemu installer image of DaemonSet `binfmt`, exact reference by digest (KAN-110) |
 | `disallow-host-namespaces` | `K8sPSPHostNamespace` (hostPID, hostIPC) | deny | |
 | `disallow-host-network-and-ports` | `K8sPSPHostNetworkingPorts` (hostNetwork, any hostPort) | deny | |
 | `disallow-hostpath-volumes` | `K8sPSPHostFilesystem` | deny | `istio-system` (istio-cni), `system-upgrade` (k3s upgrades), `local-path-storage` (volume helper Pods) |

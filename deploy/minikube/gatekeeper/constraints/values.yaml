@@ -16,6 +16,14 @@ privilegedContainers:
   # runners: each GitHub Actions runner pod's Docker daemon (dind sidecar, runners/values.yaml) must be privileged.
   # A job there can take over its node; deploy/minikube/runners/README.md, "Docker".
   excludedNamespaces: [runners]
+  # Its namespace is left out of the main constraint and gets one of its own (disallow-privileged-containers-<ns>):
+  # there, only these exact images (pinned by digest) may be privileged. binfmt (owner 2026-12-14, KAN-110): the qemu
+  # installer of the binfmt DaemonSet (deploy/minikube/binfmt) registers arm64 emulation with each node's kernel once
+  # at pod start.
+  exemption:
+    namespace: binfmt
+    images:
+      - ghcr.io/mrjithendar/lab-emulators:binfmt-qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
 
 hostNamespaces:
   # hostPID and hostIPC.

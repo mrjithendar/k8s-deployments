@@ -1,0 +1,15 @@
+# Installed by minikube-infrastructure/binfmt.tf (release binfmt, namespace binfmt) when var.binfmt is true.
+#
+# The init container registers qemu's handlers for these CPU types with the node's kernel (binfmt_misc, fix-binary
+# flag, so other containers use them too) and exits. It is the only privileged container: Gatekeeper exempts exactly
+# this image in exactly this namespace (gatekeeper/constraints/values.yaml, privilegedContainers.exemptions). The
+# registration lasts until the node reboots; the pod then restarts and registers again.
+install: [arm64]
+
+# Images only from GHCR: moks-cms .github/lab-emulator-images.txt copies them, digests unchanged.
+# tonistiigi/binfmt:qemu-v10.2.3.
+installer: ghcr.io/mrjithendar/lab-emulators:binfmt-qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+# busybox 1.38.0's linux/arm64 build (the platform manifest in busybox-1.38.0's index). The pod then sleeps in it, so
+# it is Running only where the node runs arm64 under qemu: `kubectl -n binfmt exec ds/binfmt -- uname -m` says
+# aarch64. Not root, no capabilities, read-only.
+sleeper: ghcr.io/mrjithendar/lab-emulators@sha256:365a051f12e05767b598e643676f14a450fb678a75ccf2beb0052c95d5c73b83

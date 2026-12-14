@@ -22,7 +22,7 @@ on:
         options: [plan, apply, destroy]
         default: plan
       size:
-        description: "max: Always Free maximum (Arm A1, 4 OCPUs, 24 GB, 200 GB disk). micro: AMD 1/8 OCPU, 1 GB, 50 GB, when A1 answers \"Out of host capacity\". Changing it replaces the VM (new address, new Secret)."
+        description: "max: Always Free maximum (Arm A1, 2 OCPUs, 12 GB, 200 GB disk). micro: AMD 1/8 OCPU, 1 GB, 50 GB, when A1 answers \"Out of host capacity\". Changing it replaces the VM (new address, new Secret)."
         type: choice
         options: [max, micro]
         default: max

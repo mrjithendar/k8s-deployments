@@ -20,12 +20,12 @@ variable "private_key" {
 }
 
 variable "region" {
-  description = "OCI_REGION: the tenancy's home region, a US one (Always Free resources exist only in the home region)."
+  description = "OCI_REGION: the tenancy's home region (Always Free resources exist only there). The proxy's address is in that country: us-ashburn-1 gives a US visitor, ap-hyderabad-1 (the owner's, 2026-12-14) an Indian one."
   type        = string
 
   validation {
-    condition     = startswith(var.region, "us-")
-    error_message = "The proxy must be in a US region (us-ashburn-1, us-phoenix-1, us-sanjose-1, us-chicago-1)."
+    condition     = can(regex("^[a-z]+-[a-z]+-[0-9]+$", var.region))
+    error_message = "OCI_REGION must be a region identifier such as ap-hyderabad-1 or us-ashburn-1."
   }
 }
 

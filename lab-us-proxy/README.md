@@ -1,8 +1,10 @@
-# Lab US proxy (Oracle Cloud Always Free)
+# Lab egress proxy (Oracle Cloud Always Free)
 
 The lab browser (moks-cms D-277, KAN-114) reaches every website through this proxy, so sites see a visitor in the
-United States, not the Contabo nodes in Germany. One Always Free VM (`VM.Standard.E2.1.Micro`) in the tenancy's US
-home region runs Squid on port 3128:
+tenancy's home region instead of the Contabo nodes in Germany (no German pages, no EU cookie notices). One Always Free
+VM (`VM.Standard.E2.1.Micro`) in the home region runs Squid on port 3128. The owner's tenancy has home region India
+South (Hyderabad, `ap-hyderabad-1`, 2026-12-14), so websites see an Indian visitor; a US address would need a tenancy
+with a US home region, or a paid VM in a subscribed US region. Squid:
 
 - only the cluster's nodes may connect (OCI security list, from the addresses in the cluster's Terraform state);
 - a password is required (random, in this Terraform state and in Secret `jithendar/lab-browser-proxy`);
@@ -11,25 +13,25 @@ home region runs Squid on port 3128:
   logged in to); Ubuntu security updates install themselves.
 
 Run **Actions → Lab US proxy (Oracle Cloud)**: `plan`, then `apply`. `apply` checks the proxy from the control-plane
-node (the answer must come from `US`, and a request without the password must get 407) and writes the Secret. Run
+node (the answer must come from the home region's country, never Germany, and a request without the password must get 407) and writes the Secret. Run
 `apply` again after the cluster's nodes change. `destroy` removes the Secret, then the VM and its network.
 
 ## One-time setup (owner, in the browser and on github.com)
 
-1. Sign up at <https://signup.cloud.oracle.com>. **Home region: a US one** (US East (Ashburn), US West (Phoenix),
-   US West (San Jose) or US Midwest (Chicago)). Always Free resources exist only in the home region, and it cannot
-   be changed later. Oracle asks for a card to check identity; Always Free resources are not charged.
+1. Sign up at <https://signup.cloud.oracle.com>. The **home region** decides the proxy's country: Always Free
+   resources exist only there, and it cannot be changed later. Oracle asks for a card to check identity; Always Free
+   resources are not charged.
 2. In the OCI console: Profile → **API keys** → Add API key → *Generate API key pair* → download the private key →
    Add. The page then shows a configuration file preview with `user`, `fingerprint`, `tenancy` and `region`.
 3. In `mrjithendar/k8s-deployments` → Settings → Environments → **contabo-k3s**, add these secrets:
 
    | Secret | Value |
    |---|---|
-   | `OCI_TENANCY_OCID` | `tenancy=` from the preview |
-   | `OCI_USER_OCID` | `user=` from the preview |
+   | `OCI_TENANCY_OCID` | `tenancy=` from the preview (starts `ocid1.tenancy.`) |
+   | `OCI_USER_OCID` | `user=` from the preview (starts `ocid1.user.`, not the email) |
    | `OCI_FINGERPRINT` | `fingerprint=` from the preview |
    | `OCI_PRIVATE_KEY` | the whole downloaded `.pem` file, `BEGIN`/`END` lines included |
-   | `OCI_REGION` | `region=` from the preview, such as `us-ashburn-1` |
+   | `OCI_REGION` | the **home region** (region menu → "Home region"), such as `ap-hyderabad-1` |
 
    `SSH_PRIVATE_KEY` and the variable `MK4_TERRAFORM_ROLE_ARN` are already there.
 4. Run the workflow with `apply`.

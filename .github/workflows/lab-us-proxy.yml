@@ -21,6 +21,11 @@ on:
         type: choice
         options: [plan, apply, destroy]
         default: plan
+      size:
+        description: "max: Always Free maximum (Arm A1, 4 OCPUs, 24 GB, 200 GB disk). micro: AMD 1/8 OCPU, 1 GB, 50 GB, when A1 answers \"Out of host capacity\". Changing it replaces the VM (new address, new Secret)."
+        type: choice
+        options: [max, micro]
+        default: max
 
 permissions:
   contents: read
@@ -53,6 +58,8 @@ jobs:
       TF_VAR_fingerprint: ${{ secrets.OCI_FINGERPRINT }}
       TF_VAR_private_key: ${{ secrets.OCI_PRIVATE_KEY }}
       TF_VAR_region: ${{ secrets.OCI_REGION }}
+      TF_VAR_shape: ${{ inputs.size == 'micro' && 'VM.Standard.E2.1.Micro' || 'VM.Standard.A1.Flex' }}
+      TF_VAR_boot_volume_gbs: ${{ inputs.size == 'micro' && '50' || '200' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -2,7 +2,9 @@
 
 The lab browser (moks-cms D-277, KAN-114) reaches every website through this proxy, so sites see a visitor in the
 tenancy's home region instead of the Contabo nodes in Germany (no German pages, no EU cookie notices). One Always Free
-VM (`VM.Standard.E2.1.Micro`) in the home region runs Squid on port 3128. The owner's tenancy has home region India
+VM in the home region runs Squid on port 3128: by default the Always Free maximum (owner 2026-12-14),
+`VM.Standard.A1.Flex` with 4 Arm OCPUs, 24 GB and a 200 GB boot volume; workflow input `size: micro` uses
+`VM.Standard.E2.1.Micro` (1/8 OCPU, 1 GB, 50 GB) when A1 answers "Out of host capacity". The owner's tenancy has home region India
 South (Hyderabad, `ap-hyderabad-1`, 2026-12-14), so websites see an Indian visitor; a US address would need a tenancy
 with a US home region, or a paid VM in a subscribed US region. Squid:
 

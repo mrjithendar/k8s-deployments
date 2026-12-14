@@ -75,6 +75,24 @@ jobs:
           fi
           [[ "$TF_VAR_region" == us-* ]] || { echo "::error::OCI_REGION must be the tenancy's US home region, such as us-ashburn-1"; exit 1; }
           [[ "$TF_VAR_private_key" == *"PRIVATE KEY"* ]] || { echo "::error::OCI_PRIVATE_KEY must be the API key's PEM file, BEGIN … PRIVATE KEY included"; exit 1; }
+          # Oracle answers every mistake below with the same 401 NotAuthenticated: name the one that is wrong instead.
+          # Nothing is printed but which secret it is.
+          bad=()
+          [[ "$TF_VAR_tenancy_ocid" =~ ^ocid1\.tenancy\.oc[0-9]+\.\.[a-z0-9]+$ ]] || bad+=("OCI_TENANCY_OCID (only the value after tenancy=, starting ocid1.tenancy.)")
+          [[ "$TF_VAR_user_ocid" =~ ^ocid1\.user\.oc[0-9]+\.\.[a-z0-9]+$ ]] || bad+=("OCI_USER_OCID (only the value after user=, starting ocid1.user.)")
+          [[ "$TF_VAR_region" =~ ^us-[a-z]+-[0-9]+$ ]] || bad+=("OCI_REGION (only the value after region=, such as us-ashburn-1)")
+          [[ "$TF_VAR_fingerprint" =~ ^([0-9a-f]{2}:){15}[0-9a-f]{2}$ ]] || bad+=("OCI_FINGERPRINT (only the value after fingerprint=, 16 pairs like aa:bb:…)")
+          key_fp="$(printf '%s\n' "$TF_VAR_private_key" | tr -d '\r' | openssl pkey -pubout -outform DER 2>/dev/null | openssl md5 -c | awk '{print $NF}')"
+          if [[ -z "$key_fp" || "$key_fp" == d4:1d:8c:d9:8f:00:b2:04:e9:80:09:98:ec:f8:42:7e ]]; then
+            bad+=("OCI_PRIVATE_KEY (not a readable private key without a passphrase)")
+          elif [[ "$key_fp" != "$TF_VAR_fingerprint" ]]; then
+            bad+=("OCI_FINGERPRINT does not belong to OCI_PRIVATE_KEY (save the fingerprint of this key, or the key of this fingerprint)")
+          fi
+          if (( ${#bad[@]} )); then
+            for b in "${bad[@]}"; do echo "::error::Wrong: $b"; done
+            exit 1
+          fi
+          echo "OCI values look right; the key matches the fingerprint. If Oracle still answers 401: in the console, Profile → API keys must list this fingerprint for the user in OCI_USER_OCID, in the tenancy in OCI_TENANCY_OCID."
 
       - name: Install Terraform
         uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1

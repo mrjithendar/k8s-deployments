@@ -44,24 +44,24 @@ variable "shape" {
 }
 
 variable "ocpus" {
-  description = "OCPUs for VM.Standard.A1.Flex. Always Free covers 4 in all (3,000 OCPU hours a month)."
+  description = "OCPUs for VM.Standard.A1.Flex. This tenancy's Always Free A1 limit is 2 OCPUs in all (owner, console, 2026-12-14)."
   type        = number
-  default     = 4
+  default     = 2
 
   validation {
-    condition     = var.ocpus >= 1 && var.ocpus <= 4
-    error_message = "Always Free covers 1 to 4 A1 OCPUs."
+    condition     = var.ocpus >= 1 && var.ocpus <= 2
+    error_message = "This tenancy's Always Free covers 1 to 2 A1 OCPUs."
   }
 }
 
 variable "memory_gbs" {
-  description = "Memory (GB) for VM.Standard.A1.Flex. Always Free covers 24 in all (18,000 GB hours a month)."
+  description = "Memory (GB) for VM.Standard.A1.Flex. This tenancy's Always Free A1 limit is 12 GB in all (owner, console, 2026-12-14)."
   type        = number
-  default     = 24
+  default     = 12
 
   validation {
-    condition     = var.memory_gbs >= 1 && var.memory_gbs <= 24
-    error_message = "Always Free covers 1 to 24 GB of A1 memory."
+    condition     = var.memory_gbs >= 1 && var.memory_gbs <= 12
+    error_message = "This tenancy's Always Free covers 1 to 12 GB of A1 memory."
   }
 }
 

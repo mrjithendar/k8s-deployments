@@ -1,6 +1,6 @@
 output "proxy_server" {
   description = "The proxy for LAB_BROWSER_PROXY_SERVER."
-  value       = "http://${oci_core_instance.proxy.public_ip}:3128"
+  value       = "http://${oci_core_public_ip.proxy.ip_address}:3128"
   sensitive   = true
 }
 
@@ -28,4 +28,13 @@ output "node_ips" {
   description = "The cluster nodes' public IPv4 (the proxy's allowed clients), for masking in the workflow's logs."
   value       = local.node_ips
   sensitive   = true
+}
+
+output "shape" {
+  description = "The VM's shape, so the scheduled check repairs it with the same one."
+  value       = var.shape
+}
+
+output "boot_volume_gbs" {
+  value = var.boot_volume_gbs
 }

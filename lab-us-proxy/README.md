@@ -41,6 +41,18 @@ node (the answer must come from the home region's country, never Germany, and a 
 
 The state is `s3://jithendardharmapuri/terraform/lab-us-proxy.tfstate`.
 
+## Always up, one address
+
+- **Fixed address.** The VM has no address of its own; a reserved public address (`oci_core_public_ip.proxy`) moves to
+  each new VM before the old one goes. The cluster's Secret keeps the same address through every rebuild. The first
+  apply after this change makes a new VM and moves the Secret to the reserved address once.
+- **Checked every 30 minutes.** The workflow's schedule runs `check`: the same check as after an apply
+  (`check-proxy.sh`, from the control-plane node: a website answers outside Germany, no password gets 407).
+- **Repaired by itself.** If the check fails, the run makes a new VM (same shape, settings and password) on the same
+  address and checks again. If that fails too, the run fails: GitHub's failed-run e-mail is the alert.
+- **Never a silent German address.** jithendar.com sets `LAB_BROWSER_PROXY_REQUIRED=true`: the browser refuses pages
+  when no proxy is set, and a dead proxy shows as a proxy error in the lab run.
+
 ## Diagnose
 
 `diagnose` applies with SSH open to the control-plane node only, captures the VM's traffic with tcpdump while the lab

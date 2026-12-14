@@ -30,9 +30,50 @@ variable "region" {
 }
 
 variable "shape" {
-  description = "An Always Free shape. VM.Standard.E2.1.Micro (AMD, 1 GB) is enough for Squid and is not short of capacity the way the Ampere A1 shapes often are."
+  description = <<-EOT
+    An Always Free shape. VM.Standard.A1.Flex (Arm, owner 2026-12-14: the Always Free maximum, set by ocpus and
+    memory_gbs) or VM.Standard.E2.1.Micro (AMD, 1/8 OCPU, 1 GB: the fallback when A1 has no capacity in the region).
+  EOT
   type        = string
-  default     = "VM.Standard.E2.1.Micro"
+  default     = "VM.Standard.A1.Flex"
+
+  validation {
+    condition     = contains(["VM.Standard.A1.Flex", "VM.Standard.E2.1.Micro"], var.shape)
+    error_message = "Only the Always Free shapes VM.Standard.A1.Flex and VM.Standard.E2.1.Micro."
+  }
+}
+
+variable "ocpus" {
+  description = "OCPUs for VM.Standard.A1.Flex. Always Free covers 4 in all (3,000 OCPU hours a month)."
+  type        = number
+  default     = 4
+
+  validation {
+    condition     = var.ocpus >= 1 && var.ocpus <= 4
+    error_message = "Always Free covers 1 to 4 A1 OCPUs."
+  }
+}
+
+variable "memory_gbs" {
+  description = "Memory (GB) for VM.Standard.A1.Flex. Always Free covers 24 in all (18,000 GB hours a month)."
+  type        = number
+  default     = 24
+
+  validation {
+    condition     = var.memory_gbs >= 1 && var.memory_gbs <= 24
+    error_message = "Always Free covers 1 to 24 GB of A1 memory."
+  }
+}
+
+variable "boot_volume_gbs" {
+  description = "Boot volume (GB). Always Free covers 200 GB of block storage in all, boot volumes included."
+  type        = number
+  default     = 200
+
+  validation {
+    condition     = var.boot_volume_gbs >= 50 && var.boot_volume_gbs <= 200
+    error_message = "A boot volume is 50 to 200 GB within Always Free."
+  }
 }
 
 variable "proxy_user" {

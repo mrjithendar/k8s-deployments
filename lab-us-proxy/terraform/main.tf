@@ -119,6 +119,14 @@ resource "oci_core_instance" "proxy" {
   shape               = var.shape
   display_name        = local.name
 
+  dynamic "shape_config" {
+    for_each = var.shape == "VM.Standard.A1.Flex" ? [1] : []
+    content {
+      ocpus         = var.ocpus
+      memory_in_gbs = var.memory_gbs
+    }
+  }
+
   create_vnic_details {
     subnet_id        = oci_core_subnet.proxy.id
     assign_public_ip = true
@@ -128,7 +136,7 @@ resource "oci_core_instance" "proxy" {
   source_details {
     source_type             = "image"
     source_id               = data.oci_core_images.ubuntu.images[0].id
-    boot_volume_size_in_gbs = 50
+    boot_volume_size_in_gbs = var.boot_volume_gbs
   }
 
   # The VM reads this once, at first boot. The password is also in the state (encrypted S3) and in the cluster's

@@ -446,6 +446,33 @@ jobs:
           fi
           terraform -chdir="$INFRA" state rm -lock-timeout=5m "${entries[@]}" 2>&1 | sed -u -E "$REDACT"
 
+      # Helm's install (take_ownership) gave Service kube-system/metrics-server its own selector, and k3s's add-on
+      # controller merges its manifest over the live object, so the extra keys stay: the Service then selects none of
+      # k3s's pods (labelled k8s-app=metrics-server only), the Metrics API is not Available, `kubectl top` fails and
+      # KEDA's CPU triggers do nothing (KAN-137). Where k3s runs its own, the selector is set back to k3s's.
+      - name: metrics-server Service selects k3s's pods
+        env:
+          ACTION: ${{ inputs.action }}
+        run: |
+          set -euo pipefail
+          [[ "$(echo 'var.metrics_server' | terraform -chdir="$INFRA" console -var-file="$INFRA_VARS")" == false ]] || exit 0
+          want='{"k8s-app":"metrics-server"}'
+          selector="$(kubectl --request-timeout=20s -n kube-system get service metrics-server -o json 2>/dev/null \
+            | jq -cS '.spec.selector // {}')" || { echo "::warning::No Service kube-system/metrics-server: k3s's add-on controller makes it"; exit 0; }
+          if [[ "$selector" == "$want" ]]; then
+            echo "Service kube-system/metrics-server selects k8s-app=metrics-server"
+          elif [[ "$ACTION" != apply ]]; then
+            echo "::warning::Service kube-system/metrics-server selects $selector, not k3s's pods: an apply sets it to $want"
+            exit 0
+          else
+            echo "Service kube-system/metrics-server selected $selector; setting it to $want"
+            kubectl --request-timeout=20s -n kube-system patch service metrics-server --type=json \
+              -p "[{\"op\":\"replace\",\"path\":\"/spec/selector\",\"value\":$want}]"
+          fi
+          [[ "$ACTION" == apply ]] || exit 0
+          kubectl --request-timeout=20s wait --for=condition=Available --timeout=120s apiservice/v1beta1.metrics.k8s.io \
+            || { echo "::error::The Metrics API (v1beta1.metrics.k8s.io) is not Available after 2 minutes"; exit 1; }
+
       # What the stack reads or writes into but does not make (mk4 has them by hand): the applications' namespaces for
       # their database and Valkey credentials, roboshop-ai (the OpenTelemetry collector's alias Service lives there),
       # cert-manager's Cloudflare token, Grafana's admin login (monitoring-auth, also the gateway's /prometheus login),

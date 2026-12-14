@@ -159,9 +159,12 @@ resource "oci_core_instance" "proxy" {
 
   lifecycle {
     # A newer Ubuntu image must not replace the VM (and change its address): unattended-upgrades patches it in place.
-    ignore_changes        = [source_details[0].source_id]
-    replace_triggered_by  = [terraform_data.shape]
-    create_before_destroy = false
+    ignore_changes       = [source_details[0].source_id]
+    replace_triggered_by = [terraform_data.shape]
+    # The new VM first: when Oracle has no capacity for it ("Out of host capacity", common for A1), the apply fails
+    # with the old VM and the cluster's Secret untouched, so the lab browser keeps its proxy. Both shapes are Always
+    # Free, so the two VMs may overlap for the few minutes of a switch.
+    create_before_destroy = true
 
     precondition {
       condition     = length(local.ads_with_shape) > 0

@@ -113,6 +113,13 @@ resource "random_password" "proxy" {
   special = false
 }
 
+# Oracle cannot move a VM between hardware series (AMD E2 micro ↔ Arm A1): a change of shape replaces the VM, which
+# also takes the new shape's Ubuntu image (aarch64 or x86_64). The replacement gets a new address; the workflow then
+# writes the new Secret.
+resource "terraform_data" "shape" {
+  input = var.shape
+}
+
 resource "oci_core_instance" "proxy" {
   compartment_id      = var.tenancy_ocid
   availability_domain = local.ads_with_shape[0]
@@ -151,7 +158,9 @@ resource "oci_core_instance" "proxy" {
 
   lifecycle {
     # A newer Ubuntu image must not replace the VM (and change its address): unattended-upgrades patches it in place.
-    ignore_changes = [source_details[0].source_id]
+    ignore_changes        = [source_details[0].source_id]
+    replace_triggered_by  = [terraform_data.shape]
+    create_before_destroy = false
 
     precondition {
       condition     = length(local.ads_with_shape) > 0

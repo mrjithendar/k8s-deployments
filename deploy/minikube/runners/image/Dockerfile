@@ -3,7 +3,7 @@
 # Built on a GitHub-hosted arm64 runner by .github/workflows/build-runner-image.yml and pushed as
 # ghcr.io/mrjithendar/mk4-runner:<runner version>-<first 12 hex of this file's SHA-256>. values.yaml must name exactly
 # that tag (the workflow fails the change otherwise), so every edit here gets a new tag.
-FROM ghcr.io/actions/actions-runner:2.338.2
+FROM ghcr.io/actions/actions-runner:2.339.0
 
 LABEL org.opencontainers.image.source="https://github.com/mrjithendar/k8s-deployments" \
       org.opencontainers.image.description="GitHub Actions runner for mk4 (ARC scale set mk4, arm64)"

@@ -17,15 +17,15 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "plan: show the changes. apply: create or update the proxy and the cluster's Secret. destroy: remove both."
+        description: "plan: show the changes. apply: create or update the proxy and the cluster's Secret. destroy: remove both. diagnose: apply, then capture the proxy's traffic while the lab browser opens Google and Bing (SSH from the control-plane node only, closed again at the end)."
         type: choice
-        options: [plan, apply, destroy]
+        options: [plan, apply, destroy, diagnose]
         default: plan
       size:
         description: "max: Always Free maximum (Arm A1, 2 OCPUs, 12 GB, 200 GB disk). micro: AMD 1/8 OCPU, 1 GB, 50 GB, when A1 answers \"Out of host capacity\". Changing it replaces the VM (new address, new Secret)."
         type: choice
-        options: [max, micro]
-        default: max
+        options: [micro, max]
+        default: micro
       replace_vm:
         description: "Make a new VM, then remove the old one (needed once when switching size between micro and max: Oracle cannot change an AMD VM into an Arm one). If Oracle has no capacity, the old VM stays. New address; the Secret is rewritten."
         type: boolean
@@ -117,7 +117,9 @@ jobs:
           set -euo pipefail
           install -d -m 700 ~/.ssh
           (umask 077; printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/k3s)
-          ssh-keygen -y -P '' -f ~/.ssh/k3s >/dev/null || { echo "::error::SSH_PRIVATE_KEY is not a private key without a passphrase"; exit 1; }
+          public="$(ssh-keygen -y -P '' -f ~/.ssh/k3s | awk '{print $1, $2}')" || { echo "::error::SSH_PRIVATE_KEY is not a private key without a passphrase"; exit 1; }
+          # Always set, so the VM keeps the same key (a change of key replaces the VM). Port 22 stays closed but for diagnose.
+          echo "TF_VAR_ssh_public_key=$public" >> "$GITHUB_ENV"
 
       # This proxy's state (and its lock), and the cluster's state read only (its nodes' addresses).
       - name: AWS credentials (state)
@@ -141,6 +143,7 @@ jobs:
           terraform -chdir="$TF_DIR" init -input=false -no-color | sed -u -E "$REDACT"
           flags=(); [[ "${{ inputs.action }}" == destroy ]] && flags=(-destroy)
           [[ "${{ inputs.replace_vm }}" == true && "${{ inputs.action }}" != destroy ]] && flags+=(-replace=oci_core_instance.proxy)
+          [[ "${{ inputs.action }}" == diagnose ]] && export TF_VAR_ssh_from_master=true
           terraform -chdir="$TF_DIR" plan -input=false -no-color "${flags[@]}" -out=tfplan 2>&1 | sed -u -E "$REDACT"
 
       # The control-plane node is in the proxy's allow list, so it can check the proxy; and it is the way to the API.
@@ -178,19 +181,22 @@ jobs:
           terraform -chdir="$TF_DIR" apply -input=false -no-color tfplan 2>&1 | sed -u -E "$REDACT"
 
       - name: Proxy settings
-        if: inputs.action == 'apply'
+        if: inputs.action == 'apply' || inputs.action == 'diagnose'
         run: |
           set -euo pipefail
           server="$(terraform -chdir="$TF_DIR" output -raw proxy_server)"
           password="$(terraform -chdir="$TF_DIR" output -raw proxy_password)"
           user="$(terraform -chdir="$TF_DIR" output -raw proxy_user)"
-          echo "::add-mask::$server"; echo "::add-mask::${server#http://}"; echo "::add-mask::$password"
+          vm="${server#http://}"; vm="${vm%:3128}"
+          echo "::add-mask::$server"; echo "::add-mask::${server#http://}"; echo "::add-mask::$vm"; echo "::add-mask::$password"
+          for ip in $(terraform -chdir="$TF_DIR" output -json node_ips | jq -r '.[]'); do echo "::add-mask::$ip"; done
+          echo "VM_IP=$vm" >> "$GITHUB_ENV"
           { echo "PROXY_SERVER=$server"; echo "PROXY_USER=$user"; echo "PROXY_PASSWORD=$password"; } >> "$GITHUB_ENV"
 
       # A new VM installs Squid at first boot (cloud-init): allow it ten minutes. The check runs on the control-plane
       # node, which the firewall lets in; the password goes to curl on stdin, never on a command line.
       - name: Check the proxy from the cluster
-        if: inputs.action == 'apply'
+        if: inputs.action == 'apply' || inputs.action == 'diagnose'
         run: |
           set -euo pipefail
           ssh_master() { ssh -i ~/.ssh/k3s -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -o BatchMode=yes "root@$MASTER" "$@"; }
@@ -216,7 +222,7 @@ jobs:
           echo "Proxy answers from: $country; without the password: $code" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create or update the cluster's Secret
-        if: inputs.action == 'apply'
+        if: inputs.action == 'apply' || inputs.action == 'diagnose'
         run: |
           set -euo pipefail
           kubectl -n jithendar create secret generic lab-browser-proxy \
@@ -231,3 +237,53 @@ jobs:
             kubectl -n jithendar rollout restart deploy/lab-pool-browser
           fi
           echo "Secret lab-browser-proxy: set" >> "$GITHUB_STEP_SUMMARY"
+
+      # diagnose: tcpdump on the VM while the lab browser opens Google (hangs through the proxy) and Bing (works), then
+      # Squid's log and the packets of those connections. Node and proxy addresses are masked; Google's and Bing's are
+      # public. Nothing is uploaded: this repository is public.
+      - name: Capture the proxy's traffic (diagnose)
+        if: inputs.action == 'diagnose'
+        run: |
+          set -euo pipefail
+          jump="ssh -i $HOME/.ssh/k3s -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -o BatchMode=yes -W %h:%p root@$MASTER"
+          ssh_vm() { ssh -i ~/.ssh/k3s -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -o BatchMode=yes -o ProxyCommand="$jump" "ubuntu@$VM_IP" "$@"; }
+          for i in $(seq 1 20); do ssh_vm true 2>/dev/null && break; echo "Waiting for SSH on the VM ($i/20)"; sleep 10; done
+          ssh_vm true || { echo "::error::No SSH to the VM through the control-plane node"; exit 1; }
+          ssh_vm "command -v tcpdump >/dev/null || sudo apt-get install -y -qq tcpdump >/dev/null"
+          ssh_vm "sudo rm -f /tmp/cap.pcap; sudo sh -c 'nohup timeout 75 tcpdump -nn -i any -s 200 -U -w /tmp/cap.pcap \"tcp and not port 22\" >/tmp/tcpdump.log 2>&1 &'"
+          sleep 3
+          echo "::group::Lab run (Chromium and the request API through the proxy)"
+          kubectl -n jithendar exec -i deploy/seo-agent -c seo-agent -- python - < lab-us-proxy/diagnose-lab-run.py || true
+          echo "::endgroup::"
+          ssh_vm "sudo pkill -INT tcpdump || true; sleep 2"
+          echo "::group::Squid access log (last 25)"
+          ssh_vm "sudo tail -n 25 /var/log/squid/access.log"
+          echo "::endgroup::"
+          # Squid's native log: field 7 is the URL (host:port for CONNECT), field 9 HIER/peer address.
+          peers="$(ssh_vm "sudo tail -n 60 /var/log/squid/access.log" | awk '$7 ~ /google|gstatic|bing/ {n=split($9,a,"/"); print $7, a[n]}' | sort -u | head -6)"
+          echo "Peers: $peers"
+          while read -r url ip; do
+            [[ -n "$ip" && "$ip" != "-" ]] || continue
+            echo "::group::Packets with $url ($ip)"
+            ssh_vm "sudo bash -s -- $ip" <<'EOS'
+          ip="$1"
+          tcpdump -nn -tt -r /tmp/cap.pcap host "$ip" 2>/dev/null | head -45
+          tcpdump -nn -r /tmp/cap.pcap host "$ip" 2>/dev/null | awk -v ip="$ip" '
+            { dir = (index($3, ip) == 1) ? "from-site" : "to-site"; c[dir]++
+              if ($0 ~ /Flags \[R/) r[dir]++; if ($0 ~ /Flags \[F/) f[dir]++ }
+            END { for (k in c) printf "%s: %d packets, %d RST, %d FIN\n", k, c[k], r[k], f[k] }'
+          EOS
+            echo "::endgroup::"
+          done <<< "$peers"
+          echo "::group::Client side (cluster to Squid, port 3128): packets per connection"
+          ssh_vm "sudo bash -s" <<'EOS'
+          tcpdump -nn -r /tmp/cap.pcap port 3128 2>/dev/null | awk '{print $3, $5}' | sort | uniq -c | sort -rn | head -20
+          EOS
+          echo "::endgroup::"
+
+      - name: Close SSH again (diagnose)
+        if: always() && inputs.action == 'diagnose'
+        run: |
+          set -euo pipefail
+          terraform -chdir="$TF_DIR" apply -input=false -no-color -auto-approve -target=oci_core_security_list.proxy 2>&1 | sed -u -E "$REDACT"
+          echo "SSH closed: the security list allows only Squid's port again." >> "$GITHUB_STEP_SUMMARY"

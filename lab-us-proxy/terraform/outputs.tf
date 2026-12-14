@@ -23,3 +23,9 @@ output "cluster_master" {
   value       = one([for node in values(data.terraform_remote_state.cluster.outputs.nodes) : node.ipv4 if node.role == "server"])
   sensitive   = true
 }
+
+output "node_ips" {
+  description = "The cluster nodes' public IPv4 (the proxy's allowed clients), for masking in the workflow's logs."
+  value       = local.node_ips
+  sensitive   = true
+}

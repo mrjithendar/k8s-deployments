@@ -46,8 +46,19 @@ def test_the_firewall_lets_in_only_the_cluster_nodes_on_squids_port():
     ingress = MAIN.split('resource "oci_core_security_list" "proxy"')[1].split("\nresource ")[0]
     assert 'for_each = local.node_ips' in ingress
     assert '"${ingress_security_rules.value}/32"' in ingress
-    assert re.findall(r"min = (\d+)", ingress) == ["3128"] and re.findall(r"max = (\d+)", ingress) == ["3128"]
-    assert "22" not in re.findall(r"min = (\d+)", ingress)
+    assert re.findall(r"min = (\d+)", ingress) == ["3128", "22"] and re.findall(r"max = (\d+)", ingress) == ["3128", "22"]
+
+
+def test_ssh_is_only_for_diagnose_and_only_from_the_control_plane_node():
+    ingress = MAIN.split('resource "oci_core_security_list" "proxy"')[1].split("\nresource ")[0]
+    ssh = ingress.split("min = 22")[0].rsplit('dynamic "ingress_security_rules"', 1)[1]
+    assert "for_each = var.ssh_from_master ? [local.master_ip] : []" in ssh
+    variables = (TF / "_variables.tf").read_text()
+    assert re.search(r'variable "ssh_from_master" \{[^}]*default\s*=\s*false', variables, re.S)
+    steps = {s.get("name"): s for s in WORKFLOW["jobs"]["proxy"]["steps"]}
+    close = steps["Close SSH again (diagnose)"]
+    assert close["if"] == "always() && inputs.action == 'diagnose'"
+    assert "ssh_from_master" not in close["run"]  # default false: the rule goes
 
 
 def test_the_workflow_runs_from_master_with_the_environments_secrets():

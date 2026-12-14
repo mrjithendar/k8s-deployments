@@ -1,0 +1,25 @@
+output "proxy_server" {
+  description = "The proxy for LAB_BROWSER_PROXY_SERVER."
+  value       = "http://${oci_core_instance.proxy.public_ip}:3128"
+  sensitive   = true
+}
+
+output "proxy_user" {
+  value = var.proxy_user
+}
+
+output "proxy_password" {
+  value     = random_password.proxy.result
+  sensitive = true
+}
+
+output "allowed_nodes" {
+  description = "How many cluster node addresses may reach the proxy."
+  value       = length(local.node_ips)
+}
+
+output "cluster_master" {
+  description = "The cluster's control-plane node (public IPv4), for the workflow's SSH: its check of the proxy and its tunnel to the API."
+  value       = one([for node in values(data.terraform_remote_state.cluster.outputs.nodes) : node.ipv4 if node.role == "server"])
+  sensitive   = true
+}

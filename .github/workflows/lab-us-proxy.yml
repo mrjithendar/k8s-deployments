@@ -214,7 +214,12 @@ jobs:
             echo "::error::Websites see the proxy in Germany: traffic is not going through it"; exit 1
           fi
           echo "Websites see the proxy in: $country"
-          code="$(ssh_master "curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -x '$PROXY_SERVER' http://example.com/" || true)"
+          # cloud-init may still restart Squid right after the first answer: wait for it again (000 = no connection).
+          for i in $(seq 1 12); do
+            code="$(ssh_master "curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -x '$PROXY_SERVER' http://example.com/" || true)"
+            [[ "$code" != 000 ]] && break
+            echo "Waiting for Squid to answer again ($i/12)"; sleep 10
+          done
           [[ "$code" == 407 ]] || { echo "::error::Without the password the proxy answered $code, not 407"; exit 1; }
           echo "Proxy answers from: $country; without the password: $code" >> "$GITHUB_STEP_SUMMARY"
 

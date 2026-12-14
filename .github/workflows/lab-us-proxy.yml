@@ -27,7 +27,7 @@ on:
         options: [max, micro]
         default: max
       replace_vm:
-        description: "Destroy and recreate the VM (needed once when switching size between micro and max: Oracle cannot change an AMD VM into an Arm one). New address; the Secret is rewritten."
+        description: "Make a new VM, then remove the old one (needed once when switching size between micro and max: Oracle cannot change an AMD VM into an Arm one). If Oracle has no capacity, the old VM stays. New address; the Secret is rewritten."
         type: boolean
         default: false
 

@@ -6,7 +6,7 @@ locals {
   # version and values, so without it a template edit under an unchanged Chart.yaml version plans "No changes"
   # (the /prometheus and /loki VirtualServices never reached mk4, 2026-11-09). The charts ignore the value.
   local_charts = [
-    "cert-manager/issuers", "gatekeeper/constraints", "gatekeeper/library", "istio/edge", "istio/mesh", "observability/jaeger",
+    "binfmt", "cert-manager/issuers", "gatekeeper/constraints", "gatekeeper/library", "istio/edge", "istio/mesh", "observability/jaeger",
     "observability/loki", "observability/otel-collector", "observability/prometheus", "postgres/access",
     "redis/access", "storage/local-path-provisioner",
   ]
@@ -46,6 +46,12 @@ variable "metrics_server" {
   description = "Install metrics-server (metrics-server.tf). false on a cluster whose k3s runs its own metrics-server (the Contabo cluster): two would be the same objects in kube-system under one name."
   type        = bool
   default     = true
+}
+
+variable "binfmt" {
+  description = "Run DaemonSet binfmt (binfmt.tf): qemu arm64 emulation registered on every node, for the lab's qemu failover layer (moks-cms D-264). A privileged pod per node; Gatekeeper exempts only its image in its namespace."
+  type        = bool
+  default     = false
 }
 
 variable "runners_scale_set" {

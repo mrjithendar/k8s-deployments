@@ -1,1 +1,4 @@
-{{- include "constraints.header" (dict "root" . "kind" "K8sPSPPrivilegedContainer" "name" "disallow-privileged-containers" "key" "privilegedContainers" "c" .Values.privilegedContainers) }}
+{{- $c := .Values.privilegedContainers }}
+{{- $e := $c.exemption | default dict }}
+{{- $excluded := concat $c.excludedNamespaces (ternary (list $e.namespace) list (hasKey $e "namespace")) }}
+{{- include "constraints.header" (dict "root" . "kind" "K8sPSPPrivilegedContainer" "name" "disallow-privileged-containers" "key" "privilegedContainers" "c" (merge (dict "excludedNamespaces" $excluded) $c)) }}

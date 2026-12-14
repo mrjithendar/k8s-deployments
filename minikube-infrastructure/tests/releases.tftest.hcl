@@ -881,3 +881,31 @@ run "no_metrics_server_where_k3s_runs_its_own" {
     error_message = "Without metrics_server (k3s's own runs), Terraform installs none."
   }
 }
+
+# binfmt (KAN-110): qemu arm64 on every node only where var.binfmt is set (contabo-k3s.tfvars), after Gatekeeper's
+# exemption for its installer.
+run "binfmt_off_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(helm_release.binfmt) == 0 && length(kubernetes_namespace_v1.binfmt) == 0
+    error_message = "Without var.binfmt there is no binfmt DaemonSet."
+  }
+}
+
+run "binfmt_where_the_cluster_asks_for_it" {
+  command = plan
+  variables {
+    binfmt = true
+  }
+
+  assert {
+    condition     = length(helm_release.binfmt) == 1 && helm_release.binfmt[0].namespace == "binfmt"
+    error_message = "With var.binfmt, release binfmt is in namespace binfmt."
+  }
+
+  assert {
+    condition     = kubernetes_namespace_v1.binfmt[0].metadata[0].labels["pod-security.kubernetes.io/enforce"] == "privileged"
+    error_message = "Namespace binfmt allows its privileged installer (Pod Security)."
+  }
+}

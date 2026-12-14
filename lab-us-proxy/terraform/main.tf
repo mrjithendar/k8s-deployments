@@ -133,8 +133,8 @@ resource "random_password" "proxy" {
 # writes the new Secret. replace_triggered_by fires only when terraform_data.shape CHANGES, not when it is first
 # created: for a VM made before it existed, run the workflow once with replace_vm.
 resource "terraform_data" "shape" {
-  # The SSH key too: cloud-init installs it only at first boot, so a new key needs a new VM.
-  input = { shape = var.shape, ssh_public_key = var.ssh_public_key }
+  # The SSH key and Squid's settings too: cloud-init writes them only at first boot, so a change needs a new VM.
+  input = { shape = var.shape, ssh_public_key = var.ssh_public_key, squid_conf = filesha256("${path.module}/squid.conf") }
 }
 
 resource "oci_core_instance" "proxy" {

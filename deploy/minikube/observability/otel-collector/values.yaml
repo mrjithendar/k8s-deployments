@@ -2,7 +2,10 @@
 # Collector configuration stays in collector.yaml.
 # Keep the plain multi-arch tag: mk4's nodes are arm64. Dependabot once "bumped" this to 0.164.0-386 (a 32-bit x86
 # single-arch tag: "exec format error", CrashLoopBackOff, Helm upgrade timeout); close any PR adding an -<arch> suffix.
-image: otel/opentelemetry-collector:0.167.0
+# 0.167.0's core distribution has no attributes processor (collector.yaml's attributes/privacy): the collector exits
+# with 'unknown type: "attributes"' (CrashLoopBackOff on Contabo 2026-12-14). Stay on 0.166.0 until collector.yaml
+# moves that processor to transform; .github/dependabot.yml ignores 0.167.0 and later until then.
+image: otel/opentelemetry-collector:0.166.0
 # OTLP/HTTP address of the trace store (collector.yaml, exporter otlp_http/traces). Terraform always sets it: Jaeger, or
 # Tempo while var.tempo is set (minikube-infrastructure/tempo.tf, local.traces_otlp_endpoint).
 tracesEndpoint: http://jaeger:4318

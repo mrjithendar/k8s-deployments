@@ -10,8 +10,9 @@ data "terraform_remote_state" "cluster" {
 }
 
 locals {
-  node_ips = sort(distinct([for node in values(data.terraform_remote_state.cluster.outputs.nodes) : node.ipv4]))
-  name     = "lab-us-proxy"
+  node_ips  = sort(distinct([for node in values(data.terraform_remote_state.cluster.outputs.nodes) : node.ipv4]))
+  master_ip = one([for node in values(data.terraform_remote_state.cluster.outputs.nodes) : node.ipv4 if node.role == "server"])
+  name      = "lab-us-proxy"
 }
 
 # Not every availability domain offers the micro shape: use the first that does.
@@ -83,6 +84,20 @@ resource "oci_core_security_list" "proxy" {
     }
   }
 
+  # SSH from the control-plane node only, and only during the workflow's diagnose action (var.ssh_from_master).
+  dynamic "ingress_security_rules" {
+    for_each = var.ssh_from_master ? [local.master_ip] : []
+    content {
+      protocol    = "6"
+      source      = "${ingress_security_rules.value}/32"
+      description = "SSH from the control-plane node (diagnose)"
+      tcp_options {
+        min = 22
+        max = 22
+      }
+    }
+  }
+
   ingress_security_rules {
     protocol    = "1"
     source      = "0.0.0.0/0"
@@ -118,7 +133,8 @@ resource "random_password" "proxy" {
 # writes the new Secret. replace_triggered_by fires only when terraform_data.shape CHANGES, not when it is first
 # created: for a VM made before it existed, run the workflow once with replace_vm.
 resource "terraform_data" "shape" {
-  input = var.shape
+  # The SSH key too: cloud-init installs it only at first boot, so a new key needs a new VM.
+  input = { shape = var.shape, ssh_public_key = var.ssh_public_key }
 }
 
 resource "oci_core_instance" "proxy" {
@@ -149,13 +165,13 @@ resource "oci_core_instance" "proxy" {
 
   # The VM reads this once, at first boot. The password is also in the state (encrypted S3) and in the cluster's
   # Secret; OCI keeps user_data in the instance's metadata, which Squid refuses to reach (169.254.0.0/16 is denied).
-  metadata = {
+  metadata = merge(var.ssh_public_key == "" ? {} : { ssh_authorized_keys = var.ssh_public_key }, {
     user_data = base64encode(templatefile("${path.module}/cloud-init.yaml.tftpl", {
       proxy_user     = var.proxy_user
       proxy_password = random_password.proxy.result
       squid_conf     = file("${path.module}/squid.conf")
     }))
-  }
+  })
 
   lifecycle {
     # A newer Ubuntu image must not replace the VM (and change its address): unattended-upgrades patches it in place.

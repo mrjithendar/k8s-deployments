@@ -40,3 +40,10 @@ node (the answer must come from the home region's country, never Germany, and a 
 4. Run the workflow with `apply`.
 
 The state is `s3://jithendardharmapuri/terraform/lab-us-proxy.tfstate`.
+
+## Diagnose
+
+`diagnose` applies with SSH open to the control-plane node only, captures the VM's traffic with tcpdump while the lab
+browser (Chromium and Playwright's request API) opens Google and Bing through the proxy, prints Squid's log and the
+packets of those connections in the run's log (node and proxy addresses masked), and then closes SSH again, even when
+a step fails. The VM carries the cluster's SSH public key (user `ubuntu`); port 22 is otherwise closed.

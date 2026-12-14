@@ -81,3 +81,15 @@ variable "proxy_user" {
   type        = string
   default     = "lab-browser"
 }
+
+variable "ssh_public_key" {
+  description = "The cluster's SSH public key (from SSH_PRIVATE_KEY), for user ubuntu. Only reachable while ssh_from_master is on."
+  type        = string
+  default     = ""
+}
+
+variable "ssh_from_master" {
+  description = "Open port 22 to the cluster's control-plane node only. The workflow's diagnose action turns it on for its run and off again at the end."
+  type        = bool
+  default     = false
+}

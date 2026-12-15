@@ -26,7 +26,7 @@ repositories:
       # identity and rights), but the deploy refuses to start until they exist.
       - kubernetes/flow-runs-10-access.yaml
       # Namespaces moks-lab-1..moks-lab-4 for the lab's throwaway vCluster per run, one slot namespace per cluster
-      # (moks-cms D-302, D-324, KAN-130): in each, its ServiceAccounts and their Role, the agent's Role there, the quota,
+      # (moks-cms D-302, D-325, KAN-130): in each, its ServiceAccounts and their Role, the agent's Role there, the quota,
       # the LimitRange and the network rules. The old namespace moks-lab is no longer in the file (apply never deletes).
       - kubernetes/flow-runs-20-moks-lab.yaml
     tokens:

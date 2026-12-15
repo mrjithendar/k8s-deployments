@@ -35,6 +35,7 @@ name: Create Contabo k3s
 #     PostgreSQL backups  variables POSTGRES_BACKUP_R2_BUCKET, POSTGRES_BACKUP_RETENTION (optional);
 #                         secrets POSTGRES_BACKUP_R2_ACCESS_KEY_ID, POSTGRES_BACKUP_R2_SECRET_ACCESS_KEY
 #     Cloudflare Access   variables CLOUDFLARE_ACCESS_TEAM_DOMAIN, CLOUDFLARE_ACCESS_AUDIENCES
+#     Kubernetes MCP      variable K8S_MCP_ACCESS_AUD (its own Access application; needs Cloudflare Access): docs/k8s-mcp.md
 #     R2's account: variable CLOUDFLARE_ACCOUNT_ID, or else the one in contabo-k3s/terraform/nodes.auto.tfvars
 #   Public Grafana is on in vars/contabo-k3s.tfvars: the job creates Grafana's org "Public" (scripts/grafana/public-org.sh).
 # load_balancer in nodes.auto.tfvars picks Cloudflare round-robin DNS, Cloudflare Load Balancing or HAProxy.
@@ -594,6 +595,7 @@ jobs:
           POSTGRES_BACKUP_R2_SECRET_ACCESS_KEY: ${{ secrets.POSTGRES_BACKUP_R2_SECRET_ACCESS_KEY }}
           CLOUDFLARE_ACCESS_TEAM_DOMAIN: ${{ vars.CLOUDFLARE_ACCESS_TEAM_DOMAIN }}
           CLOUDFLARE_ACCESS_AUDIENCES: ${{ vars.CLOUDFLARE_ACCESS_AUDIENCES }}
+          K8S_MCP_ACCESS_AUD: ${{ vars.K8S_MCP_ACCESS_AUD }}
         # Not through $REDACT: it would rewrite the ::add-mask:: lines (32 hex digits) that hide the account id and the
         # Access AUD tags from every later line, step environments included.
         run: bash contabo-k3s/infrastructure-features.sh

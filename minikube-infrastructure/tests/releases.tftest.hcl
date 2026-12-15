@@ -909,3 +909,43 @@ run "binfmt_where_the_cluster_asks_for_it" {
     error_message = "Namespace binfmt allows its privileged installer (Pod Security)."
   }
 }
+
+# The Kubernetes MCP server (k8s-mcp.tf): nothing while var.k8s_mcp is unset.
+run "k8s_mcp_off_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(helm_release.k8s_mcp) == 0 && length(kubernetes_role_binding_v1.k8s_mcp) == 0
+    error_message = "Without var.k8s_mcp no MCP server, namespace or RoleBinding is planned."
+  }
+}
+
+run "k8s_mcp_reads_the_default_namespaces" {
+  command = plan
+
+  variables {
+    cloudflare_proxied = true
+    cloudflare_access  = { team_domain = "team.cloudflareaccess.com", audiences = ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] }
+    k8s_mcp            = { access_audience = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+  }
+
+  assert {
+    condition     = length(helm_release.k8s_mcp) == 1 && length(kubernetes_role_binding_v1.k8s_mcp) == 10
+    error_message = "With var.k8s_mcp: the chart, and a RoleBinding in each default namespace."
+  }
+
+  assert {
+    condition     = !contains(keys(kubernetes_role_binding_v1.k8s_mcp), "kube-system")
+    error_message = "The MCP server never reads kube-system."
+  }
+}
+
+run "k8s_mcp_needs_cloudflare_access" {
+  command = plan
+
+  variables {
+    k8s_mcp = { access_audience = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+  }
+
+  expect_failures = [helm_release.k8s_mcp]
+}

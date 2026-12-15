@@ -61,6 +61,7 @@ All through the Istio gateway on `jithendar.com` (routing table and logins: `dep
 | https://jithendar.com/llm/ui/ | LiteLLM's own sign-in, `LITELLM_UI_USERNAME`/`LITELLM_UI_PASSWORD` in Secret `rag/rag-secrets`; its API (`/llm/v1/...`) takes LiteLLM keys (moks-rag README, LiteLLM Admin UI) |
 | https://jithendar.com/loki/api/v1/{query_range,labels,label/…,format_query} | basic auth, Secret `monitoring/loki-read-auth` |
 | https://jithendar.com/loki/api/v1/push | basic auth, Secret `monitoring/loki-push-auth` |
+| https://jithendar.com/k3s-mcp | MCP server for Claude and ChatGPT, read-only: their sign-in ends in its own Cloudflare Access application; closed until `k8s_mcp` is set (`docs/k8s-mcp.md`) |
 
 Loki has no UI and no authentication of its own, so `/loki` stays limited to the read endpoints MOKS calls and the push
 path. Query logs in Grafana (Explore → Loki). Jaeger (or Tempo) and the collector stay cluster-internal.

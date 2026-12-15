@@ -1,0 +1,32 @@
+# https://jithendar.com{{ .Values.prefix }}: a delegate of the root VirtualService (edge chart, route "k8s-mcp"), no
+# hosts or gateways of its own. Before any route the gateway has already refused a request without the MCP server's
+# own Cloudflare Access token (edge chart cloudflare.access.apps). The server serves Streamable HTTP at /mcp only.
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: k8s-mcp
+  namespace: {{ .Release.Namespace }}
+spec:
+  http:
+    - name: mcp
+      match:
+        - uri:
+            exact: {{ .Values.prefix | quote }}
+        - uri:
+            exact: {{ printf "%s/" .Values.prefix | quote }}
+      rewrite:
+        uri: /mcp
+      headers:
+        request:
+          # Whatever bearer token a client sent stays at the gateway: the server uses its own ServiceAccount.
+          remove: [authorization]
+        response:
+          set:
+            X-Robots-Tag: noindex, nofollow
+            Cache-Control: no-store
+      # No route timeout: a Streamable HTTP response may stay open as an event stream.
+      route:
+        - destination:
+            host: {{ printf "k8s-mcp.%s.svc.cluster.local" .Release.Namespace | quote }}
+            port:
+              number: {{ .Values.server.port }}

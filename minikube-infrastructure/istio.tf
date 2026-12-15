@@ -98,9 +98,11 @@ resource "helm_release" "istio_edge" {
     yamlencode({ cloudflare = {
       proxied = var.cloudflare_proxied
       access = {
-        enabled    = var.cloudflare_access != null
-        teamDomain = try(var.cloudflare_access.team_domain, "")
-        audiences  = try(var.cloudflare_access.audiences, [])
+        # appAudiences: the MCP server's own Access application (k8s-mcp.tf); without it /k3s-mcp stays closed.
+        enabled      = var.cloudflare_access != null
+        teamDomain   = try(var.cloudflare_access.team_domain, "")
+        audiences    = try(var.cloudflare_access.audiences, [])
+        appAudiences = var.k8s_mcp == null ? {} : { "k8s-mcp" = var.k8s_mcp.access_audience }
       }
       public = var.grafana_public == null ? [] : ["/grafana"]
     } }),

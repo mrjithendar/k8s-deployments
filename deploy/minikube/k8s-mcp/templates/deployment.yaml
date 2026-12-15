@@ -1,0 +1,67 @@
+# One pod: the MCP server (Streamable HTTP at /mcp) and its Istio sidecar. It keeps no state (each MCP session lives in
+# the pod's memory; a restart makes Claude and ChatGPT open a new one), so one replica and Recreate are enough.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: k8s-mcp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: k8s-mcp
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: k8s-mcp
+  template:
+    metadata:
+      labels:
+        app: k8s-mcp
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: k8s-mcp
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: server
+          image: {{ .Values.image }}
+          imagePullPolicy: IfNotPresent
+          args: [--config, /etc/kubernetes-mcp-server/config.toml]
+          ports:
+            - containerPort: {{ .Values.server.port }}
+              name: http
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources: {{ toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/kubernetes-mcp-server
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: k8s-mcp
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

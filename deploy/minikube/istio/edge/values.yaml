@@ -65,6 +65,9 @@ root:
     - {name: redis, prefix: /redis, to: redis/redis-ui}
     - {name: vault-ui, prefix: /ui, to: vault/vault}
     - {name: vault-api, prefix: /v1, to: vault/vault}
+    # The read-only Kubernetes MCP server for Claude and ChatGPT (deploy/minikube/k8s-mcp, docs/k8s-mcp.md), behind its
+    # own Cloudflare Access application (cloudflare.access.apps), not the admin tools' one.
+    - {name: k8s-mcp, prefix: /k3s-mcp, to: k8s-mcp/k8s-mcp}
   # Everything else.
   default: jithendar/jithendar-com-site
 
@@ -198,6 +201,16 @@ cloudflare:
     except:
       - /prometheus/api/v1/write
       - /loki/api/v1/push
+    # Path prefixes behind an Access application of their own (templates/cloudflare-access-apps.yaml; each also
+    # matches prefix/*). The gateway refuses them unless the request carries a valid Access token for that
+    # application's AUD tag (appAudiences), and such a token never opens the admin paths above. An app without an
+    # AUD tag, or with Access off, is refused outright: closed, not open.
+    #   k8s-mcp  the MCP server for Claude and ChatGPT. Its Access application uses Managed OAuth, so the clients'
+    #            own sign-in (OAuth with dynamic client registration) ends in a Cloudflare Access login.
+    apps:
+      - {name: k8s-mcp, prefix: /k3s-mcp}
+    # Set by Terraform: {<app name>: <AUD tag>} (var.k8s_mcp.access_audience for k8s-mcp).
+    appAudiences: {}
   # Path prefixes open to everyone, but only through Cloudflare (templates/cloudflare-public.yaml; each also matches
   # prefix/*): a Cloudflare WAF rule guards them (the "verify you are human" check), not a login, so the gateway refuses
   # them on any connection that does not come from Cloudflare's ranges. Otherwise anyone could skip the check by

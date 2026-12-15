@@ -240,8 +240,9 @@ NOT_BEHIND_ACCESS = {
 def test_every_sign_in_page_is_behind_cloudflare_access():
     prefixes = VALUES['cloudflare']['access']['prefixes']
     for delegate in VALUES['root']['delegates']:
-        assert delegate['prefix'] in prefixes or delegate['prefix'] in NOT_BEHIND_ACCESS, (
-            f"{delegate['prefix']}: add it to cloudflare.access.prefixes, or to NOT_BEHIND_ACCESS with the reason")
+        own_app = delegate['prefix'] in [app['prefix'] for app in VALUES['cloudflare']['access']['apps']]
+        assert delegate['prefix'] in prefixes or own_app or delegate['prefix'] in NOT_BEHIND_ACCESS, (
+            f"{delegate['prefix']}: add it to cloudflare.access.prefixes (or .apps), or to NOT_BEHIND_ACCESS with the reason")
     assert {'/chat', '/rag/playground'} <= set(prefixes)
     paths = of(render('--set', 'cloudflare.proxied=true', *ACCESS), 'AuthorizationPolicy',
                'cloudflare-access')['spec']['rules'][0]['to'][0]['operation']['paths']

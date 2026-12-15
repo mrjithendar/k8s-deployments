@@ -1,0 +1,29 @@
+# The server's config.toml (docs: github.com/containers/kubernetes-mcp-server, docs/configuration.md).
+#   read_only           only tools annotated readOnlyHint=true are offered to Claude and ChatGPT
+#   cluster_auth_mode   kubeconfig: always this pod's own ServiceAccount (in-cluster), never a token a client sends
+#   require_oauth       false: Cloudflare Access signs the user in and the gateway checks its token before this pod
+#                       sees the request (edge chart cloudflare.access.apps); the route also strips Authorization
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: k8s-mcp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: k8s-mcp
+data:
+  config.toml: |
+    port = {{ .Values.server.port | toString | quote }}
+    read_only = true
+    disable_destructive = true
+    toolsets = {{ toJson .Values.server.toolsets }}
+    cluster_auth_mode = "kubeconfig"
+    require_oauth = false
+    log_level = {{ .Values.server.logLevel }}
+    list_output = "table"
+    {{- range .Values.server.deniedResources }}
+
+    [[denied_resources]]
+    group = {{ .group | quote }}
+    version = {{ .version | quote }}
+    kind = {{ .kind | quote }}
+    {{- end }}

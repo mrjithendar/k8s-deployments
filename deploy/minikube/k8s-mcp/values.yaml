@@ -1,0 +1,43 @@
+# Release k8s-mcp, namespace k8s-mcp (minikube-infrastructure/k8s-mcp.tf), installed only while var.k8s_mcp is set.
+# docs/k8s-mcp.md has the whole picture: Claude and ChatGPT sign in at Cloudflare Access (Managed OAuth), the gateway
+# lets only that Access application's token through to the prefix (edge chart cloudflare.access.apps), and the server
+# talks to the API server as its own read-only ServiceAccount.
+
+# Path on jithendar.com: https://jithendar.com/k3s-mcp is the MCP server's URL. Must match the edge routing table's
+# entry (root delegate "k8s-mcp") and its cloudflare.access.apps entry, and the Access application's path.
+prefix: /k3s-mcp
+gatewayNamespace: istio-ingress
+gatewaySelector:
+  istio: ingressgateway
+
+# containers/kubernetes-mcp-server, pinned. Check the tag exists on quay.io before changing it: Gatekeeper only warns
+# on :latest, and a missing tag leaves the pod in ImagePullBackOff.
+image: quay.io/containers/kubernetes_mcp_server:v0.2.0
+
+# The server's config.toml (templates/configmap.yaml). Write tools are never exposed: read_only keeps only tools
+# annotated readOnlyHint, and the ServiceAccount could not write anyway (templates/rbac.yaml).
+server:
+  port: 8080
+  # core only: pods, resources, events, namespaces, nodes. Not config (it would show the server's kubeconfig), not helm
+  # (helm reads release Secrets).
+  toolsets: [core]
+  # The server's own copy of the rules below the RBAC: a tool asked for one of these kinds refuses before calling the
+  # API server.
+  deniedResources:
+    - {group: "", version: v1, kind: Secret}
+    - {group: "", version: v1, kind: ConfigMap}
+    - {group: rbac.authorization.k8s.io, version: v1, kind: Role}
+    - {group: rbac.authorization.k8s.io, version: v1, kind: RoleBinding}
+    - {group: rbac.authorization.k8s.io, version: v1, kind: ClusterRole}
+    - {group: rbac.authorization.k8s.io, version: v1, kind: ClusterRoleBinding}
+  logLevel: 2
+
+# The namespaces it may read are minikube-infrastructure/k8s-mcp.tf's (a RoleBinding of k8s-mcp-namespace-read in
+# each), not this chart's: Terraform writes those RoleBindings.
+
+resources:
+  requests:
+    cpu: 20m
+    memory: 64Mi
+  limits:
+    memory: 256Mi

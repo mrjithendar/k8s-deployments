@@ -2,6 +2,7 @@
 {{- if not $.Values.cloudflare.proxied }}{{ fail "cloudflare.access.enabled needs cloudflare.proxied: without Cloudflare in front no request carries an Access token, and every admin tool would answer 403" }}{{ end }}
 {{- $team := required "cloudflare.access.teamDomain is required (<team>.cloudflareaccess.com)" .teamDomain }}
 {{- if empty .audiences }}{{ fail "cloudflare.access.audiences is empty: add each Access application's AUD tag" }}{{ end }}
+{{- $audiences := .audiences }}{{ range .apps }}{{ with index $.Values.cloudflare.access.appAudiences .name }}{{ $audiences = append $audiences . }}{{ end }}{{ end }}
 {{- /* A prefix in cloudflare.public is open to everyone behind Cloudflare's human check instead (cloudflare-public.yaml). */}}
 {{- $paths := list }}{{ range .prefixes }}{{ if not (has . $.Values.cloudflare.public) }}{{ $paths = append $paths . }}{{ $paths = append $paths (printf "%s/*" .) }}{{ end }}{{ end }}
 {{- $except := list }}{{ range .except }}{{ $except = append $except . }}{{ $except = append $except (printf "%s/*" .) }}{{ end }}
@@ -23,7 +24,8 @@ spec:
   jwtRules:
     - issuer: {{ printf "https://%s" $team | quote }}
       jwksUri: {{ printf "https://%s/cdn-cgi/access/certs" $team | quote }}
-      audiences: {{ toYaml .audiences | nindent 8 }}
+      # The admin tools' applications, then each of cloudflare.access.apps' own (cloudflare-access-apps.yaml).
+      audiences: {{ toYaml $audiences | nindent 8 }}
       fromHeaders:
         - name: cf-access-jwt-assertion
       forwardOriginalToken: true

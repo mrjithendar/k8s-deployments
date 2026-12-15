@@ -28,4 +28,20 @@ spec:
         # Keeps this HTTP rule off the TLS (TCP) hosts (see templates/_helpers.tpl).
         - key: connection.sni
           notValues: {{ include "edge.tlsSnis" $ }}
+    {{- $appAudiences := list }}{{ range .apps }}{{ with index $.Values.cloudflare.access.appAudiences .name }}{{ $appAudiences = append $appAudiences . }}{{ end }}{{ end }}
+    {{- with $appAudiences }}
+    # A token for one of cloudflare.access.apps (the MCP server's, say) is valid at the gateway too, but never opens
+    # the admin paths.
+    - to:
+        - operation:
+            paths: {{ toJson $paths }}
+            {{- with $except }}
+            notPaths: {{ toJson . }}
+            {{- end }}
+      when:
+        - key: request.auth.audiences
+          values: {{ toJson . }}
+        - key: connection.sni
+          notValues: {{ include "edge.tlsSnis" $ }}
+    {{- end }}
 {{- end }}{{ end }}

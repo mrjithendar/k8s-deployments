@@ -11,6 +11,8 @@
 #                                                            POSTGRES_BACKUP_R2_SECRET_ACCESS_KEY
 #   Cloudflare Access on the admin tools           variables CLOUDFLARE_ACCESS_TEAM_DOMAIN, CLOUDFLARE_ACCESS_AUDIENCES
 #                                                            (AUD tags, comma separated)
+#   The Kubernetes MCP server (jithendar.com/k3s-mcp, variable K8S_MCP_ACCESS_AUD: the AUD tag of its own Access
+#   docs/k8s-mcp.md)                               application, Managed OAuth on). Needs Cloudflare Access above.
 #   The R2 account: variable CLOUDFLARE_ACCOUNT_ID, or else contabo-k3s/terraform/nodes.auto.tfvars's cloudflare one.
 #
 # For a feature with all its values, this checks the R2 keys against the bucket (list, write, delete one object:
@@ -110,6 +112,19 @@ case "$access" in
     for aud in $(jq -r '.[]' <<<"$audiences"); do echo "::add-mask::$aud"; done ;;
 esac
 
+# The Kubernetes MCP server: its own Access application's AUD tag, and Access itself (the team domain) on.
+if [[ -z "${K8S_MCP_ACCESS_AUD:-}" ]]; then
+  rows+=("| Kubernetes MCP server | off: set K8S_MCP_ACCESS_AUD (docs/k8s-mcp.md) |")
+  mcp=none
+elif [[ "$access" != all ]]; then
+  problems+=("Kubernetes MCP server: needs Cloudflare Access too (CLOUDFLARE_ACCESS_TEAM_DOMAIN, CLOUDFLARE_ACCESS_AUDIENCES)")
+elif [[ ! "$K8S_MCP_ACCESS_AUD" =~ ^[0-9a-f]{64}$ ]]; then
+  problems+=("Kubernetes MCP server: K8S_MCP_ACCESS_AUD is not an AUD tag (64 lowercase hex digits)")
+else
+  echo "::add-mask::$K8S_MCP_ACCESS_AUD"
+  mcp=all
+fi
+
 if [[ ${#problems[@]} -gt 0 ]]; then
   for p in "${problems[@]}"; do echo "::error::$p"; done
   exit 1
@@ -142,6 +157,12 @@ if [[ "$access" == all ]]; then
     '"TF_VAR_cloudflare_access=" + ({team_domain: $d, audiences: $a} | tojson)' >> "$out"
   rows+=("| Cloudflare Access | on: \`$CLOUDFLARE_ACCESS_TEAM_DOMAIN\`, $(jq length <<<"$audiences") application(s) |")
   echo "Cloudflare Access: on"
+fi
+
+if [[ "${mcp:-none}" == all ]]; then
+  jq -rcn --arg a "$K8S_MCP_ACCESS_AUD" '"TF_VAR_k8s_mcp=" + ({access_audience: $a} | tojson)' >> "$out"
+  rows+=("| Kubernetes MCP server | on: https://jithendar.com/k3s-mcp |")
+  echo "Kubernetes MCP server: on"
 fi
 
 { echo '### Optional features'; echo '| Feature | State |'; echo '|---|---|'; printf '%s\n' "${rows[@]}"; } >> "$summary"

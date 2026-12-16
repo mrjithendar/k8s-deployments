@@ -51,6 +51,7 @@
       {{ linux_desktop_protected_stat.results | selectattr('stat.exists') | selectattr('stat.roth') | map(attribute='item') | list
          + linux_desktop_protected_stat.results | selectattr('stat.exists') | selectattr('stat.issock')
            | selectattr('stat.woth') | map(attribute='item') | list }}
+    kube: "{{ linux_desktop_kubernetes_node | bool }}"
     other_desktops: >-
       {{ node.installed | intersect(['xfce4', 'kde-plasma-desktop', 'mate-desktop-environment', 'lxde', 'cinnamon',
                                      'tigervnc-standalone-server', 'x11vnc', 'gnome-remote-desktop']) }}
@@ -63,12 +64,14 @@
          + ([] if node.architecture in ['x86_64', 'aarch64'] else ['unsupported architecture ' ~ node.architecture])
          + ([] if node.cgroup_v2 or not linux_desktop_require_cgroup_v2 | bool
             else ['cgroup v2 is not in use: the desktop limits need it'])
-         + ([] if node.services['k3s-agent.service'].ActiveState | default('') == 'active'
+         + ([] if not kube or node.services['k3s-agent.service'].ActiveState | default('') == 'active'
             else ['k3s-agent is not active (' ~ node.services['k3s-agent.service'].ActiveState | default('missing') ~ ')'])
          + (['k3s (server) runs here: this is a control-plane node']
             if node.services['k3s.service'].ActiveState | default('') == 'active' else [])
+         + (['k3s-agent runs here: this is a cluster node, not a standalone machine (use desktop.yml)']
+            if not kube and node.services['k3s-agent.service'].ActiveState | default('') == 'active' else [])
          + (['the Kubernetes API could not be asked about this node: ' ~ linux_desktop_kube_error]
-            if not k8s else [])
+            if kube and not k8s else [])
          + (['node is not Ready in Kubernetes'] if k8s and not k8s.ready else [])
          + (['node reports ' ~ k8s.pressure | join(', ')] if k8s and k8s.pressure else [])
          + (['node has control-plane role'] if k8s and 'control-plane' in k8s.roles else [])
@@ -103,12 +106,12 @@
             if k8s and k8s.unhealthy_pods else [])
          + (['the node is cordoned (unschedulable)'] if k8s and k8s.unschedulable else [])
          + (['kubelet reservation arguments already set: ' ~ node.kubelet_reservations | to_json]
-            if node.kubelet_reservations else [])
+            if kube and node.kubelet_reservations else [])
          + (['package lists are ' ~ ((node.apt_lists_age_seconds | default(0, true)) / 3600) | round(1)
              ~ ' h old; install refreshes them and simulates again']
             if (node.apt_lists_age_seconds | default(0, true)) > 86400 else [])
          + (['no history from Prometheus: only a point-in-time reading backs the memory check']
-            if linux_desktop_kube.history is not defined or linux_desktop_kube.history.node_memory_max is none else [])
+            if kube and linux_desktop_kube.history is not defined or linux_desktop_kube.history.node_memory_max is none else [])
          + (['in the last ' ~ linux_desktop_kube.history.window ~ ' the pods used up to '
              ~ linux_desktop_kube.history.pods_memory_max | ld_gib ~ ' GiB; with the desktop at its '
              ~ linux_desktop_memory_max ~ ' cap that leaves less than 5% of the node']

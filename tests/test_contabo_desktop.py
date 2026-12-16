@@ -356,3 +356,86 @@ def test_summary_skips_missing_reports():
     """A run that stops early has no reports: the summary must not fail on a missing file."""
     steps = {step['name']: step for step in WORKFLOW['jobs']['desktop']['steps'] if 'name' in step}
     assert '[[ -f "$report" ]] || continue' in steps['Summary']['run']
+
+
+# --- The linux-lab VPS: the same role on a standalone machine outside the cluster ---------------------------------
+
+LAB_TEXT = (ROOT / '.github/workflows/linux-lab-desktop.yml').read_text()
+LAB = yaml.safe_load(LAB_TEXT)
+LAB_JOB = LAB['jobs']['desktop']
+
+
+def test_linux_lab_playbook_targets_the_one_standalone_host():
+    plays = yaml.safe_load((ANSIBLE / 'linux-lab.yml').read_text())
+    assert plays[0]['hosts'] == 'localhost' and plays[0]['vars']['desktop_host'] == 'linux-lab'
+    checks = plays[0]['tasks'][0]['ansible.builtin.assert']['that']
+    assert "groups['all'] | default([]) == [desktop_host]" in checks
+    assert "groups['agent'] | default([]) | length == 0" in checks
+    assert plays[1]['hosts'] == 'linux_lab:&linux-lab'
+    assert plays[1]['vars']['linux_desktop_kubernetes_node'] is False
+    assert plays[1]['roles'] == ['linux_desktop']
+    assert plays[1]['pre_tasks'][0]['ansible.builtin.assert']['that'] == "ansible_play_hosts_all == ['linux-lab']"
+
+
+def test_linux_lab_inventory_has_no_address():
+    text = (ANSIBLE / 'inventory/linux-lab.yml').read_text()
+    inventory = yaml.safe_load(text)
+    host = inventory['all']['children']['linux_lab']['hosts']['linux-lab']
+    assert host['ansible_host'] == "{{ lookup('ansible.builtin.env', 'LINUX_LAB_HOST') }}"
+    assert not re.search(r'\b([0-9]{1,3}\.){3}[0-9]{1,3}\b', text) and 'vmi' not in text
+
+
+def test_standalone_mode_leaves_kubernetes_out():
+    assert DEFAULTS['linux_desktop_kubernetes_node'] is True
+    facts = yaml.safe_load((ROLE / 'tasks/facts.yml').read_text())
+    probe = next(t for t in facts if 'kube-probe.py' in str(t.get('ansible.builtin.script', '')))
+    assert probe['when'] == 'linux_desktop_kubernetes_node | bool'
+    main = (ROLE / 'tasks/main.yml').read_text()
+    assert "linux_desktop_kubernetes_node | bool or linux_desktop_action != 'apply-resource-reservations'" in main
+    preflight = (ROLE / 'tasks/preflight.yml').read_text()
+    assert "if kube and not k8s else []" in preflight
+    assert "if not kube and node.services['k3s-agent.service'].ActiveState" in preflight
+    health = (ROLE / 'tasks/healthcheck.yml').read_text()
+    assert health.count('kubernetes: true') == 4
+    assert "rejectattr('kubernetes', 'defined')" in health
+
+
+def test_linux_lab_workflow_is_manual_and_separate_from_the_cluster():
+    assert set(LAB[True]) == {'workflow_dispatch'}
+    assert LAB['permissions'] == {'contents': 'read'}
+    assert LAB_JOB['permissions'] == {'contents': 'read'}
+    assert LAB_JOB['environment'] == 'contabo-k3s' and LAB_JOB['if'] == "github.ref == 'refs/heads/master'"
+    assert LAB['concurrency'] == {'group': 'linux-lab-desktop', 'cancel-in-progress': False}
+    steps = yaml.safe_dump(LAB_JOB['steps'])
+    for forbidden in ('terraform', 'contabo-k3s-setup', 'aws-actions', 'id-token', ' desktop.yml', 'reconcile.sh',
+                      'k3s.orchestration', 'prepare.yml', 'drain'):
+        assert forbidden not in steps, forbidden
+    runs = '\n'.join(s.get('run', '') for s in LAB_JOB['steps'])
+    assert runs.count('ansible-playbook') == runs.count('linux-lab.yml') - runs.count('inventory/linux-lab.yml')
+
+
+def test_linux_lab_workflow_inputs_have_safe_defaults():
+    inputs = LAB[True]['workflow_dispatch']['inputs']
+    assert inputs['action']['default'] == 'preflight'
+    assert inputs['action']['options'] == [a for a in DEFAULTS['linux_desktop_actions']
+                                           if a != 'apply-resource-reservations']
+    assert inputs['target']['options'] == ['linux-lab']
+    assert inputs['check_mode']['default'] is True
+    assert inputs['install_developer_tools']['default'] is False
+    assert 'allow_k3s_agent_restart' not in inputs
+
+
+def test_linux_lab_workflow_keeps_secrets_out_of_commands_and_logs():
+    for s in LAB_JOB['steps']:
+        assert '${{' not in s.get('run', ''), s.get('name')
+        if 'ansible-playbook' in s.get('run', '') or 'desktop-session-test.sh' in s.get('run', ''):
+            assert 'sed -u -E "$REDACT"' in s['run'], s.get('name')
+            assert s['env']['LINUX_LAB_HOST'] == '${{ secrets.LINUX_LAB_HOST }}'
+            if '--syntax-check' not in s['run']:
+                assert '--limit "$TARGET"' in s['run'] or 'desktop-session-test.sh' in s['run']
+    assert not re.search(r'\$\{\{\s*secrets\.', yaml.safe_dump(LAB_JOB['env']))
+    key = next(s for s in LAB_JOB['steps'] if s.get('name') == 'SSH key and address')
+    assert 'echo "::add-mask::$LINUX_LAB_HOST"' in key['run']
+    assert key['env']['SSH_PRIVATE_KEY'] == '${{ secrets.SSH_PRIVATE_KEY }}'
+    last = LAB_JOB['steps'][-1]
+    assert last['if'] == 'always()' and 'rm -rf ~/.ssh/linux-lab' in last['run']

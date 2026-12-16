@@ -1,5 +1,12 @@
-# linux_desktop: Ubuntu GNOME over RDP (xrdp + xorgxrdp) on one k3s worker that stays a worker. Every value can be
-# overridden with -e; ../../desktop.yml says which host. README.md beside this directory explains the choices.
+# linux_desktop: Ubuntu GNOME over RDP (xrdp + xorgxrdp) on one k3s worker that stays a worker, or on a machine of its
+# own outside the cluster (linux_desktop_kubernetes_node: false). Every value can be overridden with -e;
+# ../../desktop.yml (worker-3) and ../../linux-lab.yml (the linux-lab VPS) say which host. README.md beside this
+# directory explains the choices.
+
+# true: the host is a k3s agent; the role asks the Kubernetes API about it and checks its pods and k3s-agent.
+# false: a standalone machine (linux-lab.yml). Everything about Kubernetes is left out, apply-resource-reservations is
+# refused, and the preflight stops if k3s runs there after all.
+linux_desktop_kubernetes_node: true
 
 # What to do: preflight | install | configure | status | verify | restart-rdp | apply-resource-reservations |
 # rotate-password | uninstall. preflight and status change nothing.

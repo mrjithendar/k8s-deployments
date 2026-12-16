@@ -1,0 +1,10 @@
+# The linux-lab VPS: one standalone Contabo Ubuntu 24.04 machine for the desktop, outside the k3s cluster (no
+# Terraform, no cluster state). Its address is never written here (this repository is public): it comes from the
+# environment variable LINUX_LAB_HOST, which .github/workflows/linux-lab-desktop.yml fills from a secret.
+all:
+  children:
+    linux_lab:
+      hosts:
+        linux-lab:
+          ansible_host: "{{ lookup('ansible.builtin.env', 'LINUX_LAB_HOST') }}"
+          ansible_user: root

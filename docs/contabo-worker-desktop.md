@@ -264,13 +264,18 @@ worker on the next cluster run. Give linux-lab a display name that does not star
 linux-lab has an SSH key of its own for the workflow, not the cluster's key, and runs from the same GitHub
 environment, `contabo-k3s`, as the worker desktop; it uses only SSH and its own secrets from it.
 
+**Its name is `linux-lab.jithendar.com`**, for SSH: the workflow, your Mac's RDP tunnel and moks-cms all connect to
+it. In Cloudflare DNS it is an `A` record to the VPS's public IPv4 address with the proxy off (grey cloud, "DNS
+only"): Cloudflare's proxy carries web traffic only, so an orange-cloud record would break SSH. The browser desktop
+has a name of its own, `lab-desktop.jithendar.com` (see [Browser access](#browser-access-lab-desktopjithendarcom)).
+
 1. On your Mac, make the key and put it on the VPS. `ssh-copy-id` asks for the root password once, in your own
    terminal:
 
    ```bash
    ssh-keygen -t ed25519 -f ~/.ssh/linux-lab-ansible -N "" -C linux-lab-ansible
-   ssh-copy-id -i ~/.ssh/linux-lab-ansible.pub root@<linux-lab public address>
-   ssh -i ~/.ssh/linux-lab-ansible root@<linux-lab public address> true && echo key works
+   ssh-copy-id -i ~/.ssh/linux-lab-ansible.pub root@linux-lab.jithendar.com
+   ssh -i ~/.ssh/linux-lab-ansible root@linux-lab.jithendar.com true && echo key works
    ```
 
    Once the key works, you can turn off password logins for SSH on the VPS (`PasswordAuthentication no` in a file
@@ -279,7 +284,7 @@ environment, `contabo-k3s`, as the worker desktop; it uses only SSH and its own 
 
    | Name | Kind | Value |
    | --- | --- | --- |
-   | `LINUX_LAB_HOST` | Secret | The VPS's public IPv4 address. A secret, so GitHub masks it in the public logs. |
+   | `LINUX_LAB_HOST` | Secret | `linux-lab.jithendar.com` (or the VPS's public IPv4 address). A secret, so GitHub masks it in the public logs. moks-cms connects to the same value. |
    | `LINUX_LAB_SSH_PRIVATE_KEY` | Secret | The whole of `~/.ssh/linux-lab-ansible` (the private key, from `-----BEGIN` to `-----END`). |
 
    `DESKTOP_PASSWORD_HASH` and `DESKTOP_SSH_PUBLIC_KEY` are the worker desktop's (see
@@ -287,12 +292,33 @@ environment, `contabo-k3s`, as the worker desktop; it uses only SSH and its own 
 
 3. Run "Linux Lab - Desktop Management" with `preflight` (read only), then `install` with check mode off.
 
-To connect, follow [Connect from a Mac](#connect-from-a-mac) with the linux-lab address and the tunnel key in place
-of worker 3's.
+To connect from your Mac, start the tunnel with the desktop key (the one in `DESKTOP_SSH_PUBLIC_KEY`) and leave it
+running; it only allows this one forward, so `-N` is required:
 
-### Browser access (linux-lab.jithendar.com)
+```bash
+ssh -N -i ~/.ssh/linux-lab-desktop -L 13389:127.0.0.1:3389 jithendar@linux-lab.jithendar.com
+```
 
-The desktop can also be opened in a browser, at `https://linux-lab.jithendar.com`, with nothing to install on the Mac.
+Write `127.0.0.1`, not `localhost`: the key allows the forward to `127.0.0.1:3389` only. Or keep it in `~/.ssh/config`
+and run `ssh linux-lab-desktop`:
+
+```
+Host linux-lab-desktop
+  HostName linux-lab.jithendar.com
+  User jithendar
+  IdentityFile ~/.ssh/linux-lab-desktop
+  IdentitiesOnly yes
+  LocalForward 13389 127.0.0.1:3389
+  ExitOnForwardFailure yes
+  ServerAliveInterval 30
+  SessionType none
+```
+
+Then in Windows App add the PC `localhost:13389`, as in [Connect from a Mac](#connect-from-a-mac).
+
+### Browser access (lab-desktop.jithendar.com)
+
+The desktop can also be opened in a browser, at `https://lab-desktop.jithendar.com`, with nothing to install on the Mac.
 Role [`linux_lab_web`](../contabo-k3s/ansible/roles/linux_lab_web/README.md), playbook
 [`linux-lab-web.yml`](../contabo-k3s/ansible/linux-lab-web.yml), workflow actions `web-install`, `web-status` and
 `web-remove`.
@@ -307,15 +333,17 @@ browser ──HTTPS──> Cloudflare Access (your email) ──> Cloudflare Tun
 Nothing new listens on the VPS's public address: Guacamole, guacd and cloudflared's metrics are bound to 127.0.0.1,
 cloudflared only dials out (over TCP), and RDP stays on loopback as before. The health checks fail the run if a new
 port opens to the network. Cloudflare Access is the gate in front: a browser that has not signed in to Access never
-reaches the Guacamole login. That is why `linux-lab.jithendar.com` is the tunnel's CNAME, which Cloudflare makes, and
+reaches the Guacamole login. That is why `lab-desktop.jithendar.com` is the tunnel's CNAME, which Cloudflare makes, and
 not an A record to the VPS's address: an A record would send the browser to the VPS itself, where nothing listens,
-and opening a port for it would put a desktop login on the internet. The cluster's Terraform does not manage this
-name.
+and opening a port for it would put a desktop login on the internet. It is a different name from
+`linux-lab.jithendar.com`, the grey-cloud A record that SSH uses, because one DNS name can be only one of the two. It
+is one level under `jithendar.com`, so Cloudflare's free certificate covers it (a name like `x.linux-lab.jithendar.com`
+would need a paid one). The cluster's Terraform does not manage either name.
 
 One-time setup, in the Cloudflare dashboard and GitHub (only the account owner can do these):
 
 1. **Access first**, so the name is never open: Zero Trust > Access > Applications > Add an application >
-   Self-hosted. Name `linux-lab`, domain `linux-lab.jithendar.com`, a policy that allows only your own email.
+   Self-hosted. Name `lab-desktop`, domain `lab-desktop.jithendar.com`, a policy that allows only your own email.
 2. **Tunnel**: Zero Trust > Networks > Tunnels > Create a tunnel > Cloudflared, name `linux-lab`. Copy the token, the
    long text after `--token` in the install command it shows; do not run that command on the VPS, the role runs
    cloudflared. Save it as the secret `LINUX_LAB_TUNNEL_TOKEN` of environment `contabo-k3s`:
@@ -325,8 +353,8 @@ One-time setup, in the Cloudflare dashboard and GitHub (only the account owner c
    ```
 
    (`gh` asks for the value; paste it there, not into a chat or a file.)
-3. **Public hostname** in that tunnel: subdomain `linux-lab`, domain `jithendar.com`, service `HTTP`, URL
-   `localhost:8080`. Cloudflare creates the DNS record. If DNS already has a `linux-lab` record, delete it first.
+3. **Public hostname** in that tunnel: subdomain `lab-desktop`, domain `jithendar.com`, service `HTTP`, URL
+   `localhost:8080`. Cloudflare creates the DNS record. Leave the `linux-lab` A record as it is: it is SSH's.
 4. **Browser password**: the Guacamole login is user `jithendar` and a password whose SHA-256 is the secret
    `DESKTOP_WEB_PASSWORD_SHA256`. Use the desktop password, and one sign-in opens the desktop too (Guacamole passes
    it on to xrdp). The password itself is never stored, only its hash:
@@ -340,7 +368,7 @@ One-time setup, in the Cloudflare dashboard and GitHub (only the account owner c
    installs Docker (`docker.io`, `docker-compose-v2`, recorded for removal), pulls the pinned images and starts them,
    then checks: no new port on the network, everything on loopback, Guacamole answers, the tunnel is connected.
 
-Then open `https://linux-lab.jithendar.com`: Cloudflare asks for your email and a code, then Guacamole asks for
+Then open `https://lab-desktop.jithendar.com`: Cloudflare asks for your email and a code, then Guacamole asks for
 `jithendar` and the password, and the desktop opens in the tab. `web-status` reruns the checks read only;
 `web-remove` (with `confirm_uninstall` set to `web-remove linux-lab`) stops the containers and purges only what
 `web-install` installed. The tunnel, the Access app and the DNS record stay in Cloudflare until you delete them. To
@@ -375,15 +403,19 @@ Setup, once:
 3. Run "Linux Lab - Desktop Management" with `moks-lab-install` (check mode on, then off). Its checks try the runner
    as `moks-lab` and print linux-lab's host key fingerprint.
 4. Run "Lab secrets (contabo-k3s)". It writes Secret `linux-lab-ssh` in namespace `jithendar`: `id_ed25519`, `host`
-   and `known_hosts` (compare the fingerprint in its summary with step 3's).
+   (the value of `LINUX_LAB_HOST`, `linux-lab.jithendar.com`) and `known_hosts` for that name (compare the fingerprint
+   in its summary with step 3's).
 
 moks-cms mounts that Secret (mode 0400) and calls, for example:
 
 ```bash
 ssh -i /etc/linux-lab/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes \
   -o UserKnownHostsFile=/etc/linux-lab/known_hosts -o StrictHostKeyChecking=yes \
-  "moks-lab@$(cat /etc/linux-lab/host)" run smoke
+  "moks-lab@$(cat /etc/linux-lab/host)" run smoke    # host: linux-lab.jithendar.com
 ```
+
+The name only finds the VPS; the key's `from=` limit still checks the address each connection comes from, so it
+works from the k3s nodes only, whatever the DNS record says.
 
 Tests are executables in [`roles/moks_lab/files/tests/`](../contabo-k3s/ansible/roles/moks_lab/files/tests): add one
 there (lower-case name, prints its result, exits 0 on pass), merge, and run `moks-lab-install`; tests no longer in the

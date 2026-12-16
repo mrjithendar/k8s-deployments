@@ -19,7 +19,8 @@ name: Linux Lab - Desktop Management
 # Only SSH is used: no Terraform, no cluster state, no AWS role (the job cannot ask for one: no id-token permission).
 #   LINUX_LAB_SSH_PRIVATE_KEY (secret): linux-lab's own key, without a passphrase; its public half is in root's
 #     authorized_keys on the VPS. Not the cluster's SSH_PRIVATE_KEY, which this workflow never reads.
-#   LINUX_LAB_HOST (secret): the VPS's public address. A secret so that GitHub masks it.
+#   LINUX_LAB_HOST (secret): linux-lab.jithendar.com (a grey-cloud A record) or the VPS's public address. A secret so
+#     that GitHub masks it. moks-cms connects to the same value (Secret linux-lab-ssh, key host).
 #   DESKTOP_PASSWORD_HASH (secret): the desktop user's password as a crypt(3) hash (mkpasswd -m yescrypt).
 #   DESKTOP_SSH_PUBLIC_KEY (variable): the public key that may open the SSH tunnel to RDP as the desktop user.
 #   LINUX_LAB_TUNNEL_TOKEN (secret, web-install only): the token of the Cloudflare Tunnel "linux-lab".

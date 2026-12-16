@@ -1,6 +1,6 @@
 # linux_lab_web
 
-Browser access to the linux-lab desktop (role `linux_desktop`, standalone mode) at `https://linux-lab.jithendar.com`:
+Browser access to the linux-lab desktop (role `linux_desktop`, standalone mode) at `https://lab-desktop.jithendar.com`:
 [Apache Guacamole](https://guacamole.apache.org/) and its guacd, and cloudflared, in Docker on the VPS.
 
 - Every container uses the host's network and listens on 127.0.0.1 only: Tomcat through `files/server.xml`
@@ -18,4 +18,4 @@ Browser access to the linux-lab desktop (role `linux_desktop`, standalone mode) 
 Actions (`linux_lab_web_action`): `web-install`, `web-status` (read only), `web-remove` (needs
 `linux_lab_web_confirm_remove: web-remove linux-lab`). Each ends with the checks in `tasks/checks.yml` and a report.
 Run it through `.github/workflows/linux-lab-desktop.yml`; the setup steps are in
-[docs/contabo-worker-desktop.md](../../../../docs/contabo-worker-desktop.md#browser-access-linux-labjithendarcom).
+[docs/contabo-worker-desktop.md](../../../../docs/contabo-worker-desktop.md#browser-access-lab-desktopjithendarcom).

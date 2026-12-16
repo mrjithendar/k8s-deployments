@@ -1,4 +1,4 @@
-"""MOKS-CMS editorial alert rules in the Prometheus chart (KAN-165, moks-cms D-396): the 29 rules generated in
+"""MOKS-CMS editorial alert rules in the Prometheus chart (KAN-165, moks-cms D-396): the 30 rules generated in
 mrjithendar/moks-cms (docs/seo/alerts-for-minikube-repo.yaml) are in files/alerts.yml, every rule is complete, the jobs
 they read are scraped, events the site's web worker already emails are not emailed again by Alertmanager, and
 `promtool` accepts the file and fires the rules as written (run when promtool is on PATH; CI installs it)."""
@@ -38,7 +38,7 @@ def render(*extra):
     return [d for d in yaml.safe_load_all(out) if d]
 
 
-def test_the_editorial_groups_are_in_the_chart_with_29_complete_rules():
+def test_the_editorial_groups_are_in_the_chart_with_30_complete_rules():
     names = [g['name'] for g in ALERTS['groups']]
     assert len(names) == len(set(names)), 'group names must be unique'
     for name in EDITORIAL_GROUPS:
@@ -46,7 +46,7 @@ def test_the_editorial_groups_are_in_the_chart_with_29_complete_rules():
     alerts = [r['alert'] for g in ALERTS['groups'] for r in g['rules'] if 'alert' in r]
     assert len(alerts) == len(set(alerts)), 'alert names must be unique across the file'
     editorial = editorial_rules()
-    assert len(editorial) == 29
+    assert len(editorial) == 30
     for r in editorial:
         assert r['expr'].strip(), r['alert']
         assert r['labels']['severity'] in {'critical', 'warning', 'info'}, r['alert']

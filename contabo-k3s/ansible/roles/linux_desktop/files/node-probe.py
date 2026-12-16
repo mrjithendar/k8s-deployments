@@ -130,7 +130,8 @@ def user_slice():
     if code != 0:
         return {'exists': False}
     uid = text.strip()
-    props = 'MemoryHigh,MemoryMax,CPUQuotaPerSecUSec,CPUWeight,IOWeight,TasksMax,MemoryCurrent,ActiveState'
+    props = ('MemoryHigh,MemoryMax,MemorySwapMax,CPUQuotaPerSecUSec,CPUWeight,IOWeight,TasksMax,MemoryCurrent,'
+             'ActiveState')
     code, text, _ = run('systemctl', 'show', f'user-{uid}.slice', '-p', props)
     slice_props = dict(line.split('=', 1) for line in text.splitlines() if '=' in line) if code == 0 else {}
     groups = out('id', '-nG', USER).split()

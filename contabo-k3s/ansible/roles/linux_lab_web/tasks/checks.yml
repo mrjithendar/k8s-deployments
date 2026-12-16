@@ -33,11 +33,22 @@
   register: linux_lab_web_ss_after
   changed_when: false
   check_mode: false
+  # guacd and cloudflared's metrics can bind a few seconds after Guacamole answers: read again until every web port
+  # is listening (or nothing should be), then judge whatever the last read found.
+  until: >-
+    linux_lab_web_action == 'web-remove'
+    or [linux_lab_web_http_port, linux_lab_web_guacd_port, linux_lab_web_metrics_port] | map('string')
+       | reject('in', linux_lab_web_ss_after.stdout_lines | map('regex_replace', '^.*:', '') | list) | list | length == 0
+  retries: 6
+  delay: 5
+  # Out of retries: judged below with the other checks, not a stop here.
+  ignore_errors: true
 
 - name: Judge the checks
   vars:
     # "proto port" of every socket not on loopback: what other machines could reach.
-    loopback: '\s(127\.[0-9.]+|\[?::1\]?|\[::ffff:127\.[0-9.]+\]):[0-9*]+$'
+    # A scoped address is written with its interface (127.0.0.53%lo:53), so "%lo" may stand before the port.
+    loopback: '\s(127\.[0-9.]+|\[?::1\]?|\[::ffff:127\.[0-9.]+\])(%\S+)?:[0-9*]+$'
     # Cuts the address from "proto address:port", keeping "proto port" ([::]:22 and *:22 included).
     proto_port: '\s\S*:'
     exposed_before: >-
@@ -49,6 +60,10 @@
     web_ports: ["{{ linux_lab_web_http_port }}", "{{ linux_lab_web_guacd_port }}", "{{ linux_lab_web_metrics_port }}"]
     web_sockets: >-
       {{ linux_lab_web_ss_after.stdout_lines | select('search', ':(' ~ web_ports | join('|') ~ ')$') | list }}
+    # Each web port by itself: one port listening on IPv4 and IPv6 is two sockets, so a count of sockets could pass
+    # with a port missing.
+    web_ports_up: >-
+      {{ web_ports | map('string') | select('in', web_sockets | map('regex_replace', '^.*:', '') | list) | list }}
     removing: "{{ linux_lab_web_action == 'web-remove' }}"
   ansible.builtin.set_fact:
     linux_lab_web_checks:
@@ -58,7 +73,8 @@
       - name: "{{ 'Guacamole, guacd and cloudflared gone' if removing else 'Guacamole, guacd and the tunnel metrics on loopback only' }}"
         ok: >-
           {{ (web_sockets | length == 0) if removing
-             else (web_sockets | length >= 3 and web_sockets | reject('search', loopback) | list | length == 0) }}
+             else (web_ports_up | length == web_ports | length
+                   and web_sockets | reject('search', loopback) | list | length == 0) }}
         detail: "{{ web_sockets | join(', ') or 'nothing listening' }}"
       - name: Guacamole answers on loopback
         ok: "{{ removing or linux_lab_web_http.status == 200 }}"
@@ -84,7 +100,8 @@
     executable: /bin/bash
   register: linux_lab_web_diag
   changed_when: false
-  failed_when: false
+  # Out of retries: judged below with the other checks, not a stop here.
+  ignore_errors: true
   check_mode: false
   when:
     - linux_lab_web_action != 'web-remove'

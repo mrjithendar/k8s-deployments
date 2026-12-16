@@ -149,6 +149,10 @@ jobs:
         env:
           LINUX_LAB_HOST: ${{ secrets.LINUX_LAB_HOST }}
           LINUX_LAB_SSH_PRIVATE_KEY: ${{ secrets.LINUX_LAB_SSH_PRIVATE_KEY }}
+          # linux-lab's SSH host key, "ssh-ed25519 AAAA..." (no address), from `ssh-keygen -y -f
+          # /etc/ssh/ssh_host_ed25519_key.pub` on the host or the first ssh-keyscan. Set: a different key stops the run.
+          # Not set: the first key seen is trusted (trust on first use), with a warning.
+          LINUX_LAB_SSH_HOST_KEY: ${{ vars.LINUX_LAB_SSH_HOST_KEY }}
         run: |
           set -euo pipefail
           [[ -n "$LINUX_LAB_HOST" ]] || { echo "::error::Secret LINUX_LAB_HOST of environment contabo-k3s is not set."; exit 1; }
@@ -161,9 +165,20 @@ jobs:
             || { echo "::error::LINUX_LAB_SSH_PRIVATE_KEY is not a private key without a passphrase"; exit 1; }
           [[ "$public" == ssh-* || "$public" == ecdsa-* ]] \
             || { echo "::error::LINUX_LAB_SSH_PRIVATE_KEY is not a private key without a passphrase"; exit 1; }
+          host_key_checking=accept-new
+          if [[ -n "$LINUX_LAB_SSH_HOST_KEY" ]]; then
+            [[ "$LINUX_LAB_SSH_HOST_KEY" =~ ^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa)\ [A-Za-z0-9+/]+={0,2}$ ]] \
+              || { echo "::error::Variable LINUX_LAB_SSH_HOST_KEY must be one public key: type and base64, no address."; exit 1; }
+            # The session test's accept-new also refuses a key that differs from this line.
+            (umask 077; printf '%s %s\n' "$LINUX_LAB_HOST" "$LINUX_LAB_SSH_HOST_KEY" > ~/.ssh/known_hosts)
+            host_key_checking=yes
+            echo "Host key: pinned ($(ssh-keygen -lf ~/.ssh/known_hosts | cut -d' ' -f2))."
+          else
+            echo "::warning::Variable LINUX_LAB_SSH_HOST_KEY is not set: linux-lab's host key is trusted on first use."
+          fi
           {
             echo "ANSIBLE_PRIVATE_KEY_FILE=$HOME/.ssh/linux-lab"
-            echo "ANSIBLE_SSH_COMMON_ARGS=-o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes"
+            echo "ANSIBLE_SSH_COMMON_ARGS=-o StrictHostKeyChecking=$host_key_checking -o IdentitiesOnly=yes"
           } >> "$GITHUB_ENV"
           mkdir -p "$DESKTOP_REPORT_DIR"
 

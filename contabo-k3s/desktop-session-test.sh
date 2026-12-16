@@ -52,10 +52,15 @@ on_node "useradd --create-home --shell /bin/bash --groups $group $user && chpass
 
 ssh "${ssh_opts[@]}" -N -L "127.0.0.1:$local_port:127.0.0.1:$port" "root@$node" &
 tunnel=$!
+tunnel_up=false
 for _ in $(seq 20); do
-  (exec 3<>"/dev/tcp/127.0.0.1/$local_port") 2>/dev/null && break
+  if (exec 3<>"/dev/tcp/127.0.0.1/$local_port") 2>/dev/null; then tunnel_up=true; break; fi
   sleep 1
 done
+if [[ "$tunnel_up" != true ]]; then
+  detail="the SSH tunnel to RDP on the node did not open within 20 s"
+  exit 1
+fi
 
 connect() {
   xvfb-run -a -s '-screen 0 1280x800x24' \
@@ -73,12 +78,24 @@ wait_for_shell() {
 }
 displays() { on_node "pgrep -u $user -f 'Xorg :[0-9]+' | wc -l"; }
 
+# xrdp-sesman refuses a new session once MaxSessions are running (the owner's own sessions count): say so, rather
+# than a bare timeout.
+capacity() {
+  on_node "max=\$(awk -F= '/^[[:space:]]*MaxSessions[[:space:]]*=/ { gsub(/[[:space:]]/, \"\", \$2); print \$2 }' /etc/xrdp/sesman.ini);
+    echo \"\$(pgrep -c -f 'Xorg :[0-9]+' || true) of \${max:-?}\""
+}
+
 connect
 if ! wait_for_shell 90; then
-  detail="no GNOME Shell for the user within 90 s; see xrdp-sesman's log on the node"
+  detail="no GNOME Shell for the user within 90 s (xrdp sessions running: $(capacity || echo '?')); see xrdp-sesman's log on the node"
   exit 1
 fi
 first_displays="$(displays)"
+# A session is one X server: none means the shell is not from an RDP session, more means a second one was started.
+if [[ "$first_displays" != 1 ]]; then
+  detail="the RDP session has $first_displays X servers, not 1"
+  exit 1
+fi
 
 # Disconnect: the session must keep running.
 kill "$client"; wait "$client" 2>/dev/null || true; client=""
@@ -92,7 +109,7 @@ fi
 # Reconnect: the same session (one X server for the user), still running.
 connect
 sleep 20
-if [[ "$(displays)" != "$first_displays" ]] || ! wait_for_shell 10; then
+if [[ "$(displays)" != 1 ]] || ! wait_for_shell 10; then
   detail="reconnecting did not return to the running session"
   exit 1
 fi

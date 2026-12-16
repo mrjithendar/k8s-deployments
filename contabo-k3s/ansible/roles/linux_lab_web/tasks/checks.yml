@@ -16,6 +16,8 @@
   until: linux_lab_web_action == 'web-remove' or linux_lab_web_http.status == 200
   retries: 24
   delay: 5
+  # Out of retries is a failed check, judged below with the others and written to the report, not a stop here.
+  ignore_errors: true
   check_mode: false
 
 - name: The tunnel's state (cloudflared's /ready, on loopback)
@@ -27,7 +29,28 @@
   until: linux_lab_web_action == 'web-remove' or linux_lab_web_tunnel.status == 200
   retries: 12
   delay: 5
+  ignore_errors: true
   check_mode: false
+
+# When Guacamole or the tunnel is not up, the containers' state and their last log lines say why (a refused or
+# mistyped tunnel token, a crash, a pull that failed). Any token-like string is cut before it is shown.
+- name: Containers and their last log lines (only when a check above is down)
+  ansible.builtin.shell:
+    cmd: >-
+      set -o pipefail;
+      docker compose -f {{ linux_lab_web_config_dir }}/compose.yaml ps -a 2>&1;
+      echo;
+      docker compose -f {{ linux_lab_web_config_dir }}/compose.yaml logs --no-color --tail 30 cloudflared guacamole 2>&1
+      | sed -E 's|eyJ[A-Za-z0-9+/=_-]{20,}|<token>|g; s|(TUNNEL_TOKEN=)[^ ]*|\1<token>|g'
+      | cut -c1-300
+    executable: /bin/bash
+  register: linux_lab_web_diag
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - linux_lab_web_action != 'web-remove'
+    - linux_lab_web_http.status | default(-1) != 200 or linux_lab_web_tunnel.status | default(-1) != 200
 
 - name: Judge the checks
   vars:
@@ -81,6 +104,14 @@
       {% for check in linux_lab_web_checks %}
       | {{ check.name }} | {{ 'ok' if check.ok | bool else '**failed**' }} | {{ check.detail }} |
       {% endfor %}
+      {% if linux_lab_web_diag.stdout | default('') | length > 0 %}
+
+      Containers and their last log lines:
+
+      ```
+      {{ linux_lab_web_diag.stdout }}
+      ```
+      {% endif %}
     dest: "{{ linux_lab_web_report_dir }}/web.md"
     mode: "0600"
   delegate_to: localhost
@@ -93,6 +124,11 @@
   loop: "{{ linux_lab_web_checks }}"
   loop_control:
     label: "{{ item.name }}"
+
+- name: Show the containers and their last log lines
+  ansible.builtin.debug:
+    msg: "{{ linux_lab_web_diag.stdout_lines }}"
+  when: linux_lab_web_diag.stdout_lines | default([]) | length > 0
 
 - name: Stop on failed checks
   ansible.builtin.fail:

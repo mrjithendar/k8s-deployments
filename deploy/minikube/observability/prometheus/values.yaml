@@ -17,7 +17,7 @@ remoteWrite:
   enabled: true
   secretName: prometheus-remote-write-auth
 # Alertmanager (templates/alertmanager.yaml): delivers the firing rules of files/alerts.yml. One receiver, a webhook
-# to the jithendar.com web app (moks-cms POST /api/alerts/alertmanager, D-373), which emails them to the site's alert
+# to the jithendar.com web app (moks-cms POST /api/alerts/alertmanager, D-374), which emails them to the site's alert
 # recipients through the site's own mail provider: no SMTP credentials here. The bearer token is in Secret
 # monitoring/<webhook.secretName> (key token), made by a person, never in Git; the same value is the site's
 # ALERTMANAGER_WEBHOOK_TOKEN (jithendar.com kubernetes/30-jithendar-com.yaml). README "Alertmanager".

@@ -1,0 +1,14 @@
+{{- if .Values.alertmanager.enabled }}
+# Alertmanager: delivers what files/alerts.yml fires (README "Alertmanager"). One replica, no cluster peers, silences
+# and notification log on an emptyDir (lost on restart: a restart can repeat one notification, which the site's
+# receiver drops when it is a copy within 10 minutes). Internal only: no route on the gateway, so silences are made
+# with amtool through kubectl port-forward.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alertmanager-config
+  namespace: {{ .Release.Namespace }}
+data:
+  alertmanager.yml: |
+    {{- include "alertmanager.config" . | nindent 4 }}
+{{- end }}

@@ -69,6 +69,24 @@ groups:
         annotations:
           summary: 'Tempo uses {{ $value | humanizePercentage }} of its memory limit and may be OOM-killed (its volume keeps what was not written yet)'
           runbook_url: 'https://github.com/mrjithendar/k8s-deployments/blob/master/deploy/minikube/observability/tempo/README.md#checks'
+      # Alertmanager could not hand alerts to the site's webhook (token missing or wrong, site down, or the
+      # site's mail failed and it answered 503). Alerts still show in Prometheus → Alerts while this fires.
+      - alert: AlertmanagerNotificationsFailing
+        expr: sum by (integration) (increase(alertmanager_notifications_failed_total{job="alertmanager"}[15m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Alertmanager failed {{ $value | humanize }} {{ $labels.integration }} deliveries in 15 min; alert emails may not be arriving'
+          runbook_url: 'https://github.com/mrjithendar/k8s-deployments/blob/master/deploy/minikube/observability/prometheus/README.md#alertmanager'
+      - alert: AlertmanagerDown
+        expr: up{job="alertmanager"} == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Alertmanager is not responding; firing alerts are not being emailed'
+          runbook_url: 'https://github.com/mrjithendar/k8s-deployments/blob/master/deploy/minikube/observability/prometheus/README.md#alertmanager'
   # Health probes (/api/health) are excluded: they were about half of all requests and diluted both ratios.
   - name: jithendar-com
     rules:

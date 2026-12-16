@@ -55,7 +55,7 @@ def test_alerts_have_runbooks_in_the_readme():
 def test_prometheus_reaches_the_sidecar_ports_past_its_own_envoy():
     out = subprocess.check_output(['helm', 'template', 'prometheus', str(ROOT / 'deploy/minikube/observability/prometheus'),
                                    '-n', 'monitoring'], text=True)
-    deploy = next(d for d in yaml.safe_load_all(out) if d and d['kind'] == 'Deployment')
+    deploy = next(d for d in yaml.safe_load_all(out) if d and d['kind'] == 'Deployment' and d['metadata']['name'] == 'prometheus')
     annotations = deploy['spec']['template']['metadata']['annotations']
     assert set(annotations['traffic.sidecar.istio.io/excludeOutboundPorts'].split(',')) == {'15020', '15090'}
     # Only those ports: everything else still goes out through the sidecar, as mTLS to STRICT targets.

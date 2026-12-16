@@ -138,6 +138,58 @@ sum by (namespace, pod) (
 
 These queries also work in Grafana Explore with the Prometheus data source. If `up` is zero for a target, open Target health and inspect its last scrape error. If `up` is one but a specific dashboard has no data, check the metric names and label filters it expects.
 
+## Alertmanager
+
+Prometheus sends firing alerts to one Alertmanager (`alertmanager.monitoring.svc.cluster.local:9093`, chart
+values `alertmanager.*`). Alertmanager posts them to the site's webhook
+`POST /api/alerts/alertmanager` (decision D-373 in moks-cms), and the site emails the same addresses as its
+existing alert emails. No mail credentials live in the cluster.
+
+- **Routing:** `critical` and `warning` alerts go to the site; `info` alerts stay visible in Prometheus only.
+  A firing `critical` alert hides the `warning` alert of the same name. Alerts are grouped by name and severity,
+  first email after `groupWait`, updates every `groupInterval`, a reminder every `repeatInterval`.
+- **Footprint:** one replica, 10m CPU / 32 MiB requested, no volume (silences and notification history reset
+  when the pod restarts).
+- **Auth:** Alertmanager sends `Authorization: Bearer <token>`. The token is in Secret
+  `monitoring/alertmanager-webhook` (key `token`) and must match `ALERTMANAGER_WEBHOOK_TOKEN` on the site. Until
+  both are set the site answers 404 and `AlertmanagerNotificationsFailing` fires; nothing else changes.
+
+### Turn it on
+
+The same random token goes into both Secrets. Generate it without printing it:
+
+```bash
+token="$(openssl rand -hex 32)"
+kubectl -n monitoring create secret generic alertmanager-webhook --from-literal=token="$token"
+kubectl -n jithendar create secret generic jithendar-com-alertmanager --from-literal=token="$token"
+unset token
+terraform -chdir=minikube-infrastructure apply -var-file=vars/mk4.tfvars   # rolls out Alertmanager
+kubectl -n jithendar rollout restart deployment/jithendar-com                # site reads the new env
+```
+
+To rotate, replace both Secrets the same way, then restart `deployment/alertmanager` in `monitoring` and the
+site.
+
+### Check it
+
+```bash
+kubectl -n monitoring port-forward svc/alertmanager 9093:9093
+# Open http://localhost:9093 for alerts and silences, or:
+curl -s localhost:9093/api/v2/alerts | python3 -m json.tool | head
+```
+
+In Prometheus, **Status → Runtime & build information** lists the Alertmanager as discovered, and the
+`alertmanager` target is up. `AlertmanagerNotificationsFailing` fires when deliveries to the site fail: check
+the Secret on both sides, then the site's `moks_alertmanager_notifications_total{outcome}` metric and logs.
+`AlertmanagerDown` fires when Prometheus can't scrape it. Silence noisy alerts from the UI above.
+
+### Roll back
+
+Set `alertmanager.enabled: false` in `values.yaml` (or revert the change) and run the same `terraform apply`.
+That removes the Deployment, Service and ConfigMap and the `alerting` block, so Prometheus goes back to showing
+alerts only. The site's own alert emails (spend, SEO, flow) never depended on Alertmanager and keep working.
+The Secrets can stay; delete them if no longer wanted.
+
 ## Metrics from EKS
 
 The nodes of the `roboshop-demo` EKS cluster are in private subnets, so this Prometheus cannot scrape them. A Prometheus agent there (tools repository: `deploy/eks/applications/roboshop-demo-prometheus-agent.yaml`) scrapes node-exporter and pushes to `https://jithendar.com/prometheus/api/v1/write`. Those series have `cluster="roboshop-demo"` and `job="eks-node-exporter"`.

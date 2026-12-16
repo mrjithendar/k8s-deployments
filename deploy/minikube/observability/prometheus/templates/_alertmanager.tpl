@@ -10,6 +10,9 @@ route:
     # Informational rules stay in Prometheus → Alerts only.
     - receiver: discard
       matchers: ['severity="info"']
+    # Events the site's web worker already emails itself (moks-cms D-357, D-396): no second email.
+    - receiver: discard
+      matchers: ['delivered_by="web-worker"']
 inhibit_rules:
   # A critical alert hides the warning with the same name (for example a hard and a soft threshold).
   - source_matchers: ['severity="critical"']

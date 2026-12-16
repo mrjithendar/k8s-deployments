@@ -150,6 +150,9 @@ existing alert emails. No mail credentials live in the cluster.
   first email after `groupWait`, updates every `groupInterval`, a reminder every `repeatInterval`.
 - **Footprint:** one replica, 10m CPU / 32 MiB requested, no volume (silences and notification history reset
   when the pod restarts).
+- **Worker-delivered events:** rules labelled `delivered_by="web-worker"` (LiteLLM spend, SEO agent down, flow
+  schedules, backups: moks-cms D-357) are emailed by the site's web worker itself, so Alertmanager routes them to
+  `discard`; they still show in Prometheus → Alerts (moks-cms D-396).
 - **Auth:** Alertmanager sends `Authorization: Bearer <token>`. The token is in Secret
   `monitoring/alertmanager-webhook` (key `token`) and must match `ALERTMANAGER_WEBHOOK_TOKEN` on the site. Until
   both are set the site answers 404 and `AlertmanagerNotificationsFailing` fires; nothing else changes.
@@ -183,11 +186,42 @@ In Prometheus, **Status → Runtime & build information** lists the Alertmanager
 the Secret on both sides, then the site's `moks_alertmanager_notifications_total{outcome}` metric and logs.
 `AlertmanagerDown` fires when Prometheus can't scrape it. Silence noisy alerts from the UI above.
 
+### Test delivery end to end
+
+Two checks, one per half of the path:
+
+1. **Site half** (token set on the site, recipients, mail provider): in the admin, Settings → Email & notifications →
+   Test message → **Send test alert**. It sends a synthetic notification through the site's webhook handling and says
+   what is missing when nothing goes out (moks-cms D-396).
+2. **Cluster half** (Alertmanager holds the same token and reaches the site): fire a test alert in Alertmanager
+   itself. It is grouped and sent after `groupWait` (30 s), and resolves on its own after Alertmanager's
+   `resolve_timeout` (5 minutes):
+
+```bash
+kubectl -n monitoring exec deploy/alertmanager -- amtool alert add MoksCmsDeliveryTest severity=warning \
+  --annotation=summary="Delivery test from Alertmanager; no action needed" --alertmanager.url=http://localhost:9093
+```
+
+   The email `[FIRING:1] MoksCmsDeliveryTest (warning)` arrives at the alert recipients. If it does not:
+   `kubectl -n monitoring logs deploy/alertmanager | grep -i notify` shows the site's answer (`401` = the two Secrets
+   differ, `404` = the site has no token or was not restarted, `503` = the site's mail provider failed), and the
+   site's counter `moks_alertmanager_notifications_total{outcome}` says the same from the other side.
+
+### Editorial rules (moks-cms)
+
+The groups `jithendar-com-seo`, `jithendar-com-seo-agent`, `jithendar-com-seo-ml`, `jithendar-com-news` and
+`jithendar-com-cache-bus` (29 rules) at the end of `files/alerts.yml` are copied from moks-cms
+`docs/seo/alerts-for-minikube-repo.yaml`, which that repository generates (`scripts/build-alerts.py`). Replace that
+block when moks-cms changes it. `tests/test_moks_cms_editorial_alerts.py` checks the rules are complete, read scraped
+jobs, and fire as written (`promtool check rules` and `promtool test rules`; CI installs promtool). They are applied
+with the chart, by the same `terraform apply` as above; until then Prometheus does not evaluate them.
+
 ### Roll back
 
 Set `alertmanager.enabled: false` in `values.yaml` (or revert the change) and run the same `terraform apply`.
 That removes the Deployment, Service and ConfigMap and the `alerting` block, so Prometheus goes back to showing
 alerts only. The site's own alert emails (spend, SEO, flow) never depended on Alertmanager and keep working.
+To remove only the editorial rules, delete their block at the end of `files/alerts.yml` and apply again.
 The Secrets can stay; delete them if no longer wanted.
 
 ## Metrics from EKS

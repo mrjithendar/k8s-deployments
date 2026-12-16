@@ -112,6 +112,9 @@
 - name: Apply changed configuration now
   ansible.builtin.meta: flush_handlers
 
+# install in check mode stopped after the preflight and installed nothing, so there is nothing to check yet.
 - name: Health checks
   ansible.builtin.include_tasks: healthcheck.yml
-  when: linux_desktop_action not in ['preflight', 'status']
+  when:
+    - linux_desktop_action not in ['preflight', 'status']
+    - not (linux_desktop_action == 'install' and ansible_check_mode)

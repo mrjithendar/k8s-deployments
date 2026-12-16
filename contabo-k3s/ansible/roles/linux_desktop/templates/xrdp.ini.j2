@@ -7,8 +7,8 @@ port=tcp://{{ '.' if linux_desktop_rdp_bind_address == '127.0.0.1' else linux_de
 use_vsock=false
 tcp_nodelay=true
 tcp_keepalive=true
-; TLS (Windows App asks for it); the package's self-signed certificate unless replaced.
-security_layer=negotiate
+; TLS{{ ' only' if linux_desktop_rdp_security_layer == 'tls' else ' (Windows App asks for it)' }}; the package's self-signed certificate unless replaced.
+security_layer={{ linux_desktop_rdp_security_layer }}
 crypt_level=high
 certificate=
 key_file=

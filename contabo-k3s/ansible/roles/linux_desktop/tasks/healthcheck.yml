@@ -71,6 +71,12 @@
     rdp_sockets: >-
       {{ linux_desktop_listeners | selectattr('port', 'in', [linux_desktop_rdp_port | string, '3350']) | list }}
     rdp_allowed: "{{ ['127.0.0.1', '::1', linux_desktop_rdp_bind_address] }}"
+    # linux-lab's allow-listed public RDP (roles/linux_lab_rdp): one systemd socket on a public address, in front of
+    # xrdp on loopback, behind its own firewall. Judged by that role's rdp-allow; not a new port here.
+    rdp_public_proxy: >-
+      {{ linux_desktop_listeners | selectattr('port', 'equalto', linux_desktop_rdp_port | string)
+         | map(attribute='address') | map('ld_address_kind') | select('equalto', 'public') | list | length
+         if linux_desktop_rdp_allowlist_proxy | bool else 0 }}
     new_exposed: "{{ before.listeners | ld_new_exposed(linux_desktop_listeners) }}"
     new_unhealthy: "{{ (k8s.unhealthy_pods | default([])) | difference(before.k8s.unhealthy_pods | default([])) }}"
     readable: >-
@@ -132,12 +138,14 @@
       - name: RDP listens on {{ 'nothing (removed)' if removing else (linux_desktop_rdp_bind_address | ld_address_kind) ~ ' only' }}
         ok: >-
           {{ (rdp_sockets | length == 0) if removing
-             else (rdp_sockets | length > 0 and rdp_sockets | map(attribute='address') | difference(rdp_allowed) | length == 0
+             else (rdp_sockets | length > 0
+                   and rdp_sockets | map(attribute='address') | difference(rdp_allowed) | length == rdp_public_proxy | int
                    and after.services['xrdp.service'].ActiveState | default('') == 'active'
                    and after.services['xrdp-sesman.service'].ActiveState | default('') == 'active') }}
         detail: >-
           xrdp {{ after.services['xrdp.service'].ActiveState | default('not installed') }},
-          {{ rdp_sockets | map(attribute='address') | map('ld_address_kind') | unique | join(', ') or 'not listening' }}
+          {{ rdp_sockets | map(attribute='address') | map('ld_address_kind') | unique | join(', ') or 'not listening' }}{{
+             ' (public: the allow-list socket)' if rdp_public_proxy | int > 0 else '' }}
       - name: GNOME and xrdp packages{{ ' removed' if removing else '' }}
         ok: >-
           {{ (after.installed | intersect(linux_desktop_purge | default([])) | length == 0) if removing

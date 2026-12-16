@@ -196,6 +196,11 @@ linux_desktop_clipboard: true
 # Mapping the client's drives into the session (FUSE): off.
 linux_desktop_drive_redirection: false
 linux_desktop_max_bpp: 32
+# negotiate lets the client choose (TLS or classic RDP encryption); tls refuses anything but TLS.
+linux_desktop_rdp_security_layer: negotiate
+# linux-lab only (linux-lab.yml): roles/linux_lab_rdp puts an allow-listed public socket in front of xrdp on loopback.
+# The health checks then accept that one public listener on the RDP port; xrdp itself still listens on loopback.
+linux_desktop_rdp_allowlist_proxy: false
 
 # SSH key of the desktop user, for the tunnel (variable DESKTOP_SSH_PUBLIC_KEY of environment contabo-k3s). It sits
 # in a root-owned file, so the desktop user cannot add keys. With linux_desktop_ssh_tunnel_only the key may only

@@ -449,3 +449,13 @@ def test_linux_lab_workflow_keeps_secrets_out_of_commands_and_logs():
     assert 'secrets.SSH_PRIVATE_KEY' not in LAB_TEXT
     last = LAB_JOB['steps'][-1]
     assert last['if'] == 'always()' and 'rm -rf ~/.ssh/linux-lab' in last['run']
+
+
+def test_install_checks_the_password_hash_before_the_packages():
+    main = yaml.safe_load((ROLE / 'tasks/main.yml').read_text())
+    names = [t['name'] for t in main]
+    early = names.index('Check the password hash before install changes anything')
+    assert early < names.index('Install')
+    check = main[early]
+    assert check['when'] == "linux_desktop_action == 'install'"
+    assert all(task.get('no_log') for task in check['block'] if 'assert' in str(task))

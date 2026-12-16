@@ -45,6 +45,30 @@
         fail_msg: "{{ linux_desktop_action }}: this role has not installed the desktop on {{ inventory_hostname }}"
         quiet: true
 
+# install needs the desktop user's password hash only when it creates the user, but it must know before the packages
+# go on: users.yml checks it again, after the packages, which is too late to stop a half-done install.
+- name: Check the password hash before install changes anything
+  when: linux_desktop_action == 'install'
+  block:
+    - name: Is the desktop user there already
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ linux_desktop_user }}"
+        fail_key: false
+      register: linux_desktop_user_before
+
+    - name: Stop now if the hash to create the desktop user is missing or malformed
+      ansible.builtin.assert:
+        that:
+          - linux_desktop_password_hash | length > 0
+          - linux_desktop_password_hash is match('^\$(y|gy|7|2b|6)\$[^:\s]+$')
+        fail_msg: >-
+          DESKTOP_PASSWORD_HASH is missing or not a crypt(3) hash ($y$, $6$...): make one with
+          `mkpasswd -m yescrypt` and store it as a secret of the workflow's GitHub environment. Nothing was changed.
+        quiet: true
+      when: not linux_desktop_user_before.ansible_facts.getent_passwd[linux_desktop_user]
+      no_log: true
+
 - name: Keep the node's state from before the change, for the health checks
   ansible.builtin.set_fact:
     linux_desktop_before:

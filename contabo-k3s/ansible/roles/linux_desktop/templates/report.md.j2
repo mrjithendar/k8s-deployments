@@ -51,6 +51,14 @@ Warnings:
 | Kubelet reservations | {{ node.kubelet_reservations | dict2items | map(attribute='value') | flatten | join(', ') or 'none set' }} |
 {% endif %}
 | Desktop user | {{ ('exists, ' ~ node.user.sessions | length ~ ' session(s)' ~ (', GNOME running' if node.user.gnome_shell else '')) if node.user.exists else 'does not exist' }} |
+{% set load = node.user.load | default(none) if node.user.exists else none %}
+{% if load %}
+| Desktop held back by its limits | CPU throttled in {{ load.cpu_throttled }} of {{ load.cpu_periods }} periods ({{ (load.cpu_throttled_usec / 1000000) | round(1) }} s); memory over MemoryHigh {{ load.memory_high_events }} times, at MemoryMax {{ load.memory_max_events }}, {{ load.oom_kills }} OOM kills; stalls (some, avg 60 s): CPU {{ (load.cpu_pressure.avg60 ~ '%') if load.cpu_pressure else 'n/a' }}, memory {{ (load.memory_pressure.avg60 ~ '%') if load.memory_pressure else 'n/a' }} |
+{% endif %}
+{% set gfx = node.user.rendering | default(none) if node.user.exists else none %}
+{% if gfx %}
+| Desktop rendering | {{ 'GPU present' if gfx.gpu else 'no GPU: GNOME draws with the CPU' }}{{ (', gnome-shell uses ' ~ ('llvmpipe (software GL)' if gfx.llvm else 'no LLVM') ~ (' via ' ~ gfx.gl_driver | join(', ') if gfx.gl_driver else '')) if gfx.shell_running else ', gnome-shell not running' }} |
+{% endif %}
 {% endif %}
 {% if k8s %}
 

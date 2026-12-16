@@ -13,6 +13,16 @@
       <param name="resize-method">display-update</param>
       <param name="enable-drive">false</param>
       <param name="enable-printing">false</param>
+      <!-- Light for a desktop far away: fewer colours, and none of Windows' visual extras (each is off by default in
+           Guacamole too; said here so it stays so). -->
+      <param name="color-depth">{{ linux_lab_web_rdp_color_depth }}</param>
+      <param name="enable-wallpaper">false</param>
+      <param name="enable-theming">false</param>
+      <param name="enable-font-smoothing">false</param>
+      <param name="enable-full-window-drag">false</param>
+      <param name="enable-desktop-composition">false</param>
+      <param name="enable-menu-animations">false</param>
+      <param name="disable-audio">{{ linux_lab_web_rdp_disable_audio | bool | lower }}</param>
     </connection>
   </authorize>
 </user-mapping>

@@ -253,6 +253,9 @@ linux_desktop_allow_k3s_agent_restart: false
 linux_desktop_cordon_during_restart: false
 # Turn off GNOME's file indexer (tracker-miner-fs-3) for every desktop user: it reads the whole home directory.
 linux_desktop_disable_indexer: true
+# A lighter desktop for a machine with no GPU, far from its users: a solid background, no desktop icons (DING), no
+# hot corner and no external search providers. Defaults only: the user may turn any of them back on.
+linux_desktop_lightweight: true
 linux_desktop_sleep_targets: [sleep.target, suspend.target, hibernate.target, hybrid-sleep.target]
 
 # --- Optional developer tools (separate from the desktop; off by default) ---------------------------------------

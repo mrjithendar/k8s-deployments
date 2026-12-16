@@ -140,9 +140,57 @@ def user_slice():
         fields = line.split()
         if len(fields) >= 3 and fields[2] == USER:
             sessions.append(fields[0])
+    shell = out('pgrep', '-u', USER, '-x', 'gnome-shell').split()
     return {'exists': True, 'uid': int(uid), 'groups': groups, 'slice': slice_props, 'sessions': sessions,
-            'gnome_shell': run('pgrep', '-u', USER, '-x', 'gnome-shell')[0] == 0,
-            'xorg': run('pgrep', '-u', USER, '-f', 'Xorg.*xrdp')[0] == 0}
+            'gnome_shell': bool(shell),
+            'xorg': run('pgrep', '-u', USER, '-f', 'Xorg.*xrdp')[0] == 0,
+            'load': slice_load(uid), 'rendering': rendering(shell[0] if shell else None)}
+
+
+def read_text(path):
+    try:
+        with open(path, encoding='utf-8') as handle:
+            return handle.read()
+    except OSError:
+        return ''
+
+
+def keyed(text):
+    """'key value' lines (cpu.stat, memory.events) as a dict of ints."""
+    pairs = (line.split() for line in text.splitlines())
+    return {fields[0]: int(fields[1]) for fields in pairs if len(fields) == 2 and fields[1].isdigit()}
+
+
+def pressure(text):
+    """The 'some' line of a PSI file: the share of time some task waited, over 10 s and 60 s."""
+    for line in text.splitlines():
+        if line.startswith('some '):
+            fields = dict(item.split('=', 1) for item in line.split()[1:] if '=' in item)
+            return {'avg10': float(fields.get('avg10', 0)), 'avg60': float(fields.get('avg60', 0))}
+    return None
+
+
+def slice_load(uid):
+    """Is the desktop held back by its own limits? CPU throttling, memory reclaim above MemoryHigh, and stalls."""
+    base = f'/sys/fs/cgroup/user.slice/user-{uid}.slice'
+    if not os.path.isdir(base):
+        return None
+    cpu = keyed(read_text(f'{base}/cpu.stat'))
+    events = keyed(read_text(f'{base}/memory.events'))
+    return {'cpu_periods': cpu.get('nr_periods', 0), 'cpu_throttled': cpu.get('nr_throttled', 0),
+            'cpu_throttled_usec': cpu.get('throttled_usec', 0), 'memory_high_events': events.get('high', 0),
+            'memory_max_events': events.get('max', 0), 'oom_kills': events.get('oom_kill', 0),
+            'cpu_pressure': pressure(read_text(f'{base}/cpu.pressure')),
+            'memory_pressure': pressure(read_text(f'{base}/memory.pressure'))}
+
+
+def rendering(shell_pid):
+    """How GNOME draws: with no GPU (/dev/dri) it draws with the CPU, through Mesa's llvmpipe (libLLVM mapped)."""
+    maps = read_text(f'/proc/{shell_pid}/maps') if shell_pid else ''
+    drivers = {os.path.basename(line.split()[-1]) for line in maps.splitlines()
+               if '/dri/' in line and line.split()[-1].endswith('.so')}
+    return {'gpu': bool(glob.glob('/dev/dri/renderD*')), 'shell_running': bool(shell_pid),
+            'llvm': 'libLLVM' in maps, 'gl_driver': sorted(drivers)}
 
 
 def packages(names):

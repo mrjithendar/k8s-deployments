@@ -661,3 +661,39 @@ def test_lab_secrets_writes_the_linux_lab_ssh_secret_from_secrets_only():
     assert 'kubectl -n jithendar create secret generic linux-lab-ssh' in text
     assert '--from-file=id_ed25519=<(printf' in text and 'does not match variable MOKS_LAB_SSH_PUBLIC_KEY' in text
     assert not re.search(r'\b([0-9]{1,3}\.){3}[0-9]{1,3}\b', text.replace('x.x.x.x', ''))
+
+
+# --- A light desktop over a long link --------------------------------------------------------------------------------
+
+_probe_spec = importlib.util.spec_from_file_location('node_probe', ROLE / 'files/node-probe.py')
+PROBE = importlib.util.module_from_spec(_probe_spec)
+_probe_spec.loader.exec_module(PROBE)
+
+
+def test_probe_reads_cgroup_counters_and_pressure():
+    assert PROBE.keyed('nr_periods 120\nnr_throttled 7\nthrottled_usec 350000\nbad line here\n') == {
+        'nr_periods': 120, 'nr_throttled': 7, 'throttled_usec': 350000}
+    psi = 'some avg10=1.50 avg60=0.75 avg300=0.10 total=123\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n'
+    assert PROBE.pressure(psi) == {'avg10': 1.5, 'avg60': 0.75}
+    assert PROBE.pressure('') is None
+    assert PROBE.slice_load('999999') is None  # no such slice: nothing to report, no error
+
+
+def test_desktop_defaults_are_light():
+    assert DEFAULTS['linux_desktop_lightweight'] is True
+    dconf = (ROLE / 'templates/dconf-defaults.j2').read_text()
+    assert 'enable-animations=false' in dconf
+    assert "picture-options='none'" in dconf and "color-shading-type='solid'" in dconf
+    assert "disabled-extensions=['ding@rastersoft.com']" in dconf
+    headers = re.findall(r'^\[(.+)\]$', dconf, re.M)
+    assert len(headers) == len(set(headers))  # one section per schema path
+
+
+def test_browser_rdp_connection_is_light():
+    mapping = (WEB / 'templates/user-mapping.xml.j2').read_text()
+    defaults = yaml.safe_load((WEB / 'defaults/main.yml').read_text())
+    assert defaults['linux_lab_web_rdp_color_depth'] == 16
+    assert '<param name="color-depth">{{ linux_lab_web_rdp_color_depth }}</param>' in mapping
+    for extra in ('wallpaper', 'theming', 'font-smoothing', 'full-window-drag', 'desktop-composition',
+                  'menu-animations'):
+        assert f'<param name="enable-{extra}">false</param>' in mapping

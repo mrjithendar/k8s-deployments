@@ -284,6 +284,14 @@ def test_check_mode_does_not_judge_changes_it_did_not_make():
     health = (ROLE / 'tasks/healthcheck.yml').read_text()
     assert "removing: \"{{ linux_desktop_action == 'uninstall' and not ansible_check_mode }}\"" in health
 
+
+def test_install_dry_run_skips_the_health_checks_of_a_desktop_it_did_not_install():
+    main = yaml.safe_load((ROLE / 'tasks/main.yml').read_text())
+    install = next(t for t in main if t['name'] == 'Install')
+    assert "not ansible_check_mode" in install['when']
+    health = next(t for t in main if t['name'] == 'Health checks')
+    assert "not (linux_desktop_action == 'install' and ansible_check_mode)" in health['when']
+
 # --- Workflow ------------------------------------------------------------------------------------------------------
 
 def step(name):

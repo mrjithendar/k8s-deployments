@@ -402,13 +402,17 @@ alone. xrdp on linux-lab accepts TLS only (`security_layer=tls`).
    curl -4 ifconfig.me
    ```
 
-2. In the repository's Settings > Environments > `contabo-k3s` > Variables, set `LINUX_LAB_RDP_ALLOWED_FROM` to that
-   address. Separate several with commas: `203.0.113.7,198.51.100.20`. A network works too (`198.51.100.0/24`), at most
-   a /16; IPv6 is refused (RDP listens on IPv4 only). Or from a terminal:
+2. In the repository's Settings > Environments > `contabo-k3s` > Secrets, add the secret `LINUX_LAB_RDP_ALLOWED_FROM`
+   with that address. Separate several with commas: `203.0.113.7,198.51.100.20`. A network works too
+   (`198.51.100.0/24`), at most a /16; IPv6 is refused (RDP listens on IPv4 only). Or from a terminal:
 
    ```bash
-   gh variable set LINUX_LAB_RDP_ALLOWED_FROM --env contabo-k3s --repo mrjithendar/k8s-deployments --body "203.0.113.7"
+   gh secret set LINUX_LAB_RDP_ALLOWED_FROM --env contabo-k3s --repo mrjithendar/k8s-deployments --body "$(curl -4 -s ifconfig.me)"
    ```
+
+   It is a secret, not a variable, because this repository's run logs are public: GitHub prints a variable's value
+   in the log of every step that uses it, and masks a secret's. A run stops before it changes anything if the list is
+   still a variable and the secret is missing.
 
 3. Run "Linux Lab - Desktop Management" with `rdp-allow` and check mode off. It checks the list (nothing changes if
    an entry is wrong), loads the allow-list, opens the socket, then checks: xrdp still on loopback, one public socket,
@@ -418,11 +422,10 @@ alone. xrdp on linux-lab accepts TLS only (`security_layer=tls`).
 
 **When your address changes, RDP stops answering.** Home connections get a new address from time to time, and
 travel (another country, a hotel, a phone hotspot) always gives a different one. Then run `curl -4 ifconfig.me` again,
-add the new address to `LINUX_LAB_RDP_ALLOWED_FROM` (drop the ones you no longer use) and rerun `rdp-allow`. Until
-then, the browser at `lab-desktop.jithendar.com` and the SSH tunnel work from anywhere.
+update the secret `LINUX_LAB_RDP_ALLOWED_FROM` with the new address (drop the ones you no longer use) and rerun
+`rdp-allow`. Until then, the browser at `lab-desktop.jithendar.com` and the SSH tunnel work from anywhere.
 
-To close direct RDP again, empty the variable (or delete it) and run `rdp-allow`: the socket, the units and the table
-go, and port 3389 is closed to the network as before. Run that before `uninstall`.
+To close direct RDP again, delete the secret and run `rdp-allow`: the socket, the units and the table go, and port 3389 is closed to the network as before. Run that before `uninstall`.
 
 ### moks-cms lab tests on linux-lab
 

@@ -15,7 +15,7 @@ name: Linux Lab - Desktop Management
 # only) | moks-lab-remove (needs confirm_uninstall = "moks-lab-remove linux-lab"). The moks-lab key runs named tests
 # only, from the k3s nodes only.
 # Direct RDP (contabo-k3s/ansible/linux-lab-rdp.yml, role linux_lab_rdp): rdp-allow opens port 3389 on the VPS's public
-# address to the addresses in LINUX_LAB_RDP_ALLOWED_FROM only, and drops everyone else; with the variable empty it
+# address to the addresses in LINUX_LAB_RDP_ALLOWED_FROM only, and drops everyone else; with the secret empty it
 # closes the port again. Rerun it whenever the list changes.
 #
 # From the GitHub environment "contabo-k3s" (master only), whose desktop settings the worker desktop already uses.
@@ -30,8 +30,8 @@ name: Linux Lab - Desktop Management
 #   DESKTOP_WEB_PASSWORD_SHA256 (secret, web-install only): SHA-256 (hex) of the browser login password.
 #   MOKS_LAB_SSH_PUBLIC_KEY (variable) and MOKS_LAB_ALLOWED_FROM (secret: the k3s nodes' public addresses, comma
 #     separated), moks-lab-install only.
-#   LINUX_LAB_RDP_ALLOWED_FROM (variable): the IPv4 addresses or networks (at most /16) that may use RDP directly,
-#     separated by commas. Empty: port 3389 stays closed to the network.
+#   LINUX_LAB_RDP_ALLOWED_FROM (secret, so that GitHub masks it): the IPv4 addresses or networks (at most /16) that
+#     may use RDP directly, separated by commas. Empty: port 3389 stays closed to the network.
 # This repository is public, and so are its run logs: every output is filtered (env REDACT).
 on:
   workflow_dispatch:
@@ -106,10 +106,22 @@ jobs:
 
     steps:
       # Before anything else: the run's own inputs. Nothing has been read or touched yet.
+      # The RDP allow-list is a secret: a variable's value is printed in the step's env block of this public log. Only
+      # whether each is set reaches this step, never a value.
       - name: Check the inputs
+        env:
+          RDP_LIST_SECRET_SET: ${{ secrets.LINUX_LAB_RDP_ALLOWED_FROM != '' }}
+          RDP_LIST_VARIABLE_SET: ${{ vars.LINUX_LAB_RDP_ALLOWED_FROM != '' }}
         run: |
           set -euo pipefail
           [[ "$TARGET" == linux-lab ]] || { echo "::error::This workflow only manages linux-lab."; exit 1; }
+          if [[ "$RDP_LIST_VARIABLE_SET" == true && "$RDP_LIST_SECRET_SET" != true ]]; then
+            echo "::error::LINUX_LAB_RDP_ALLOWED_FROM is a variable, and variables show in this public log. Add it as a secret of environment contabo-k3s instead, delete the variable, and run again. Nothing was changed."
+            exit 1
+          fi
+          if [[ "$RDP_LIST_VARIABLE_SET" == true ]]; then
+            echo "::warning::The variable LINUX_LAB_RDP_ALLOWED_FROM is no longer read (the secret of the same name is). Delete the variable."
+          fi
           if [[ "$ACTION" == uninstall && "$CONFIRM_UNINSTALL" != "uninstall $TARGET" && "$CHECK_MODE" != true ]]; then
             echo "::error::uninstall needs confirm_uninstall set to: uninstall $TARGET"; exit 1
           fi
@@ -184,7 +196,7 @@ jobs:
         working-directory: contabo-k3s/ansible
         env:
           LINUX_LAB_HOST: ${{ secrets.LINUX_LAB_HOST }}
-          LINUX_LAB_RDP_ALLOWED_FROM: ${{ vars.LINUX_LAB_RDP_ALLOWED_FROM }}
+          LINUX_LAB_RDP_ALLOWED_FROM: ${{ secrets.LINUX_LAB_RDP_ALLOWED_FROM }}
           DESKTOP_PASSWORD_HASH: ${{ contains(fromJSON('["install","configure","rotate-password"]'), inputs.action) && secrets.DESKTOP_PASSWORD_HASH || '' }}
           DESKTOP_SSH_PUBLIC_KEY: ${{ vars.DESKTOP_SSH_PUBLIC_KEY }}
         run: |
@@ -228,13 +240,13 @@ jobs:
           if [[ "$CHECK_MODE" == true ]]; then args+=(--check --diff); fi
           ansible-playbook "${args[@]}" 2>&1 | sed -u -E "$REDACT"
 
-      # Direct RDP from the allow-list. The list is a variable (people's addresses): only the filtered output shows.
+      # Direct RDP from the allow-list. The list is a secret (people's addresses), masked wherever it would print.
       - name: rdp-allow (direct RDP from the allow-list)${{ inputs.check_mode && ' (check mode)' || '' }}
         if: inputs.action == 'rdp-allow'
         working-directory: contabo-k3s/ansible
         env:
           LINUX_LAB_HOST: ${{ secrets.LINUX_LAB_HOST }}
-          LINUX_LAB_RDP_ALLOWED_FROM: ${{ vars.LINUX_LAB_RDP_ALLOWED_FROM }}
+          LINUX_LAB_RDP_ALLOWED_FROM: ${{ secrets.LINUX_LAB_RDP_ALLOWED_FROM }}
         run: |
           set -euo pipefail
           args=(-i inventory/linux-lab.yml linux-lab-rdp.yml --limit "$TARGET")

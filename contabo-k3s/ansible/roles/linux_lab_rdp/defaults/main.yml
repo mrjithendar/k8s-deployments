@@ -4,7 +4,7 @@
 # port 3389 from any address not on the list. Run by .github/workflows/linux-lab-desktop.yml (action rdp-allow)
 # through linux-lab-rdp.yml. README.md beside this file says why it is built this way.
 
-# The allowed addresses: IPv4 addresses or networks, separated by commas or spaces. GitHub variable
+# The allowed addresses: IPv4 addresses or networks, separated by commas or spaces. GitHub secret
 # LINUX_LAB_RDP_ALLOWED_FROM of environment contabo-k3s. Empty: the public port is closed and everything this role put
 # on the machine is removed (xrdp stays on loopback, as before).
 linux_lab_rdp_allowed_from: "{{ lookup('ansible.builtin.env', 'LINUX_LAB_RDP_ALLOWED_FROM') }}"

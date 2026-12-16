@@ -142,7 +142,7 @@ These queries also work in Grafana Explore with the Prometheus data source. If `
 
 Prometheus sends firing alerts to one Alertmanager (`alertmanager.monitoring.svc.cluster.local:9093`, chart
 values `alertmanager.*`). Alertmanager posts them to the site's webhook
-`POST /api/alerts/alertmanager` (decision D-373 in moks-cms), and the site emails the same addresses as its
+`POST /api/alerts/alertmanager` (decision D-374 in moks-cms), and the site emails the same addresses as its
 existing alert emails. No mail credentials live in the cluster.
 
 - **Routing:** `critical` and `warning` alerts go to the site; `info` alerts stay visible in Prometheus only.

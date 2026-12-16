@@ -186,14 +186,15 @@ def test_secrets_stay_out_of_the_log():
 ANSIBLE_PLAYBOOK = shutil.which('ansible-playbook')
 
 
-def run_guards(tmp_path, action, confirm='', mode='standalone', lab_in_cluster=False, token=''):
+def run_guards(tmp_path, action, confirm='', mode='standalone', lab_in_cluster=False, token='', known=True):
     inventory = {
         'all': {'hosts': {'localhost': {'ansible_connection': 'local', 'ansible_host': '127.0.0.1',
                                         'ansible_python_interpreter': '{{ ansible_playbook_python }}'}},
                 'children': {
             'linux_lab': {'hosts': {'linux-lab': {'ansible_host': '192.0.2.10', 'linux_lab_mode': mode}}},
             'k3s_cluster': {'children': {
-                'server': {'hosts': {'master-1': {'ansible_host': '192.0.2.1', 'lab_worker_node_name': 'linux-lab'}}},
+                'server': {'hosts': {'master-1': {'ansible_host': '192.0.2.1',
+                                                  **({'lab_worker_node_name': 'linux-lab'} if known else {})}}},
                 'agent': {'hosts': {'worker-1': {'ansible_host': '192.0.2.2'},
                                     **({'linux-lab': {}} if lab_in_cluster else {})}},
             }},
@@ -236,6 +237,25 @@ def test_guards_refuse_linux_lab_as_a_managed_node(tmp_path):
     result = run_guards(tmp_path, 'preflight', lab_in_cluster=True)
     assert result.returncode != 0
     assert 'must not be' in result.stdout
+
+
+@needs_ansible
+@pytest.mark.parametrize('action,confirm,mode,ok', [
+    ('preflight', '', 'standalone', True),   # read only: reported as a blocker instead
+    ('plan', '', 'standalone', True),
+    ('cordon', '', 'standalone', False),
+    ('network', 'network linux-lab', 'dedicated-worker', False),
+])
+def test_guards_before_terraform_knows_linux_lab(tmp_path, action, confirm, mode, ok):
+    result = run_guards(tmp_path, action, confirm, mode, known=False)
+    assert (result.returncode == 0) == ok, result.stdout[-2000:] + result.stderr[-2000:]
+    if not ok:
+        assert 'no lab worker named linux-lab' in result.stdout
+
+
+def test_the_report_lists_a_lab_worker_terraform_does_not_know():
+    blockers = next(t for t in all_tasks() if t.get('name') == 'Blockers and warnings')
+    assert "does not know linux-lab yet" in str(blockers)
 
 
 # --- Workflow ---------------------------------------------------------------------------------------------------------

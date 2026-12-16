@@ -447,8 +447,10 @@ def test_linux_lab_workflow_keeps_secrets_out_of_commands_and_logs():
     assert not re.search(r'\$\{\{\s*secrets\.', yaml.safe_dump(LAB_JOB['env']))
     key = next(s for s in LAB_JOB['steps'] if s.get('name') == 'SSH key and address')
     assert 'echo "::add-mask::$LINUX_LAB_HOST"' in key['run']
+    # The host key is public (no address in it), so it is a variable; the rest are secrets.
     assert key['env'] == {'LINUX_LAB_HOST': '${{ secrets.LINUX_LAB_HOST }}',
-                          'LINUX_LAB_SSH_PRIVATE_KEY': '${{ secrets.LINUX_LAB_SSH_PRIVATE_KEY }}'}
+                          'LINUX_LAB_SSH_PRIVATE_KEY': '${{ secrets.LINUX_LAB_SSH_PRIVATE_KEY }}',
+                          'LINUX_LAB_SSH_HOST_KEY': '${{ vars.LINUX_LAB_SSH_HOST_KEY }}'}
     assert 'secrets.SSH_PRIVATE_KEY' not in LAB_TEXT
     last = LAB_JOB['steps'][-1]
     assert last['if'] == 'always()' and 'rm -rf ~/.ssh/linux-lab' in last['run']
@@ -811,3 +813,140 @@ def test_desktop_checks_accept_the_allow_list_socket_only_on_linux_lab():
     # xrdp itself never leaves loopback for this: the role's own assert on the bind address is unchanged.
     access = (ROLE / 'tasks/remote-access.yml').read_text()
     assert "linux_desktop_rdp_bind_address == '127.0.0.1'" in access
+
+
+# --- Phase 16 check fixes (Jira KAN-189): checks that could pass on a broken desktop or fail on a working one ---------
+
+@pytest.mark.parametrize('text, usec', [
+    ('5s', 5_000_000), ('1.500000s', 1_500_000), ('1s 500ms', 1_500_000), ('500ms', 500_000), ('2min', 120_000_000),
+    ('infinity', None), ('', None), ('soon', None),
+])
+def test_timespan_usec(text, usec):
+    assert F.timespan_usec(text) == usec
+
+
+LAB_SLICE = {'MemoryHigh': str(8 * GiB), 'MemoryMax': str(10 * GiB), 'MemorySwapMax': '0', 'CPUQuotaPerSecUSec': '5s',
+             'CPUWeight': '100', 'IOWeight': '100', 'TasksMax': '4096'}
+LAB_WANTED = {'MemoryHigh': 8 * GiB, 'MemoryMax': 10 * GiB, 'MemorySwapMax': 0, 'CPUQuota': '500%', 'CPUWeight': 100,
+              'IOWeight': 100, 'TasksMax': 4096}
+
+
+def test_slice_limits_all_in_force():
+    assert F.slice_mismatches(LAB_SLICE, LAB_WANTED) == []
+    assert F.slice_mismatches({**LAB_SLICE, 'CPUQuotaPerSecUSec': '1.500000s'}, {**LAB_WANTED, 'CPUQuota': '150%'}) == []
+
+
+@pytest.mark.parametrize('change, wrong', [
+    ({'MemoryHigh': 'infinity'}, ['MemoryHigh']),
+    ({'CPUQuotaPerSecUSec': 'infinity'}, ['CPUQuota']),
+    ({'MemorySwapMax': 'infinity'}, ['MemorySwapMax']),
+    ({'CPUWeight': '50', 'IOWeight': '50'}, ['CPUWeight', 'IOWeight']),
+])
+def test_slice_limit_not_in_force_is_named(change, wrong):
+    assert F.slice_mismatches({**LAB_SLICE, **change}, LAB_WANTED) == wrong
+
+
+def test_slice_limit_the_probe_did_not_read_is_a_mismatch():
+    props = dict(LAB_SLICE)
+    del props['MemoryHigh']
+    assert F.slice_mismatches(props, LAB_WANTED) == ['MemoryHigh']
+
+
+def test_desktop_health_check_judges_every_limit_the_role_sets():
+    health = (ROLE / 'tasks/healthcheck.yml').read_text()
+    resources = (ROLE / 'tasks/resources.yml').read_text()
+    for name in ('MemoryHigh', 'MemoryMax', 'MemorySwapMax', 'CPUQuota', 'CPUWeight', 'IOWeight', 'TasksMax'):
+        assert f'{name}:' in resources, name
+        assert f"'{name}':" in health, name
+    assert 'MemorySwapMax' in (ROLE / 'files/node-probe.py').read_text()
+    assert 'slice_wrong | length == 0' in health
+
+
+def _web_judge():
+    checks = yaml.safe_load((WEB / 'tasks/checks.yml').read_text())
+    return next(t for t in checks if t['name'] == 'Judge the checks')['vars']
+
+
+def test_web_check_treats_scoped_loopback_as_loopback():
+    loopback = _web_judge()['loopback']
+    for line in ('udp 127.0.0.53%lo:53', 'tcp 127.0.0.54:53', 'tcp [::1]:631', 'tcp [::ffff:127.0.0.1]:8080'):
+        assert re.search(loopback, line), line
+    for line in ('tcp 0.0.0.0:22', 'tcp [::]:22', 'udp 0.0.0.0%eth0:68', 'tcp *:8080'):
+        assert not re.search(loopback, line), line
+
+
+def test_web_check_needs_every_port_not_three_sockets():
+    judge = _web_judge()
+    assert 'web_ports_up | length == web_ports | length' in str(judge) or 'web_ports_up' in judge
+    text = (WEB / 'tasks/checks.yml').read_text()
+    assert 'web_sockets | length >= 3' not in text
+    assert 'web_ports_up | length == web_ports | length' in text
+    # The second read waits for the ports instead of judging a list taken while a container still starts.
+    checks = yaml.safe_load(text)
+    after = next(t for t in checks if t['name'] == 'Listening sockets now (TCP and UDP)')
+    assert after['retries'] >= 3 and after['ignore_errors'] is True and 'web-remove' in after['until']
+
+
+def _run_moks_desktop(tmp_path, listeners, active):
+    """Runs the moks-lab "desktop" test with ss and systemctl replaced by fakes."""
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    (bin_dir / 'ss').write_text('#!/bin/bash\n' + ''.join(
+        f'echo "LISTEN 0 4096 {addr} 0.0.0.0:*"\n' for addr in listeners))
+    (bin_dir / 'systemctl').write_text(
+        '#!/bin/bash\nunit="${@: -1}"\ncase " %s " in *" $unit "*) exit 0;; *) exit 3;; esac\n' % ' '.join(active))
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    import os
+    import subprocess
+    env = {'PATH': f'{bin_dir}:/usr/bin:/bin'}
+    return subprocess.run(['bash', str(MOKS / 'files/tests/desktop')], capture_output=True, text=True, env=env,
+                          cwd=tmp_path, check=False)
+
+
+RUNNING = ['xrdp.service', 'xrdp-sesman.service']
+LOCAL = ['127.0.0.1:3389', '0.0.0.0:22', '[::]:22', '127.0.0.53%lo:53']
+
+
+def test_moks_lab_desktop_test_passes_on_a_private_desktop(tmp_path):
+    result = _run_moks_desktop(tmp_path, LOCAL, RUNNING)
+    assert result.returncode == 0, result.stdout
+    assert 'ok: no RDP port on the network' in result.stdout
+
+
+def test_moks_lab_desktop_test_accepts_the_allow_list_socket_with_its_firewall(tmp_path):
+    socket = ['linux-lab-rdp.socket', 'linux-lab-rdp-firewall.service']
+    result = _run_moks_desktop(tmp_path, LOCAL + ['203.0.113.7:3389'], RUNNING + socket)
+    assert result.returncode == 0, result.stdout
+    assert 'allow-list socket' in result.stdout
+
+
+@pytest.mark.parametrize('extra, active', [
+    (['203.0.113.7:3389'], []),                                     # public RDP, no allow-list socket
+    (['203.0.113.7:3389'], ['linux-lab-rdp.socket']),               # socket without its firewall
+    (['203.0.113.7:3389', '[::]:3389'], ['linux-lab-rdp.socket', 'linux-lab-rdp-firewall.service']),  # two
+    (['0.0.0.0:5901'], []),                                         # VNC on the network
+])
+def test_moks_lab_desktop_test_fails_on_an_exposed_desktop(tmp_path, extra, active):
+    result = _run_moks_desktop(tmp_path, LOCAL + extra, RUNNING + active)
+    assert result.returncode == 1, result.stdout
+    assert result.stdout.rstrip().endswith('FAIL')
+
+
+def test_linux_lab_host_key_can_be_pinned_in_both_workflows():
+    desktop = (ROOT / '.github/workflows/linux-lab-desktop.yml').read_text()
+    secrets = (ROOT / '.github/workflows/lab-secrets.yml').read_text()
+    for text in (desktop, secrets):
+        assert 'LINUX_LAB_SSH_HOST_KEY: ${{ vars.LINUX_LAB_SSH_HOST_KEY }}' in text
+        assert 'trusted on first use' in text  # the warning when it is not pinned
+    assert 'StrictHostKeyChecking=$host_key_checking' in desktop and 'host_key_checking=yes' in desktop
+    assert 'StrictHostKeyChecking=accept-new -o IdentitiesOnly' not in desktop
+    assert 'differs from variable LINUX_LAB_SSH_HOST_KEY; nothing written' in secrets
+
+
+def test_session_test_cannot_pass_without_a_tunnel_or_a_display():
+    script = (ROOT / 'contabo-k3s/desktop-session-test.sh').read_text()
+    assert 'did not open within 20 s' in script
+    assert '[[ "$first_displays" != 1 ]]' in script
+    assert '[[ "$(displays)" != 1 ]]' in script
+    assert 'MaxSessions' in script

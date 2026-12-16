@@ -286,6 +286,7 @@ has a name of its own, `lab-desktop.jithendar.com` (see [Browser access](#browse
    | --- | --- | --- |
    | `LINUX_LAB_HOST` | Secret | `linux-lab.jithendar.com` (or the VPS's public IPv4 address). A secret, so GitHub masks it in the public logs. moks-cms connects to the same value. |
    | `LINUX_LAB_SSH_PRIVATE_KEY` | Secret | The whole of `~/.ssh/linux-lab-ansible` (the private key, from `-----BEGIN` to `-----END`). |
+   | `LINUX_LAB_SSH_HOST_KEY` | Variable (optional) | linux-lab's SSH host key as `type key`, no address: the output of `cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub` on the VPS (run it in your own SSH session). Set, both linux-lab workflows refuse a host that shows another key; not set, the first key seen is trusted and the run prints a warning. |
 
    `DESKTOP_PASSWORD_HASH` and `DESKTOP_SSH_PUBLIC_KEY` are the worker desktop's (see
    [Secrets and variables](#secrets-and-variables)); add them there too if they are not set yet.

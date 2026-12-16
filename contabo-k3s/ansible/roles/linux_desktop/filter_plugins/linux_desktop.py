@@ -242,6 +242,41 @@ def gib(value, digits=1):
     return round(float(value) / 2**30, digits)
 
 
+# systemd time spans as `systemctl show` prints them: "5s", "1.500000s", "1s 500ms", "500ms", "infinity".
+_SPAN = {'us': 1, 'ms': 1000, 's': 1_000_000, 'min': 60_000_000}
+
+
+def timespan_usec(text):
+    """A systemd time span in microseconds; None for "infinity", "" or anything unreadable."""
+    text = str(text or '').strip()
+    if not text or text == 'infinity':
+        return None
+    total = 0.0
+    for part in text.split():
+        match = re.fullmatch(r'([0-9.]+)(us|ms|s|min)', part)
+        if not match:
+            return None
+        total += float(match.group(1)) * _SPAN[match.group(2)]
+    return round(total)
+
+
+def slice_mismatches(props, wanted):
+    """Names of the slice limits that differ from what the role set: `props` is `systemctl show` of the slice (strings),
+    `wanted` the role's values (memory in bytes, CPUQuota as "500%", weights and TasksMax as numbers). A limit the
+    probe did not read counts as a mismatch: the check is that every limit is in force, not only some."""
+    wrong = []
+    for name, value in wanted.items():
+        have = str(props.get('CPUQuotaPerSecUSec' if name == 'CPUQuota' else name, '')).strip()
+        if name == 'CPUQuota':
+            percent = str(value).strip().rstrip('%')
+            ok = percent.replace('.', '', 1).isdigit() and timespan_usec(have) == round(float(percent) * 10_000)
+        else:
+            ok = have == str(int(value))
+        if not ok:
+            wrong.append(name)
+    return wrong
+
+
 class FilterModule:
     def filters(self):
         return {
@@ -255,4 +290,6 @@ class FilterModule:
             'ld_address_kind': address_kind,
             'ld_reservation_plan': reservation_plan,
             'ld_gib': gib,
+            'ld_timespan_usec': timespan_usec,
+            'ld_slice_mismatches': slice_mismatches,
         }

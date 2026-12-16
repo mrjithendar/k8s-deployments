@@ -1,0 +1,241 @@
+name: Linux Lab - Runner Management
+
+# The MOKS Lab runner on the linux-lab VPS (Phase 17, KAN-190): moks-cms's lab-runner/ as the system user moks-runner,
+# in its own slice (moks-lab.slice), calling out to the site over HTTPS only. Role
+# contabo-k3s/ansible/roles/moks_lab_runner through contabo-k3s/ansible/linux-lab-runner.yml. The contract (host layout,
+# runner commands, these actions) is moks-cms docs/engineering/lab-runner-protocol.md. Started by hand only. It never
+# touches Terraform, the cluster's state, any cluster node, or the personal desktop (its account, home and slice are
+# only read). docs/linux-lab-runner.md says how to set it up.
+#
+# Actions: preflight (read only, the default) | install | configure | register | status (read only) | verify |
+# restart | upgrade | rollback | pause | resume | unregister | uninstall (needs confirm_uninstall =
+# "uninstall moks-lab-runner"). install and upgrade copy lab-runner/ of mrjithendar/moks-cms at moks_cms_ref (release =
+# the first 12 characters of its commit); upgrade keeps the running release as previous and switches back by itself if
+# verify fails afterwards. check_mode (on by default) runs the playbook with --check: nothing on the machine changes
+# (verify still runs the runner's verify, which only sends a heartbeat). The order for a new runner: install,
+# register, verify.
+#
+# From the GitHub environment "contabo-k3s" (master only), the same settings the desktop workflow uses. Only SSH is
+# used: no Terraform, no cluster state, no AWS role (the job cannot ask for one: no id-token permission).
+#   LINUX_LAB_SSH_PRIVATE_KEY (secret): linux-lab's own key, without a passphrase (root's authorized_keys on the VPS).
+#   LINUX_LAB_HOST (secret): linux-lab.jithendar.com or the VPS's public address. A secret so that GitHub masks it.
+#   LINUX_LAB_SSH_HOST_KEY (variable, optional): linux-lab's SSH host key, "ssh-ed25519 AAAA..."; set, a different key
+#     stops the run; not set, the first key seen is trusted (trust on first use), with a warning.
+#   MOKS_LAB_RUNNER_ENROLL_KEY (secret, register only): a site API key with the scope lab:runner-enroll, made by an
+#     admin on the site's API keys page. It reaches the register step only, goes to the runner on standard input and
+#     is never written to linux-lab or printed. Delete or revoke it after registering if you like: the runner keeps its
+#     own credential.
+#   MOKS_LAB_RUNNER_SERVER_URL (variable, optional): the site the runner calls, https only. Default
+#     https://jithendar.com.
+# This repository is public, and so are its run logs: every output is filtered (env REDACT).
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to do
+        type: choice
+        default: preflight
+        options:
+          - preflight
+          - install
+          - configure
+          - register
+          - status
+          - verify
+          - restart
+          - upgrade
+          - rollback
+          - pause
+          - resume
+          - unregister
+          - uninstall
+      moks_cms_ref:
+        description: The moks-cms branch, tag or commit whose lab-runner/ to install (install, upgrade)
+        type: string
+        default: master
+      check_mode:
+        description: Check mode (--check --diff), no change on the machine
+        type: boolean
+        default: true
+      confirm_uninstall:
+        description: For uninstall, type "uninstall moks-lab-runner"
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+# One run at a time on linux-lab, never cancelled halfway: the desktop workflow's queue, so the two never overlap.
+concurrency:
+  group: linux-lab-desktop
+  cancel-in-progress: false
+
+jobs:
+  runner:
+    name: ${{ inputs.action }} on linux-lab${{ inputs.check_mode && ' (check mode)' || '' }}
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04-arm
+    environment: contabo-k3s
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      ACTION: ${{ inputs.action }}
+      TARGET: linux-lab
+      CHECK_MODE: ${{ inputs.check_mode }}
+      CONFIRM_UNINSTALL: ${{ inputs.confirm_uninstall }}
+      MOKS_CMS_REF: ${{ inputs.moks_cms_ref }}
+      RUNNER_REPORT_DIR: ${{ github.workspace }}/../runner-report
+      REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/\b[0-9]{9,10}\b/<id>/g; s/[0-9a-f]{32}/<hidden>/g; s/\b(jk|lr)_[A-Za-z0-9_-]{4,}/<hidden>/g'
+
+    steps:
+      # Before anything else: the run's own inputs. Nothing has been read or touched yet.
+      - name: Check the inputs
+        run: |
+          set -euo pipefail
+          if [[ "$ACTION" == uninstall && "$CONFIRM_UNINSTALL" != "uninstall moks-lab-runner" && "$CHECK_MODE" != true ]]; then
+            echo "::error::uninstall needs confirm_uninstall set to: uninstall moks-lab-runner"; exit 1
+          fi
+          if [[ "$ACTION" == install || "$ACTION" == upgrade ]]; then
+            [[ "$MOKS_CMS_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$ && "$MOKS_CMS_REF" != *..* ]] \
+              || { echo "::error::moks_cms_ref must be a branch, tag or commit of moks-cms."; exit 1; }
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # install and upgrade only: lab-runner/ of moks-cms at the ref asked for, beside this checkout's files.
+      - name: Check out moks-cms lab-runner/
+        if: inputs.action == 'install' || inputs.action == 'upgrade'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mrjithendar/moks-cms
+          ref: ${{ inputs.moks_cms_ref }}
+          path: .moks-cms
+          persist-credentials: false
+          sparse-checkout: lab-runner
+          sparse-checkout-cone-mode: true
+
+      - name: The release to install
+        if: inputs.action == 'install' || inputs.action == 'upgrade'
+        run: |
+          set -euo pipefail
+          release="$(git -C .moks-cms rev-parse HEAD | cut -c1-12)"
+          [[ "$release" =~ ^[0-9a-f]{12}$ ]] || { echo "::error::Could not read the moks-cms commit."; exit 1; }
+          for part in moks-lab-runner moks_lab_runner VERSION; do
+            [[ -e ".moks-cms/lab-runner/$part" ]] \
+              || { echo "::error::moks-cms at $MOKS_CMS_REF has no lab-runner/$part."; exit 1; }
+          done
+          echo "Release $release (moks-cms $MOKS_CMS_REF), version $(head -c 40 .moks-cms/lab-runner/VERSION)."
+          {
+            echo "RUNNER_RELEASE=$release"
+            echo "RUNNER_SOURCE=$GITHUB_WORKSPACE/.moks-cms/lab-runner"
+          } >> "$GITHUB_ENV"
+
+      - name: Install Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install Ansible
+        run: python -m pip install --quiet ansible-core==2.18.20
+
+      # The key goes to a file only this job reads; the address is masked before anything could print it.
+      - name: SSH key and address
+        env:
+          LINUX_LAB_HOST: ${{ secrets.LINUX_LAB_HOST }}
+          LINUX_LAB_SSH_PRIVATE_KEY: ${{ secrets.LINUX_LAB_SSH_PRIVATE_KEY }}
+          # linux-lab's SSH host key, "ssh-ed25519 AAAA..." (no address), from `ssh-keygen -y -f
+          # /etc/ssh/ssh_host_ed25519_key.pub` on the host or the first ssh-keyscan. Set: a different key stops the run.
+          # Not set: the first key seen is trusted (trust on first use), with a warning.
+          LINUX_LAB_SSH_HOST_KEY: ${{ vars.LINUX_LAB_SSH_HOST_KEY }}
+        run: |
+          set -euo pipefail
+          [[ -n "$LINUX_LAB_HOST" ]] || { echo "::error::Secret LINUX_LAB_HOST of environment contabo-k3s is not set."; exit 1; }
+          [[ -n "$LINUX_LAB_SSH_PRIVATE_KEY" ]] \
+            || { echo "::error::Secret LINUX_LAB_SSH_PRIVATE_KEY of environment contabo-k3s is not set."; exit 1; }
+          echo "::add-mask::$LINUX_LAB_HOST"
+          install -d -m 700 ~/.ssh
+          (umask 077; printf '%s\n' "$LINUX_LAB_SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/linux-lab)
+          public="$(ssh-keygen -y -P '' -f ~/.ssh/linux-lab | awk '{print $1}')" \
+            || { echo "::error::LINUX_LAB_SSH_PRIVATE_KEY is not a private key without a passphrase"; exit 1; }
+          [[ "$public" == ssh-* || "$public" == ecdsa-* ]] \
+            || { echo "::error::LINUX_LAB_SSH_PRIVATE_KEY is not a private key without a passphrase"; exit 1; }
+          host_key_checking=accept-new
+          if [[ -n "$LINUX_LAB_SSH_HOST_KEY" ]]; then
+            [[ "$LINUX_LAB_SSH_HOST_KEY" =~ ^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa)\ [A-Za-z0-9+/]+={0,2}$ ]] \
+              || { echo "::error::Variable LINUX_LAB_SSH_HOST_KEY must be one public key: type and base64, no address."; exit 1; }
+            (umask 077; printf '%s %s\n' "$LINUX_LAB_HOST" "$LINUX_LAB_SSH_HOST_KEY" > ~/.ssh/known_hosts)
+            host_key_checking=yes
+            echo "Host key: pinned ($(ssh-keygen -lf ~/.ssh/known_hosts | cut -d' ' -f2))."
+          else
+            echo "::warning::Variable LINUX_LAB_SSH_HOST_KEY is not set: linux-lab's host key is trusted on first use."
+          fi
+          {
+            echo "ANSIBLE_PRIVATE_KEY_FILE=$HOME/.ssh/linux-lab"
+            echo "ANSIBLE_SSH_COMMON_ARGS=-o StrictHostKeyChecking=$host_key_checking -o IdentitiesOnly=yes"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_REPORT_DIR"
+
+      - name: Syntax check and the one target
+        working-directory: contabo-k3s/ansible
+        env:
+          LINUX_LAB_HOST: ${{ secrets.LINUX_LAB_HOST }}
+        run: |
+          set -euo pipefail
+          ansible-playbook -i inventory/linux-lab.yml --syntax-check linux-lab-runner.yml 2>&1 | sed -u -E "$REDACT"
+          ansible-playbook -i inventory/linux-lab.yml linux-lab-runner.yml --limit "$TARGET" --list-hosts 2>&1 \
+            | sed -u -E "$REDACT"
+
+      # Before install, as in the desktop workflow: the machine must be ready. Read only, never in check mode.
+      - name: Preflight (read only)
+        if: inputs.action == 'install'
+        working-directory: contabo-k3s/ansible
+        env:
+          LINUX_LAB_HOST: ${{ secrets.LINUX_LAB_HOST }}
+        run: |
+          set -euo pipefail
+          ansible-playbook -i inventory/linux-lab.yml linux-lab-runner.yml --limit "$TARGET" \
+            -e runner_action=preflight 2>&1 | sed -u -E "$REDACT"
+
+      # The enrolment key reaches this step only for register, only through its environment, and the role reads it
+      # only in its register task (no_log), which hands it to the runner on standard input.
+      - name: ${{ inputs.action }}${{ inputs.check_mode && ' (check mode)' || '' }}
+        working-directory: contabo-k3s/ansible
+        env:
+          LINUX_LAB_HOST: ${{ secrets.LINUX_LAB_HOST }}
+          MOKS_LAB_RUNNER_ENROLL_KEY: ${{ inputs.action == 'register' && secrets.MOKS_LAB_RUNNER_ENROLL_KEY || '' }}
+          MOKS_LAB_RUNNER_SERVER_URL: ${{ vars.MOKS_LAB_RUNNER_SERVER_URL }}
+        run: |
+          set -euo pipefail
+          server_url="${MOKS_LAB_RUNNER_SERVER_URL:-https://jithendar.com}"
+          [[ "$server_url" == https://* ]] \
+            || { echo "::error::Variable MOKS_LAB_RUNNER_SERVER_URL must start with https://"; exit 1; }
+          extra="$(jq -cn --arg action "$ACTION" --arg confirm "$CONFIRM_UNINSTALL" --arg url "$server_url" \
+            --arg source "${RUNNER_SOURCE:-}" --arg release "${RUNNER_RELEASE:-}" \
+            '{runner_action: $action, runner_confirm: $confirm, runner_server_url: $url,
+              runner_source: $source, runner_release: $release}')"
+          args=(-i inventory/linux-lab.yml linux-lab-runner.yml --limit "$TARGET" -e "$extra")
+          if [[ "$CHECK_MODE" == true ]]; then args+=(--check --diff); fi
+          ansible-playbook "${args[@]}" 2>&1 | sed -u -E "$REDACT"
+
+      - name: Summary
+        if: always()
+        run: |
+          shopt -s nullglob
+          {
+            echo "## $ACTION on $TARGET$([[ "$CHECK_MODE" == true ]] && echo ' (check mode)')"
+            for report in "$RUNNER_REPORT_DIR"/runner-preflight.md "$RUNNER_REPORT_DIR"/runner-"$ACTION".md; do
+              [[ -f "$report" ]] || continue
+              sed -E "$REDACT" "$report"; echo
+              [[ "$ACTION" != preflight ]] || break  # the same file twice
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"  # also in the log, which can be read without the run page
+
+      - name: Remove the key, the moks-cms checkout and the reports
+        if: always()
+        run: rm -rf ~/.ssh/linux-lab "$RUNNER_REPORT_DIR" .moks-cms

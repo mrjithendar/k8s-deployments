@@ -1,0 +1,53 @@
+# rollback: swap current and previous, restart and verify. Stops before changing anything if there is no previous.
+- name: Installed
+  ansible.builtin.include_tasks: installed.yml
+
+- name: Stop without a previous release
+  ansible.builtin.assert:
+    that:
+      - runner_paths[runner_previous].islnk | default(false)
+      - runner_state.previous | length > 0
+      - runner_state.previous != runner_state.release
+    fail_msg: >-
+      There is no previous release to roll back to ({{ runner_previous }} is missing or the same as current).
+      Nothing was changed.
+    quiet: true
+
+- name: The previous release is still there
+  ansible.builtin.stat:
+    path: "{{ runner_paths[runner_previous].lnk_target }}/moks-lab-runner"
+    get_checksum: false
+  register: runner_previous_launcher
+
+- name: Stop if it is gone
+  ansible.builtin.assert:
+    that: runner_previous_launcher.stat.exists
+    fail_msg: "{{ runner_paths[runner_previous].lnk_target }} is gone: nothing to roll back to. Nothing was changed."
+    quiet: true
+
+- name: Remember both releases
+  ansible.builtin.set_fact:
+    runner_rollback_to: "{{ runner_paths[runner_previous].lnk_target }}"
+    runner_rollback_from: "{{ runner_paths[runner_current].lnk_target }}"
+
+- name: Point current at the previous release
+  ansible.builtin.file:
+    src: "{{ runner_rollback_to }}"
+    dest: "{{ runner_current }}"
+    state: link
+    force: true
+    owner: root
+    group: root
+
+- name: Keep the release rolled back from as previous
+  ansible.builtin.file:
+    src: "{{ runner_rollback_from }}"
+    dest: "{{ runner_previous }}"
+    state: link
+    force: true
+    owner: root
+    group: root
+
+- name: Restart and verify
+  ansible.builtin.include_tasks: service.yml
+  when: runner_state.registered | bool and not ansible_check_mode

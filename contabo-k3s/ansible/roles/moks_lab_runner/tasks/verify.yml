@@ -1,0 +1,7 @@
+# verify: the runner's own verify, as moks-runner (probes, the site's `self`, one heartbeat), and the checks. Under
+# --check too: it writes only the runner's last_heartbeat.json.
+- name: Installed
+  ansible.builtin.include_tasks: installed.yml
+
+- name: Verify
+  ansible.builtin.include_tasks: verify-run.yml

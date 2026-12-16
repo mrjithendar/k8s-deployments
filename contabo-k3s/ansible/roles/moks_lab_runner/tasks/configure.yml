@@ -1,0 +1,12 @@
+# configure: the configuration file only (server URL, name, heartbeat). The runner restarts if it runs.
+- name: Installed
+  ansible.builtin.include_tasks: installed.yml
+
+- name: Configuration (root:moks-runner 0640)
+  ansible.builtin.template:
+    src: runner.toml.j2
+    dest: "{{ runner_config_file }}"
+    owner: root
+    group: "{{ runner_group }}"
+    mode: "0640"
+  notify: Restart the runner if it runs

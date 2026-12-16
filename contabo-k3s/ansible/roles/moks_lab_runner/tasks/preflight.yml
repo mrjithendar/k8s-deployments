@@ -1,0 +1,148 @@
+# Read only, safe with and without --check: is linux-lab ready for the runner, and if the runner is installed, what does
+# its own preflight say. Nothing here writes to the host; the report goes to the machine running Ansible.
+- name: Operating system
+  ansible.builtin.slurp:
+    src: /etc/os-release
+  register: runner_os_release
+
+- name: Python version
+  ansible.builtin.command:
+    argv: ["{{ runner_python }}", "-I", "-c", "import sys; print('%d.%d.%d' % sys.version_info[:3])"]
+  register: runner_python_version
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Init system, sudo (runs the runner's commands as moks-runner) and the shell moks-runner gets
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop: [/run/systemd/system, /usr/bin/sudo, /usr/sbin/nologin]
+  register: runner_host_paths
+
+- name: systemd version
+  ansible.builtin.command: systemctl --version
+  register: runner_systemd_version
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Free disk where the runner keeps its code and state
+  ansible.builtin.command: df -B1 --output=avail {{ item }}
+  loop: [/opt, /var/lib]
+  register: runner_disk
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Memory
+  ansible.builtin.slurp:
+    src: /proc/meminfo
+  register: runner_meminfo
+
+- name: CPUs
+  ansible.builtin.command: nproc
+  register: runner_nproc
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: What of the runner is there
+  ansible.builtin.include_tasks: state.yml
+
+# Contract: preflight changes nothing, prints JSON, exits 0 or 1 (a required check failed). Only if installed.
+- name: Runner preflight (as moks-runner)
+  ansible.builtin.command:
+    argv: "{{ runner_argv + ['preflight'] }}"
+    chdir: /
+  become: true
+  become_user: "{{ runner_user }}"
+  become_method: sudo
+  environment:
+    MOKS_LAB_RUNNER_CONFIG: "{{ runner_config_file }}"
+  register: runner_preflight
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: runner_state.account | bool and runner_state.installed | bool and runner_state.configured | bool
+
+# The desktop's home must stay closed to moks-runner (the service also has ProtectHome=yes). Only tried, as
+# moks-runner, when both accounts exist; nothing is read from the home.
+- name: Can moks-runner list the desktop account's home
+  ansible.builtin.command:
+    argv: [test, -r, "{{ runner_desktop.home }}", -a, -x, "{{ runner_desktop.home }}"]
+  become: true
+  become_user: "{{ runner_user }}"
+  become_method: sudo
+  register: runner_desktop_reach
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: runner_state.account | bool and runner_desktop.exists | bool and runner_desktop.home | length > 0
+
+- name: Judge the preflight
+  vars:
+    os: "{{ runner_os_release.content | b64decode | mlr_os_release }}"
+    python: "{{ runner_python_version.stdout | default('') | trim }}"
+    systemd_line: "{{ runner_systemd_version.stdout_lines | default([]) | first | default('') }}"
+    mem: "{{ runner_meminfo.content | b64decode | mlr_meminfo }}"
+    disk: "{{ runner_disk.results | map(attribute='stdout', default='') | map('mlr_df_avail') | list }}"
+    pf: "{{ runner_preflight.stdout | default('') | mlr_json }}"
+    caps: "{{ pf.capabilities | default([]) if pf.capabilities | default([]) is sequence else [] }}"
+    id_lines: "{{ runner_id.stdout_lines | default([]) }}"
+    pf_rc: "{{ runner_preflight.rc | default(-1) }}"
+  ansible.builtin.set_fact:
+    runner_checks:
+      - name: Ubuntu 24.04
+        ok: "{{ os.ID | default('') == 'ubuntu' and os.VERSION_ID | default('') == '24.04' }}"
+        detail: "{{ os.PRETTY_NAME | default('unknown') }}"
+      - name: "{{ runner_python }} {{ runner_python_min }} or newer"
+        ok: "{{ python is match('^[0-9]+[.][0-9]+') and python is version(runner_python_min, '>=') }}"
+        detail: "{{ python or 'not found' }}"
+      - name: systemd runs the machine
+        ok: "{{ runner_host_paths.results[0].stat.isdir | default(false) }}"
+        detail: "{{ systemd_line or 'no systemctl' }}"
+      - name: sudo and nologin present
+        ok: "{{ runner_host_paths.results[1].stat.exists and runner_host_paths.results[2].stat.exists }}"
+        detail: Ansible runs the runner's commands as moks-runner through sudo; moks-runner's shell is nologin
+      - name: Free disk (report)
+        ok: true
+        detail: >-
+          /opt {{ disk[0] | human_readable }}, /var/lib {{ disk[1] | human_readable }} free{{ ' (low)'
+          if disk | min < runner_min_disk_free_mb | int * 1048576 else '' }}
+      - name: Memory and CPUs (report)
+        ok: true
+        detail: >-
+          {{ mem.MemAvailable | default(0) | human_readable }} available of {{ mem.MemTotal | default(0)
+          | human_readable }}, {{ runner_nproc.stdout | default('?') | trim }} CPUs{{ ' (low)'
+          if mem.MemAvailable | default(0) < runner_min_memory_available_mb | int * 1048576 else '' }}
+      - name: Runner
+        ok: "{{ not runner_state.installed | bool or pf_rc | int == 0 }}"
+        detail: >-
+          {% if not runner_state.anything | bool %}not installed: run install next{%
+          elif not runner_state.installed | bool %}partly installed (no current release): run install{%
+          else %}release {{ runner_state.release }}, version {{ runner_state.version or '?' }}, {{
+          'registered' if runner_state.registered | bool else 'not registered' }}{{
+          ', paused' if runner_state.paused | bool else '' }}; its preflight exited {{ pf_rc }}{%
+          if caps %}; capabilities ok: {{ caps | selectattr('ok', 'defined') | selectattr('ok') | map(attribute='id')
+          | join(' ') or 'none' }}{% endif %}{% if pf_rc | int != 0 %}: {{ (runner_preflight.stderr | default('')
+          or runner_preflight.stdout | default('')) | mlr_redact | regex_replace('\\s+', ' ') | truncate(200)
+          }}{% endif %}{% endif %}
+      - name: Account moks-runner (if there) in its own group only, password locked
+        ok: >-
+          {{ not runner_state.account | bool or ((id_lines | first | default('')).split() == [runner_group]
+             and (id_lines | last | default('')) == 'L') }}
+        detail: >-
+          {{ ('groups ' ~ (id_lines | first | default('')) ~ ', password ' ~ (id_lines | last | default('?')))
+             if runner_state.account | bool else 'not there yet' }}
+      - name: Desktop account {{ runner_desktop_user }} and its slice left alone (read only)
+        ok: "{{ runner_desktop_reach.rc | default(1) != 0 }}"
+        detail: >-
+          {% if runner_desktop.exists | bool %}uid {{ runner_desktop.uid }}, home {{ runner_desktop.home_mode
+          or '?' }}, user-{{ runner_desktop.uid }}.slice MemoryMax={{ runner_desktop.slice.MemoryMax | default('?')
+          }}; moks-runner {{ 'cannot' if runner_desktop_reach.rc | default(1) != 0 else 'CAN' }} list its home{{
+          '' if runner_state.account | bool else ' (not tried: no moks-runner yet)' }}{%
+          else %}no such account{% endif %}
+
+- name: Report
+  ansible.builtin.include_tasks: report.yml

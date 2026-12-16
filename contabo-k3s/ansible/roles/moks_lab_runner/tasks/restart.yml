@@ -1,0 +1,12 @@
+# restart: the service only, and only where the runner is registered (without a credential it would not start).
+- name: Installed
+  ansible.builtin.include_tasks: installed.yml
+
+- name: Restart and verify
+  ansible.builtin.include_tasks: service.yml
+  when: runner_state.registered | bool
+
+- name: Nothing to restart before register
+  ansible.builtin.debug:
+    msg: The runner is not registered, so it does not run; run register.
+  when: not runner_state.registered | bool

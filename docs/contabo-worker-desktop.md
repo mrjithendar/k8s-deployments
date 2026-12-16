@@ -354,7 +354,9 @@ One-time setup, in the Cloudflare dashboard and GitHub (only the account owner c
 
    (`gh` asks for the value; paste it there, not into a chat or a file.)
 3. **Public hostname** in that tunnel: subdomain `lab-desktop`, domain `jithendar.com`, service `HTTP`, URL
-   `localhost:8080`. Cloudflare creates the DNS record. Leave the `linux-lab` A record as it is: it is SSH's.
+   `127.0.0.1:8080`. Write `127.0.0.1`, not `localhost`: Guacamole listens on 127.0.0.1 only, and cloudflared can
+   read `localhost` as `::1`, which gives a 502 Bad Gateway after the Access sign-in. Cloudflare creates the DNS
+   record. Leave the `linux-lab` A record as it is: it is SSH's.
 4. **Browser password**: the Guacamole login is user `jithendar` and a password whose SHA-256 is the secret
    `DESKTOP_WEB_PASSWORD_SHA256`. Use the desktop password, and one sign-in opens the desktop too (Guacamole passes
    it on to xrdp). The password itself is never stored, only its hash:

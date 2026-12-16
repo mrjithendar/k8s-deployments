@@ -1,0 +1,14 @@
+// {{ ansible_managed }}: linux_desktop role.
+// RDP users have no administrator rights: answer "no" at once instead of the password prompts GNOME raises in a
+// remote session (colour profiles, system package refresh).
+polkit.addRule(function (action, subject) {
+  if (!subject.isInGroup("{{ linux_desktop_rdp_group }}")) {
+    return polkit.Result.NOT_HANDLED;
+  }
+  if (action.id.indexOf("org.freedesktop.color-manager.") === 0 ||
+      action.id === "org.freedesktop.packagekit.system-sources-refresh" ||
+      action.id === "org.freedesktop.NetworkManager.network-control") {
+    return polkit.Result.NO;
+  }
+  return polkit.Result.NOT_HANDLED;
+});

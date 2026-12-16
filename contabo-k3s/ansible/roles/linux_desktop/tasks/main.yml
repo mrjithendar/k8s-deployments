@@ -1,0 +1,114 @@
+# One action per run (linux_desktop_action). preflight and status change nothing; every other action starts with the
+# same look at the node and ends with the health checks, which compare the node with how it was before.
+- name: Check the action and its switches
+  ansible.builtin.assert:
+    that:
+      - linux_desktop_action in linux_desktop_actions
+      - linux_desktop_allow_k3s_agent_restart | bool or linux_desktop_action != 'apply-resource-reservations'
+          or ansible_check_mode
+      - linux_desktop_action != 'uninstall' or linux_desktop_confirm_uninstall == 'uninstall ' ~ inventory_hostname
+          or ansible_check_mode
+    fail_msg: >-
+      {{ 'Unknown action ' ~ linux_desktop_action ~ '; one of ' ~ linux_desktop_actions | join(', ')
+         if linux_desktop_action not in linux_desktop_actions
+         else ('apply-resource-reservations restarts k3s-agent: set linux_desktop_allow_k3s_agent_restart'
+               if linux_desktop_action == 'apply-resource-reservations'
+               else 'uninstall needs linux_desktop_confirm_uninstall set to "uninstall ' ~ inventory_hostname ~ '"') }}
+    quiet: true
+
+- name: Read-only preflight
+  ansible.builtin.include_tasks: preflight.yml
+  when: linux_desktop_action in ['preflight', 'install']
+
+- name: Status
+  ansible.builtin.include_tasks: status.yml
+  when: linux_desktop_action == 'status'
+
+- name: Everything else needs the desktop this role installed
+  when: linux_desktop_action not in ['preflight', 'install', 'status']
+  block:
+    - name: Look at the node
+      ansible.builtin.include_tasks: facts.yml
+
+    - name: Read this role's record of the install
+      ansible.builtin.stat:
+        path: "{{ linux_desktop_state_dir }}/installed-packages"
+      register: linux_desktop_state_file
+      check_mode: false
+
+    - name: Stop if this role did not install the desktop here
+      ansible.builtin.assert:
+        that: linux_desktop_state_file.stat.exists
+        fail_msg: "{{ linux_desktop_action }}: this role has not installed the desktop on {{ inventory_hostname }}"
+        quiet: true
+
+- name: Keep the node's state from before the change, for the health checks
+  ansible.builtin.set_fact:
+    linux_desktop_before:
+      node: "{{ linux_desktop_node }}"
+      k8s: "{{ linux_desktop_k8s }}"
+      listeners: "{{ linux_desktop_listeners }}"
+  when: linux_desktop_action not in ['preflight', 'status']
+
+# In check mode install stops after the preflight: its report already lists what apt would install, and the steps
+# after the packages depend on them.
+- name: Install
+  when: linux_desktop_action == 'install' and not ansible_check_mode
+  block:
+    - name: Back up what the role will change
+      ansible.builtin.include_tasks: backup.yml
+    - name: Install the packages
+      ansible.builtin.include_tasks: install.yml
+    - name: Users
+      ansible.builtin.include_tasks: users.yml
+    - name: Configure GNOME and xrdp
+      ansible.builtin.include_tasks: configure.yml
+    - name: SSH tunnel and listening address
+      ansible.builtin.include_tasks: remote-access.yml
+    - name: Desktop resource limits
+      ansible.builtin.include_tasks: resources.yml
+    - name: Developer tools
+      ansible.builtin.include_tasks: developer-tools.yml
+      when: linux_desktop_install_developer_tools | bool
+
+- name: Configure
+  when: linux_desktop_action == 'configure'
+  block:
+    - name: Back up what the role will change
+      ansible.builtin.include_tasks: backup.yml
+    - name: Users
+      ansible.builtin.include_tasks: users.yml
+    - name: Configure GNOME and xrdp
+      ansible.builtin.include_tasks: configure.yml
+    - name: SSH tunnel and listening address
+      ansible.builtin.include_tasks: remote-access.yml
+    - name: Desktop resource limits
+      ansible.builtin.include_tasks: resources.yml
+    - name: Developer tools
+      ansible.builtin.include_tasks: developer-tools.yml
+      when: linux_desktop_install_developer_tools | bool
+
+- name: Rotate the desktop user's password
+  ansible.builtin.include_tasks: users.yml
+  vars:
+    linux_desktop_rotate_password: true
+  when: linux_desktop_action == 'rotate-password'
+
+- name: Restart the RDP listener
+  ansible.builtin.include_tasks: restart-rdp.yml
+  when: linux_desktop_action == 'restart-rdp'
+
+- name: Kubelet reservations (restarts k3s-agent)
+  ansible.builtin.include_tasks: reservations.yml
+  when: linux_desktop_action == 'apply-resource-reservations'
+
+- name: Uninstall
+  ansible.builtin.include_tasks: uninstall.yml
+  when: linux_desktop_action == 'uninstall'
+
+- name: Apply changed configuration now
+  ansible.builtin.meta: flush_handlers
+
+- name: Health checks
+  ansible.builtin.include_tasks: healthcheck.yml
+  when: linux_desktop_action not in ['preflight', 'status']

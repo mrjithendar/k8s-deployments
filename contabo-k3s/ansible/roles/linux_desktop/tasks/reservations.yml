@@ -1,0 +1,150 @@
+# apply-resource-reservations: take the desktop's share out of what Kubernetes may schedule on the node (kubelet
+# system-reserved), so the scheduler stops counting on memory the desktop uses. This is the one action that restarts
+# k3s-agent, and only with linux_desktop_allow_k3s_agent_restart. Running pods keep running through the restart (the
+# containers are not children of the agent's process). Before anything changes, the plan must show that every
+# request bound to the node and the memory its pods use now still fit. A k3s-agent that does not come back Ready
+# gets the old setting back. Never drains, never evicts.
+- name: Read this role's reservation in force now
+  ansible.builtin.slurp:
+    src: "{{ linux_desktop_state_dir }}/reservation"
+  register: linux_desktop_reservation_record
+  failed_when: false
+
+- name: Keep it
+  ansible.builtin.set_fact:
+    linux_desktop_previous_reservation: "{{ (linux_desktop_reservation_record.content | default('') | b64decode).split() }}"
+
+- name: Work out the plan
+  vars:
+    previous: "{{ linux_desktop_previous_reservation }}"
+    others: >-
+      {{ linux_desktop_node.kubelet_reservations | dict2items
+         | rejectattr('key', 'equalto', linux_desktop_reservation_file) | map(attribute='value') | flatten
+         | select('match', '^(system-reserved|kube-reserved|reserved-cpus)=') | list }}
+  ansible.builtin.set_fact:
+    linux_desktop_blockers: >-
+      {{ (['the Kubernetes API could not be asked about the node'] if not linux_desktop_k8s else [])
+         + (['reservations are set elsewhere already (' ~ others | join(', ') ~ '): merge them by hand, this role '
+             ~ 'will not override or add to them'] if others else []) }}
+    linux_desktop_warnings: >-
+      {{ (['pods keep state on this node (' ~ linux_desktop_k8s.stateful_pods | map(attribute='name') | join(', ')
+           ~ '): they keep running through the agent restart, but plan a maintenance window']
+          if linux_desktop_k8s and linux_desktop_k8s.stateful_pods else []) }}
+    linux_desktop_reservation_plan: >-
+      {{ linux_desktop_k8s | ld_reservation_plan(linux_desktop_system_reserved_cpu, linux_desktop_system_reserved_memory,
+                                                linux_desktop_node.kubepods_memory | default(0, true),
+                                                linux_desktop_max_kubepods_usage_ratio,
+                                                previous[0] | default(0), previous[1] | default(0))
+         if linux_desktop_k8s else {'ok': false, 'problems': ['no data']} }}
+
+- name: Add the plan's problems
+  ansible.builtin.set_fact:
+    linux_desktop_blockers: "{{ linux_desktop_blockers + linux_desktop_reservation_plan.problems }}"
+
+- name: Write the reservation report
+  ansible.builtin.include_tasks: report.yml
+  vars:
+    linux_desktop_report_name: reservations
+
+- name: Stop if it does not fit
+  ansible.builtin.fail:
+    msg: "Not changing the reservations: {{ linux_desktop_blockers | join('; ') }}"
+  when: linux_desktop_blockers | length > 0
+
+- name: Change and restart (not in check mode)
+  when: not ansible_check_mode
+  block:
+    - name: Cordon the node during the restart
+      ansible.builtin.command:
+        argv: [k3s, kubectl, cordon, "{{ inventory_hostname }}"]
+      delegate_to: "{{ linux_desktop_kube_host }}"
+      when: linux_desktop_cordon_during_restart | bool and not linux_desktop_k8s.unschedulable
+      register: linux_desktop_cordoned
+      changed_when: true
+
+    - name: K3s drop-in directory (k3s reads /etc/rancher/k3s/config.yaml.d/*.yaml after config.yaml)
+      ansible.builtin.file:
+        path: "{{ linux_desktop_reservation_file | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Kubelet reservation
+      ansible.builtin.copy:
+        content: |
+          # Managed by Ansible: linux_desktop role (apply-resource-reservations). CPU and memory kept back from
+          # Kubernetes for the system and the desktop. Removing this file needs a k3s-agent restart to take effect.
+          kubelet-arg+:
+            - "system-reserved=cpu={{ linux_desktop_system_reserved_cpu }},memory={{ linux_desktop_system_reserved_memory }}"
+        dest: "{{ linux_desktop_reservation_file }}"
+        owner: root
+        group: root
+        mode: "0600"
+      register: linux_desktop_reservation_written
+
+    - name: Restart k3s-agent
+      ansible.builtin.systemd_service:
+        name: k3s-agent.service
+        state: restarted
+      when: linux_desktop_reservation_written is changed  # noqa: no-handler
+
+    - name: Wait for the node to be Ready again
+      ansible.builtin.command:
+        argv: [k3s, kubectl, wait, --for=condition=Ready, "node/{{ inventory_hostname }}", --timeout=300s]
+      delegate_to: "{{ linux_desktop_kube_host }}"
+      changed_when: false
+
+    - name: Allocatable now
+      ansible.builtin.command:
+        argv: [k3s, kubectl, get, node, "{{ inventory_hostname }}", -o, "jsonpath={.status.allocatable.memory}"]
+      delegate_to: "{{ linux_desktop_kube_host }}"
+      register: linux_desktop_allocatable_after
+      changed_when: false
+
+    - name: The kubelet applied the reservation
+      ansible.builtin.assert:
+        that: >-
+          (linux_desktop_allocatable_after.stdout | ld_quantity)
+          <= linux_desktop_reservation_plan.allocatable_after.memory + 268435456
+        fail_msg: allocatable memory did not drop as planned; the kubelet ignored the setting
+        quiet: true
+
+    - name: Record the reservation in force
+      ansible.builtin.copy:
+        content: "{{ linux_desktop_system_reserved_cpu }} {{ linux_desktop_system_reserved_memory }}\n"
+        dest: "{{ linux_desktop_state_dir }}/reservation"
+        mode: "0600"
+  rescue:
+    - name: Put this role's previous reservation back
+      ansible.builtin.copy:
+        content: |
+          # Managed by Ansible: linux_desktop role (apply-resource-reservations), previous setting restored.
+          kubelet-arg+:
+            - "system-reserved=cpu={{ linux_desktop_previous_reservation[0] }},memory={{ linux_desktop_previous_reservation[1] }}"
+        dest: "{{ linux_desktop_reservation_file }}"
+        mode: "0600"
+      when: linux_desktop_previous_reservation | length == 2
+
+    - name: Remove the new setting when there was none before
+      ansible.builtin.file:
+        path: "{{ linux_desktop_reservation_file }}"
+        state: absent
+      when: linux_desktop_previous_reservation | length != 2
+
+    - name: Restart k3s-agent with the previous setting
+      ansible.builtin.systemd_service:
+        name: k3s-agent.service
+        state: restarted
+      when: linux_desktop_reservation_written is changed  # noqa: no-handler
+
+    - name: Stop
+      ansible.builtin.fail:
+        msg: The reservation could not be applied; the previous setting is back. See the task above.
+  always:
+    - name: Uncordon the node if this run cordoned it
+      ansible.builtin.command:
+        argv: [k3s, kubectl, uncordon, "{{ inventory_hostname }}"]
+      delegate_to: "{{ linux_desktop_kube_host }}"
+      when: linux_desktop_cordoned is changed  # noqa: no-handler
+      changed_when: true

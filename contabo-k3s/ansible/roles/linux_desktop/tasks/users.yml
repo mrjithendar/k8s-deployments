@@ -1,0 +1,96 @@
+# The desktop user: a plain account in the RDP group, no administrator rights, no access to the node's Kubernetes
+# credentials. Its password comes as a crypt(3) hash and is set when the account is created, then only by
+# rotate-password. Nothing here logs the hash.
+- name: Is the desktop user there
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ linux_desktop_user }}"
+    fail_key: false
+  register: linux_desktop_user_entry
+
+- name: Decide whether the password is set this run
+  ansible.builtin.set_fact:
+    linux_desktop_set_password: >-
+      {{ linux_desktop_rotate_password | bool or not (linux_desktop_user_entry.ansible_facts.getent_passwd[linux_desktop_user]) }}
+
+- name: Check the password hash
+  ansible.builtin.assert:
+    that:
+      - linux_desktop_password_hash | length > 0
+      - linux_desktop_password_hash is match('^\$(y|gy|7|2b|6)\$[^:\s]+$')
+    fail_msg: >-
+      DESKTOP_PASSWORD_HASH is missing or not a crypt(3) hash ($y$, $6$...): make one with
+      `mkpasswd -m yescrypt` and store it as a secret of the contabo-k3s environment.
+    quiet: true
+  when: linux_desktop_set_password | bool
+  no_log: true
+
+- name: Refuse privileged groups
+  ansible.builtin.assert:
+    that: linux_desktop_user_extra_groups | intersect(linux_desktop_privileged_groups) | length == 0
+    fail_msg: >-
+      linux_desktop_user_extra_groups asks for {{ linux_desktop_user_extra_groups | intersect(linux_desktop_privileged_groups) | join(', ') }},
+      which this role never grants.
+    quiet: true
+
+- name: RDP group
+  ansible.builtin.group:
+    name: "{{ linux_desktop_rdp_group }}"
+    system: true
+
+- name: Desktop user
+  ansible.builtin.user:
+    name: "{{ linux_desktop_user }}"
+    comment: "{{ linux_desktop_user_comment }}"
+    shell: /bin/bash
+    create_home: true
+    groups: "{{ [linux_desktop_rdp_group] + linux_desktop_user_extra_groups }}"
+    append: false
+    password: "{{ linux_desktop_password_hash if linux_desktop_set_password | bool else omit }}"
+    update_password: "{{ 'always' if linux_desktop_set_password | bool else 'on_create' }}"
+  no_log: true
+
+- name: Keep the home directory private
+  ansible.builtin.file:
+    path: "/home/{{ linux_desktop_user }}"
+    state: directory
+    owner: "{{ linux_desktop_user }}"
+    group: "{{ linux_desktop_user }}"
+    mode: "0750"
+
+- name: Record that this role created the user
+  ansible.builtin.copy:
+    content: "{{ linux_desktop_user }}\n"
+    dest: "{{ linux_desktop_state_dir }}/created-user"
+    force: false
+    mode: "0600"
+  when: not linux_desktop_user_entry.ansible_facts.getent_passwd[linux_desktop_user]
+
+- name: MOKS Lab account (locked; for automation that does not exist yet)
+  ansible.builtin.user:
+    name: "{{ linux_desktop_moks_lab_user }}"
+    comment: MOKS Lab automation (locked)
+    shell: /usr/sbin/nologin
+    password: "!"
+    password_lock: true
+    create_home: true
+    groups: []
+    append: false
+  when: linux_desktop_moks_lab_enabled | bool
+
+- name: Is there a MOKS Lab account while it is turned off
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ linux_desktop_moks_lab_user }}"
+    fail_key: false
+  register: linux_desktop_moks_entry
+  when: not linux_desktop_moks_lab_enabled | bool
+
+- name: Lock it (kept with its files)
+  ansible.builtin.user:
+    name: "{{ linux_desktop_moks_lab_user }}"
+    password_lock: true
+    shell: /usr/sbin/nologin
+  when:
+    - not linux_desktop_moks_lab_enabled | bool
+    - linux_desktop_moks_entry.ansible_facts.getent_passwd[linux_desktop_moks_lab_user] | default(none)

@@ -1,0 +1,129 @@
+# The desktop's packages. Runs after a preflight without blockers. Nothing here restarts k3s, the network or SSH.
+- name: Keep display managers from ever starting (gdm3 comes as a dependency; xrdp needs none)
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    masked: true
+  loop: [gdm.service, gdm3.service]
+  register: linux_desktop_dm_masked
+
+- name: Record the display managers this role masked (uninstall unmasks only these)
+  ansible.builtin.lineinfile:
+    path: "{{ linux_desktop_state_dir }}/masked-units"
+    line: "{{ item.item }}"
+    create: true
+    mode: "0600"
+  loop: "{{ linux_desktop_dm_masked.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item is changed  # noqa: no-handler
+
+- name: Refresh the package lists
+  ansible.builtin.apt:
+    update_cache: true
+  changed_when: false
+
+- name: Divert files that would change the server's network (see linux_desktop_diverted_files)
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      path={{ item | quote }}
+      diversions=$(dpkg-divert --list "$path")
+      if grep -q 'linux-desktop' <<<"$diversions"; then echo kept; exit 0; fi
+      if [ -e "$path" ] || [ -n "$(dpkg-divert --listpackage "$path")" ]; then echo present; exit 0; fi
+      dpkg-divert --local --rename --divert "$path.linux-desktop" --add "$path" >/dev/null
+      echo diverted
+    executable: /bin/bash
+  loop: "{{ linux_desktop_diverted_files }}"
+  register: linux_desktop_diverts
+  changed_when: linux_desktop_diverts.stdout == 'diverted'
+
+- name: Record the diversions (uninstall removes only these)
+  ansible.builtin.lineinfile:
+    path: "{{ linux_desktop_state_dir }}/diverted-files"
+    line: "{{ item.item }}"
+    create: true
+    mode: "0600"
+  loop: "{{ linux_desktop_diverts.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stdout == 'diverted'
+
+- name: Install GNOME and xrdp
+  ansible.builtin.include_tasks: apt-install.yml
+  vars:
+    linux_desktop_install_names: "{{ linux_desktop_packages }}"
+
+- name: Firefox from Mozilla's repository
+  when: linux_desktop_install_browser | bool
+  block:
+    - name: Add Mozilla's repository
+      ansible.builtin.include_tasks: apt-repository.yml
+      vars:
+        linux_desktop_repo_name: mozilla
+        linux_desktop_repo_key_url: "{{ linux_desktop_mozilla_key_url }}"
+        linux_desktop_repo_fingerprint: "{{ linux_desktop_mozilla_key_fingerprint }}"
+        linux_desktop_repo_line: "deb [signed-by=/etc/apt/keyrings/linux-desktop-mozilla.asc] https://packages.mozilla.org/apt mozilla main"
+
+    - name: Prefer Mozilla's Firefox to Ubuntu's snap wrapper
+      ansible.builtin.copy:
+        content: |
+          # linux_desktop: Firefox from packages.mozilla.org, nothing else from there
+          Package: firefox*
+          Pin: origin packages.mozilla.org
+          Pin-Priority: 1000
+
+          Package: *
+          Pin: origin packages.mozilla.org
+          Pin-Priority: 100
+        dest: /etc/apt/preferences.d/linux-desktop-mozilla
+        mode: "0644"
+
+    - name: Install Firefox
+      ansible.builtin.include_tasks: apt-install.yml
+      vars:
+        linux_desktop_install_names: [firefox]
+
+# Masked, not disabled: some are static or socket-activated and come back otherwise. Units that do not exist are
+# skipped. Uninstall unmasks only the ones recorded here.
+- name: Which desktop helpers exist
+  ansible.builtin.command: systemctl show -P LoadState {{ item }}  # noqa: command-instead-of-module
+  loop: "{{ linux_desktop_disabled_units }}"
+  register: linux_desktop_helper_state
+  changed_when: false
+
+- name: Desktop helpers that must not run on a server
+  ansible.builtin.systemd_service:
+    name: "{{ item.item }}"
+    masked: true
+    state: stopped
+  loop: "{{ linux_desktop_helper_state.results | rejectattr('stdout', 'equalto', 'not-found') | list }}"
+  loop_control:
+    label: "{{ item.item }}"
+  register: linux_desktop_helpers_masked
+
+- name: Record the helpers this role masked
+  ansible.builtin.lineinfile:
+    path: "{{ linux_desktop_state_dir }}/masked-units"
+    line: "{{ item.item.item }}"
+    create: true
+    mode: "0600"
+  loop: "{{ linux_desktop_helpers_masked.results }}"
+  loop_control:
+    label: "{{ item.item.item }}"
+  when: item is changed and item.item.stdout != 'masked'  # noqa: no-handler
+
+- name: Read the boot target recorded before the install
+  ansible.builtin.slurp:
+    src: "{{ linux_desktop_state_dir }}/default-target"
+  register: linux_desktop_recorded_target
+
+- name: Read the boot target now
+  ansible.builtin.command: systemctl get-default
+  register: linux_desktop_current_target
+  changed_when: false
+
+- name: Keep the boot target as it was (no graphical boot)
+  ansible.builtin.command:
+    argv: [systemctl, set-default, "{{ linux_desktop_recorded_target.content | b64decode | trim }}"]
+  when: (linux_desktop_recorded_target.content | b64decode | trim) != linux_desktop_current_target.stdout | trim
+  changed_when: true

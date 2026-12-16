@@ -41,7 +41,7 @@ inventory() {
 inventory server 192.0.2.2 192.0.2.3
 ansible-playbook -i "$work/hosts.yml" --syntax-check \
   prepare.yml drain-removed.yml load-balancer.yml edge.yml private-network.yml flannel-backend.yml k3s-rejoin.yml \
-  verify.yml api-tunnel.yml admission-guard.yml server-ready.yml k3s.orchestration.site
+  verify.yml api-tunnel.yml admission-guard.yml server-ready.yml desktop.yml k3s.orchestration.site
 
 play() { ansible-playbook -i "$work/hosts.yml" --limit this "$@"; }
 

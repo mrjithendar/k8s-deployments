@@ -1,0 +1,228 @@
+# uninstall (needs linux_desktop_confirm_uninstall = "uninstall <host>"): takes the desktop off and leaves the worker
+# as it was. Removes only the packages this role's record says it installed, and only if apt's own simulation shows
+# that it would remove nothing else (never autoremove). Puts back what the role masked or changed. Keeps the desktop
+# user's home and files (the account is locked), the backups, and every Kubernetes setting; the kubelet reservation
+# goes only with linux_desktop_allow_k3s_agent_restart. In check mode: the simulation and the report only.
+- name: Read the role's records
+  ansible.builtin.slurp:
+    src: "{{ linux_desktop_state_dir }}/{{ item }}"
+  loop: [installed-packages, masked-units, default-target, installed-files, diverted-files]
+  register: linux_desktop_records
+  failed_when: false
+  check_mode: false
+
+- name: Keep them
+  vars:
+    records: >-
+      {{ dict(linux_desktop_records.results | map(attribute='item')
+              | zip(linux_desktop_records.results | map(attribute='content', default='') | map('b64decode'))) }}
+  ansible.builtin.set_fact:
+    linux_desktop_recorded_packages: "{{ records['installed-packages'].split() }}"
+    linux_desktop_recorded_masks: "{{ records['masked-units'].split() }}"
+    linux_desktop_recorded_target: "{{ records['default-target'] | trim }}"
+    linux_desktop_recorded_files: "{{ records['installed-files'].split() }}"
+    linux_desktop_recorded_diverts: "{{ records['diverted-files'].split() }}"
+
+- name: Which of them are still installed
+  ansible.builtin.shell:
+    cmd: set -o pipefail; dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 == "ii" { print $2 }' | sort -u
+    executable: /bin/bash
+  register: linux_desktop_dpkg_now
+  changed_when: false
+  check_mode: false
+
+- name: Packages to remove
+  ansible.builtin.set_fact:
+    linux_desktop_purge: "{{ linux_desktop_recorded_packages | intersect(linux_desktop_dpkg_now.stdout_lines) }}"
+
+- name: Simulate the removal (apt-get -s, changes nothing)
+  ansible.builtin.command:
+    argv: "{{ ['apt-get', '-s', '-q', '-o', 'Debug::NoLocking=true', 'purge'] + linux_desktop_purge }}"
+  register: linux_desktop_purge_simulation
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: linux_desktop_purge | length > 0
+
+- name: Judge the simulation
+  vars:
+    plan: >-
+      {{ linux_desktop_purge_simulation.stdout | default('')
+         | ld_apt_simulation(linux_desktop_protected_packages, []) }}
+    others: "{{ plan.removals | difference(linux_desktop_purge) }}"
+  ansible.builtin.set_fact:
+    linux_desktop_blockers: >-
+      {{ (['apt cannot plan the removal'] if linux_desktop_purge_simulation.rc | default(0) != 0 else [])
+         + (['apt would also remove packages this role did not install: ' ~ others | join(', ')] if others else [])
+         + (['apt would remove protected packages: ' ~ plan.protected_removals | join(', ')]
+            if plan.protected_removals else [])
+         + (['apt would install or upgrade packages while removing: ' ~ (plan.installs + plan.upgrades) | join(', ')]
+            if plan.installs or plan.upgrades else []) }}
+    linux_desktop_warnings: >-
+      {{ (['the kubelet reservation stays (needs linux_desktop_allow_k3s_agent_restart to remove)']
+          if linux_desktop_reservation_file in linux_desktop_node.kubelet_reservations
+             and not linux_desktop_allow_k3s_agent_restart | bool else [])
+         + (['the role has no record of packages it installed: no package will be removed']
+            if not linux_desktop_purge and 'xrdp' in linux_desktop_node.installed else []) }}
+
+- name: Write the uninstall plan
+  ansible.builtin.include_tasks: report.yml
+  vars:
+    linux_desktop_report_name: uninstall
+
+- name: Stop if the removal is not clean
+  ansible.builtin.fail:
+    msg: "Not uninstalling: {{ linux_desktop_blockers | join('; ') }}"
+  when: linux_desktop_blockers | length > 0
+
+- name: Remove (not in check mode)
+  when: not ansible_check_mode
+  block:
+    - name: Stop xrdp
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: stopped
+        enabled: false
+      loop: [xrdp.service, xrdp-sesman.service]
+      failed_when: false
+
+    - name: End the desktop user's sessions (files stay)
+      ansible.builtin.command:
+        argv: [loginctl, terminate-user, "{{ linux_desktop_user }}"]
+      when: linux_desktop_node.user.sessions | default([]) | length > 0
+      failed_when: false
+      changed_when: true
+
+    - name: Remove the packages this role installed
+      ansible.builtin.apt:
+        name: "{{ linux_desktop_purge }}"
+        state: absent
+        purge: true
+        autoremove: false
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+        NEEDRESTART_SUSPEND: "1"
+      when: linux_desktop_purge | length > 0
+
+    - name: SSH tunnel settings
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/ssh/sshd_config.d/50-linux-desktop.conf
+        - /etc/ssh/linux-desktop
+      notify: Reload sshd
+
+    - name: SSH daemon accepts its configuration
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false
+
+    - name: Files this role added
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: >-
+        {{ ['/etc/polkit-1/rules.d/50-linux-desktop.rules', '/etc/dconf/db/local.d/00-linux-desktop',
+            '/etc/systemd/user/tracker-miner-fs-3.service',
+            '/etc/systemd/system/user-' ~ (linux_desktop_node.user.uid | default('none')) ~ '.slice.d/50-linux-desktop.conf']
+           + (['/etc/xrdp'] if 'xrdp' in linux_desktop_recorded_packages else [])
+           + linux_desktop_recorded_files }}
+      notify: Reload systemd
+
+    # A diversion stays while a package still ships the file: removing it would put the file where netplan reads it.
+    - name: Diversions this role added
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          path={{ item | quote }}
+          owners=$(dpkg -S "$path" 2>/dev/null || true)
+          # A package line reads "pkg[, pkg]: path"; dpkg's own diversion lines have spaces before the colon.
+          if grep -qE "^[^ ]+(, [^ ]+)*: $path\$" <<<"$owners"; then echo kept; exit 0; fi
+          dpkg-divert --local --rename --remove "$path" >/dev/null
+          echo removed
+        executable: /bin/bash
+      loop: "{{ linux_desktop_recorded_diverts }}"
+      register: linux_desktop_undivert
+      changed_when: linux_desktop_undivert.stdout == 'removed'
+
+    # xrdp was there before the role: put its own settings back, from the copy taken before the first install.
+    - name: Xrdp settings as they were
+      ansible.builtin.command: cp -a {{ (linux_desktop_backup_dir ~ '/etc/xrdp/.') | quote }} /etc/xrdp/
+      args:
+        removes: "{{ linux_desktop_backup_dir }}/etc/xrdp"
+      when: "'xrdp' not in linux_desktop_recorded_packages"
+
+    - name: Vendor repositories this role added
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          found=no
+          for f in /etc/apt/sources.list.d/linux-desktop-*.list /etc/apt/keyrings/linux-desktop-*.asc /etc/apt/preferences.d/linux-desktop-*; do
+            [ -e "$f" ] || continue
+            rm -f "$f"
+            found=yes
+          done
+          echo "$found"
+        executable: /bin/bash
+      register: linux_desktop_repos_removed
+      changed_when: linux_desktop_repos_removed.stdout == 'yes'
+
+    - name: Unmask what this role masked
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        masked: false
+      loop: "{{ linux_desktop_recorded_masks }}"
+      failed_when: false
+
+    - name: Boot target as it was
+      ansible.builtin.command:
+        argv: [systemctl, set-default, "{{ linux_desktop_recorded_target }}"]
+      when:
+        - linux_desktop_recorded_target | length > 0
+        - linux_desktop_recorded_target != linux_desktop_node.default_target
+      changed_when: true
+
+    - name: Lock the desktop user (home and files kept)
+      ansible.builtin.user:
+        name: "{{ linux_desktop_user }}"
+        password_lock: true
+        shell: /usr/sbin/nologin
+        groups: []
+        append: false
+      when: linux_desktop_node.user.exists
+
+    - name: RDP group
+      ansible.builtin.group:
+        name: "{{ linux_desktop_rdp_group }}"
+        state: absent
+
+    - name: Kubelet reservation (restarts k3s-agent)
+      when:
+        - linux_desktop_reservation_file in linux_desktop_node.kubelet_reservations
+        - linux_desktop_allow_k3s_agent_restart | bool
+      block:
+        - name: Remove the reservation
+          ansible.builtin.file:
+            path: "{{ linux_desktop_reservation_file }}"
+            state: absent
+
+        - name: Restart k3s-agent
+          ansible.builtin.systemd_service:
+            name: k3s-agent.service
+            state: restarted
+
+        - name: Wait for the node to be Ready again
+          ansible.builtin.command:
+            argv: [k3s, kubectl, wait, --for=condition=Ready, "node/{{ inventory_hostname }}", --timeout=300s]
+          delegate_to: "{{ linux_desktop_kube_host }}"
+          changed_when: false
+
+        - name: Forget the reservation
+          ansible.builtin.file:
+            path: "{{ linux_desktop_state_dir }}/reservation"
+            state: absent
+
+    - name: Keep the records of this install apart (a new install starts afresh)
+      ansible.builtin.command:
+        argv: [mv, "{{ linux_desktop_state_dir }}", "{{ linux_desktop_state_dir }}.uninstalled-{{ now(utc=true, fmt='%Y%m%dT%H%M%SZ') }}"]
+      changed_when: true

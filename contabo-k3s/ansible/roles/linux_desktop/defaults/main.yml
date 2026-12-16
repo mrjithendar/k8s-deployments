@@ -1,0 +1,278 @@
+# linux_desktop: Ubuntu GNOME over RDP (xrdp + xorgxrdp) on one k3s worker that stays a worker. Every value can be
+# overridden with -e; ../../desktop.yml says which host. README.md beside this directory explains the choices.
+
+# What to do: preflight | install | configure | status | verify | restart-rdp | apply-resource-reservations |
+# rotate-password | uninstall. preflight and status change nothing.
+linux_desktop_action: preflight
+linux_desktop_actions: [preflight, install, configure, status, verify, restart-rdp, apply-resource-reservations,
+                        rotate-password, uninstall]
+# uninstall runs only when this is exactly "uninstall <inventory hostname>".
+linux_desktop_confirm_uninstall: ""
+
+# Where the role keeps its own record on the node (what it installed, what it changed) and copies of the files it
+# changes, taken before the first change and never overwritten.
+linux_desktop_state_dir: /var/lib/linux-desktop
+linux_desktop_backup_dir: /var/backups/linux-desktop
+linux_desktop_backup_paths:
+  - /etc/xrdp
+  - /etc/netplan
+  - /etc/NetworkManager
+  - /etc/ufw/user.rules
+  - /etc/ufw/user6.rules
+  - /etc/ssh/sshd_config
+  - /etc/ssh/sshd_config.d
+  - /etc/systemd/logind.conf
+  - /etc/systemd/sleep.conf
+  - /etc/rancher/k3s/config.yaml.d
+  - /etc/gdm3
+
+# The control-plane node, which holds the cluster's admin kubeconfig: the role asks the Kubernetes API about the
+# worker from there, with GET requests only (and, for apply-resource-reservations with cordoning, cordon/uncordon).
+linux_desktop_kube_host: "{{ groups['server'][0] }}"
+
+# Reports (Markdown) written on the machine running Ansible; the workflow adds them to the run's summary.
+linux_desktop_report_dir: "{{ lookup('ansible.builtin.env', 'DESKTOP_REPORT_DIR') | default('/tmp/linux-desktop-report', true) }}"
+
+# --- Preflight thresholds: below any of these, install stops before changing anything ---------------------------
+linux_desktop_min_available_memory_mib: 5120   # MemAvailable on the node now
+linux_desktop_min_available_disk_gib: 25       # free space on / (packages, /home, /var)
+linux_desktop_min_free_inodes_percent: 10      # free inodes on /
+# The pods' memory now (kubepods cgroup) must stay under this share of what the reservation would leave them.
+linux_desktop_max_kubepods_usage_ratio: 0.9
+# How far back the preflight asks Prometheus about the node's memory (a point-in-time reading proves little).
+linux_desktop_history_window: 7d
+
+# The desktop's limits (MemoryMax, CPUQuota...) need the unified cgroup hierarchy, which Ubuntu 24.04 uses. Off only
+# on a test machine that cannot have it.
+linux_desktop_require_cgroup_v2: true
+
+# --- Packages ------------------------------------------------------------------------------------------------------
+# ubuntu-desktop-minimal's hard dependencies plus the GNOME applications below, without apt's "Recommends": those
+# would bring NetworkManager, CUPS, Avahi, BlueZ, ModemManager, GNOME Remote Desktop (a second RDP server), apport
+# and whoopsie onto a production worker. gdm3 comes as a hard dependency; it is masked and never runs.
+linux_desktop_packages:
+  - ubuntu-desktop-minimal
+  - xrdp
+  - xorgxrdp
+  - pipewire-module-xrdp
+  - dbus-user-session
+  - dbus-x11
+  - gnome-terminal
+  - nautilus
+  - gnome-system-monitor
+  - gnome-text-editor
+  - gnome-calculator
+  - gnome-disk-utility
+  - eog
+  - evince
+  - file-roller
+  - 7zip
+  - zip
+  - unzip
+  - xdg-utils
+  - xdg-desktop-portal-gnome
+  - xclip
+  - gnome-keyring
+  - libpam-gnome-keyring
+  - policykit-desktop-privileges
+  - fonts-ubuntu
+  - fonts-noto-core
+  - fonts-noto-color-emoji
+  - fonts-liberation
+  - yaru-theme-gtk
+  - yaru-theme-icon
+  - yaru-theme-gnome-shell
+  - yaru-theme-sound
+  - ubuntu-wallpapers
+
+# Files that desktop packages ship and a server must never pick up. ubuntu-settings (a dependency of
+# ubuntu-desktop-minimal) ships /lib/netplan/00-network-manager-all.yaml, which makes NetworkManager the renderer for
+# every interface at the next `netplan apply` or reboot: on a server without NetworkManager that is no network.
+# Before the install, each path is diverted with dpkg-divert so the package's copy lands as <path>.linux-desktop,
+# which netplan does not read. A path that exists already is left alone (the node had it before the role).
+linux_desktop_diverted_files:
+  - /lib/netplan/00-network-manager-all.yaml
+
+# Units that come with the packages and have no business on a server: stopped and masked after the install.
+linux_desktop_disabled_units:
+  - spice-vdagentd.socket
+  - spice-vdagentd.service
+  - cups-browsed.service
+  - avahi-daemon.socket
+  - avahi-daemon.service
+
+# Never installed as part of the desktop: if apt would bring one of these, install stops. They manage networks,
+# listen on the network, or are a second remote desktop.
+linux_desktop_forbidden_packages:
+  - network-manager
+  - network-manager-gnome
+  - netplan.io-network-manager
+  - modemmanager
+  - avahi-daemon
+  - cups
+  - cups-daemon
+  - cups-browsed
+  - bluez
+  - gnome-remote-desktop
+  - whoopsie
+  - apport
+  - kerneloops
+  - rygel
+  - tigervnc-standalone-server
+  - x11vnc
+  - openssh-server  # already installed: a new install would mean something else replaced it
+  - docker.io
+  - docker-ce
+  - containerd
+  - containerd.io
+  - runc
+  - podman
+  - lxd-installer
+  - qemu-system-x86
+  - libvirt-daemon-system
+  - virtualbox
+
+# Packages a production node depends on (regular expressions, whole name). The desktop must neither upgrade nor
+# install any of them: upgrading systemd, the kernel, SSH or the network stack is patching, for a maintenance window,
+# not part of adding a desktop. Install stops and names them.
+linux_desktop_protected_packages:
+  - 'systemd'
+  - 'systemd-.*'
+  - 'udev'
+  - 'libsystemd0'
+  - 'libudev1'
+  - 'netplan.*'
+  - 'libnetplan.*'
+  - 'ifupdown.*'
+  - 'network-manager.*'
+  - 'openssh-.*'
+  - 'ufw'
+  - 'iptables'
+  - 'nftables'
+  - 'libnftables.*'
+  - 'iproute2'
+  - 'containerd.*'
+  - 'runc'
+  - 'k3s.*'
+  - 'linux-(image|headers|modules|generic|virtual|kvm).*'
+  - 'cloud-init'
+  - 'dbus'
+  - 'dbus-daemon'
+  - 'dbus-system-bus-common'
+  - 'libc6'
+  - 'libssl3t64'
+  - 'openssl'
+  - 'apparmor'
+  - 'snapd'
+
+# A browser: Firefox from Mozilla's own APT repository (Ubuntu's "firefox" package only installs the snap). The key is
+# checked against Mozilla's published fingerprint before apt trusts it.
+linux_desktop_install_browser: true
+linux_desktop_mozilla_key_url: https://packages.mozilla.org/apt/repo-signing-key.gpg
+linux_desktop_mozilla_key_fingerprint: 35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3
+
+# --- Remote desktop (xrdp) -----------------------------------------------------------------------------------------
+linux_desktop_rdp_port: 3389
+# 127.0.0.1: reachable through an SSH tunnel only (the default). Any other address must be a private one of this
+# node (RFC 1918, 100.64.0.0/10, IPv6 ULA) and needs linux_desktop_allow_private_bind: on the Contabo private network
+# every node and every pod may reach it (contabo-k3s/ansible/prepare.yml lets the nodes and 10.42.0.0/16 in).
+linux_desktop_rdp_bind_address: 127.0.0.1
+linux_desktop_allow_private_bind: false
+# Only members of this group may open an RDP session (sesman's TerminalServerUsers with AlwaysGroupCheck).
+linux_desktop_rdp_group: rdp-users
+# Seconds. A disconnected session keeps running (reconnect to it) for this long, then ends; 0 keeps it for ever.
+linux_desktop_disconnected_timeout: 86400
+# Seconds without input before a connected session is disconnected (then the timeout above applies); 0 never.
+linux_desktop_idle_timeout: 0
+linux_desktop_max_sessions: 2
+linux_desktop_clipboard: true
+# Mapping the client's drives into the session (FUSE): off.
+linux_desktop_drive_redirection: false
+linux_desktop_max_bpp: 32
+
+# SSH key of the desktop user, for the tunnel (variable DESKTOP_SSH_PUBLIC_KEY of environment contabo-k3s). It sits
+# in a root-owned file, so the desktop user cannot add keys. With linux_desktop_ssh_tunnel_only the key may only
+# forward to the RDP port: no shell, no other port.
+linux_desktop_ssh_public_key: "{{ lookup('ansible.builtin.env', 'DESKTOP_SSH_PUBLIC_KEY') }}"
+linux_desktop_ssh_tunnel_only: true
+
+# --- Users ---------------------------------------------------------------------------------------------------------
+linux_desktop_user: jithendar
+linux_desktop_user_comment: Jithendar (desktop)
+# A crypt(3) hash (yescrypt "$y$..." or SHA-512 "$6$..."), from secret DESKTOP_PASSWORD_HASH. Set when the account is
+# created, and afterwards only by the rotate-password action.
+linux_desktop_password_hash: "{{ lookup('ansible.builtin.env', 'DESKTOP_PASSWORD_HASH') }}"
+linux_desktop_rotate_password: false
+# Extra groups need a deliberate change here; these are refused whatever is listed.
+linux_desktop_user_extra_groups: []
+linux_desktop_privileged_groups: [root, sudo, admin, adm, wheel, docker, lxd, libvirt, kvm, disk, shadow, systemd-journal, k3s]
+# Paths the desktop user must not read (or, for sockets, write): the node's Kubernetes credentials, containerd and
+# the volumes of the pods (their Secrets among them). verify checks each one as that user.
+linux_desktop_protected_paths:
+  - /etc/rancher/k3s/config.yaml            # the agent's join token
+  - /etc/rancher/k3s/registries.yaml        # registry credentials, if any
+  - /etc/systemd/system/k3s-agent.service.env
+  - /var/lib/rancher/k3s/agent/kubelet.kubeconfig
+  - /var/lib/rancher/k3s/agent/k3scontroller.kubeconfig
+  - /var/lib/rancher/k3s/agent/kubeproxy.kubeconfig
+  - /var/lib/rancher/k3s/agent/client-kubelet.key
+  - /run/k3s/containerd/containerd.sock
+  - /var/lib/kubelet/pods
+  - /root
+# A second account for future MOKS Lab automation: not created while false; locked (password and SSH) if it exists.
+linux_desktop_moks_lab_enabled: false
+linux_desktop_moks_lab_user: moks-lab
+
+# --- Resources -----------------------------------------------------------------------------------------------------
+# systemd limits on the desktop user's slice (user-<uid>.slice): every process of the RDP session, Xorg included.
+# Applied at install and configure; no restart of anything.
+linux_desktop_memory_high: 4G   # above this the kernel reclaims the desktop's memory hard (slows it down)
+linux_desktop_memory_max: 5G    # the desktop's processes are OOM-killed above this, never the pods
+linux_desktop_cpu_quota: 200%   # 2 cores at most
+linux_desktop_cpu_weight: 50    # under contention the pods (weight 100) get twice the CPU
+linux_desktop_io_weight: 50
+linux_desktop_tasks_max: 4096
+# What apply-resource-reservations takes out of the node's allocatable for the system and the desktop (kubelet
+# system-reserved). Separate action: it needs a k3s-agent restart. Running pods keep running through the restart.
+linux_desktop_system_reserved_cpu: "2"
+linux_desktop_system_reserved_memory: 5Gi
+linux_desktop_reservation_file: /etc/rancher/k3s/config.yaml.d/50-linux-desktop.yaml
+# apply-resource-reservations and uninstall restart k3s-agent only with this.
+linux_desktop_allow_k3s_agent_restart: false
+# Mark the node unschedulable during that restart (its original state is put back afterwards). Running pods stay.
+linux_desktop_cordon_during_restart: false
+# Turn off GNOME's file indexer (tracker-miner-fs-3) for every desktop user: it reads the whole home directory.
+linux_desktop_disable_indexer: true
+linux_desktop_sleep_targets: [sleep.target, suspend.target, hibernate.target, hybrid-sleep.target]
+
+# --- Optional developer tools (separate from the desktop; off by default) ---------------------------------------
+linux_desktop_install_developer_tools: false
+linux_desktop_nodejs_major: 24      # LTS
+linux_desktop_kubectl_minor: v1.37  # the cluster's k3s minor
+linux_desktop_helm_version: v3.19.0
+# Vendor signing keys, checked before apt trusts them (published by each vendor).
+linux_desktop_dev_repositories:
+  vscode:
+    key_url: https://packages.microsoft.com/keys/microsoft.asc
+    fingerprint: BC528686B50D79E339D3721CEB3E94ADBE1229CF
+    repo: "deb [arch=amd64,arm64 signed-by=/etc/apt/keyrings/linux-desktop-vscode.asc] https://packages.microsoft.com/repos/code stable main"
+    packages: [code]
+  hashicorp:
+    key_url: https://apt.releases.hashicorp.com/gpg
+    fingerprint: D55C0D1AC78A8D8126CB631CFC9CA96ACA026560
+    repo: "deb [signed-by=/etc/apt/keyrings/linux-desktop-hashicorp.asc] https://apt.releases.hashicorp.com {{ linux_desktop_node.os.codename }} main"
+    packages: [terraform]
+  nodesource:
+    key_url: https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key
+    fingerprint: 6F71F525282841EEDAF851B42F59B5F99B1BE0B4
+    repo: "deb [signed-by=/etc/apt/keyrings/linux-desktop-nodesource.asc] https://deb.nodesource.com/node_{{ linux_desktop_nodejs_major }}.x nodistro main"
+    packages: [nodejs]
+  kubernetes:
+    key_url: "https://pkgs.k8s.io/core:/stable:/{{ linux_desktop_kubectl_minor }}/deb/Release.key"
+    fingerprint: DE15B14486CD377B9E876E1A234654DA9A296436
+    repo: "deb [signed-by=/etc/apt/keyrings/linux-desktop-kubernetes.asc] https://pkgs.k8s.io/core:/stable:/{{ linux_desktop_kubectl_minor }}/deb/ /"
+    packages: [kubectl]
+# From Ubuntu's own archive.
+linux_desktop_dev_packages: [git, python3, python3-venv, python3-pip, jq, curl, unzip, htop, tmux, ansible]
+# AWS CLI v2: Amazon's zip, verified with its PGP signature against this fingerprint.
+linux_desktop_awscli_fingerprint: FB5DB77FD5C118B80511ADA8A6310ACC4672475C

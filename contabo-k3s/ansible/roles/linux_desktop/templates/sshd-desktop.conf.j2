@@ -1,0 +1,18 @@
+# {{ ansible_managed }}: linux_desktop role. The desktop user signs in to SSH with its key only, and only to open a
+# tunnel to RDP on 127.0.0.1:{{ linux_desktop_rdp_port }}. Its password is for the RDP session, never for SSH.
+Match User {{ linux_desktop_user }}{{ ',' ~ linux_desktop_moks_lab_user }}
+  AuthorizedKeysFile /etc/ssh/linux-desktop/%u.keys
+  AuthenticationMethods publickey
+  PasswordAuthentication no
+  KbdInteractiveAuthentication no
+  AllowTcpForwarding local
+  PermitOpen 127.0.0.1:{{ linux_desktop_rdp_port }}
+  AllowAgentForwarding no
+  AllowStreamLocalForwarding no
+  X11Forwarding no
+  PermitTunnel no
+  GatewayPorts no
+{% if linux_desktop_ssh_tunnel_only | bool %}
+  PermitTTY no
+  ForceCommand /usr/sbin/nologin
+{% endif %}

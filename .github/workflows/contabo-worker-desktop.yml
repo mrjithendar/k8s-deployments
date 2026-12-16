@@ -1,0 +1,192 @@
+name: Contabo K3s - Worker Desktop Management
+
+# Ubuntu GNOME over private RDP on jithendar-worker-3, which stays a k3s worker: contabo-k3s/ansible/desktop.yml and
+# its role roles/linux_desktop. Started by hand only. docs/contabo-worker-desktop.md says what each action does and how
+# to connect. It never provisions, reconciles or applies Terraform: the cluster's state is only read, for the inventory.
+#
+# Actions: preflight (read only, the default) | install | configure | status (read only) | verify | restart-rdp |
+# apply-resource-reservations (restarts k3s-agent: needs allow_k3s_agent_restart) | rotate-password |
+# uninstall (needs confirm_uninstall = "uninstall jithendar-worker-3"). check_mode (on by default) runs the playbook
+# with --check: nothing on the node changes.
+#
+# From the GitHub environment "contabo-k3s" (master only), as create-contabo-k3s.yml has it: SSH_PRIVATE_KEY and the
+# variable MK4_TERRAFORM_ROLE_ARN (read access to the cluster's state). Added for this workflow:
+#   DESKTOP_PASSWORD_HASH (secret): the desktop user's password as a crypt(3) hash (mkpasswd -m yescrypt). Used when
+#     the user is created (install, configure) and by rotate-password.
+#   DESKTOP_SSH_PUBLIC_KEY (variable): the public key that may open the SSH tunnel to RDP as the desktop user.
+# This repository is public, and so are its run logs: the nodes' addresses are masked and every output is filtered
+# (env REDACT, as in create-contabo-k3s.yml).
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to do
+        type: choice
+        default: preflight
+        options:
+          - preflight
+          - install
+          - configure
+          - status
+          - verify
+          - restart-rdp
+          - apply-resource-reservations
+          - rotate-password
+          - uninstall
+      target:
+        description: The worker (the only one this workflow manages)
+        type: choice
+        default: jithendar-worker-3
+        options:
+          - jithendar-worker-3
+      check_mode:
+        description: Check mode (--check --diff), no change on the node
+        type: boolean
+        default: true
+      install_developer_tools:
+        description: Also install the developer tools (install, configure)
+        type: boolean
+        default: false
+      allow_k3s_agent_restart:
+        description: Allow a k3s-agent restart (apply-resource-reservations, uninstall)
+        type: boolean
+        default: false
+      confirm_uninstall:
+        description: For uninstall, type "uninstall jithendar-worker-3"
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+# The same queue as create-contabo-k3s.yml: never while the cluster is reconciled (that restarts every k3s-agent), and
+# never cancelled halfway.
+concurrency:
+  group: terraform-contabo-k3s
+  cancel-in-progress: false
+
+jobs:
+  desktop:
+    name: ${{ inputs.action }} on ${{ inputs.target }}${{ inputs.check_mode && ' (check mode)' || '' }}
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04-arm
+    environment: contabo-k3s
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      ACTION: ${{ inputs.action }}
+      TARGET: ${{ inputs.target }}
+      CHECK_MODE: ${{ inputs.check_mode }}
+      DEV_TOOLS: ${{ inputs.install_developer_tools }}
+      ALLOW_RESTART: ${{ inputs.allow_k3s_agent_restart }}
+      CONFIRM_UNINSTALL: ${{ inputs.confirm_uninstall }}
+      DESKTOP_REPORT_DIR: ${{ github.workspace }}/../desktop-report
+      REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/\[id=[^]]*\]/[id=hidden]/g; s/\b[0-9]{9,10}\b/<id>/g; s/[0-9a-f]{32}/<hidden>/g'
+
+    steps:
+      # Before anything else: the run's own inputs. Nothing has been read or touched yet.
+      - name: Check the inputs
+        run: |
+          set -euo pipefail
+          [[ "$TARGET" == jithendar-worker-3 ]] || { echo "::error::This workflow only manages jithendar-worker-3."; exit 1; }
+          if [[ "$ACTION" == uninstall && "$CONFIRM_UNINSTALL" != "uninstall $TARGET" && "$CHECK_MODE" != true ]]; then
+            echo "::error::uninstall needs confirm_uninstall set to: uninstall $TARGET"; exit 1
+          fi
+          if [[ "$ACTION" == apply-resource-reservations && "$ALLOW_RESTART" != true && "$CHECK_MODE" != true ]]; then
+            echo "::error::apply-resource-reservations restarts k3s-agent: tick allow_k3s_agent_restart (or use check mode)."; exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/contabo-k3s-setup
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+          aws-role: ${{ vars.MK4_TERRAFORM_ROLE_ARN }}
+          state-access: read
+
+      # Read only: terraform init and the inventory plugin read the cluster's state; nothing is planned or applied.
+      # Exactly one k3s agent with the target's name, and it is not a server or the load balancer, or nothing runs.
+      - name: Inventory (read only) and the one target
+        working-directory: contabo-k3s/ansible
+        run: |
+          set -euo pipefail
+          terraform -chdir=../terraform init -input=false -no-color >/dev/null
+          ansible-galaxy collection install -r requirements.yml >/dev/null
+          inventory="$(ansible-inventory -i terraform_provider.yml --list 2>/dev/null)"
+          # Every address in the inventory is masked before anything can print it.
+          jq -r '._meta.hostvars[] | (.ansible_host // empty), (.private_ip // empty)' <<<"$inventory" \
+            | while IFS= read -r ip; do echo "::add-mask::$ip"; done
+          agents="$(jq -r --arg t "$TARGET" '[.agent.hosts // [] | .[] | select(. == $t)] | length' <<<"$inventory")"
+          elsewhere="$(jq -r --arg t "$TARGET" '[(.server.hosts // []), (.lb.hosts // []) | .[] | select(. == $t)] | length' <<<"$inventory")"
+          servers="$(jq -r '.server.hosts // [] | length' <<<"$inventory")"
+          [[ "$agents" == 1 && "$elsewhere" == 0 && "$servers" -ge 1 ]] || {
+            echo "::error::The inventory must have $TARGET as exactly one k3s agent, and a control-plane node (agents: $agents, other groups: $elsewhere, servers: $servers)."
+            exit 1
+          }
+          ansible-playbook -i terraform_provider.yml desktop.yml --limit "$TARGET" --list-hosts 2>&1 | sed -u -E "$REDACT"
+          node="$(jq -r --arg t "$TARGET" '._meta.hostvars[$t].ansible_host' <<<"$inventory")"
+          echo "DESKTOP_NODE=$node" >> "$GITHUB_ENV"
+          mkdir -p "$DESKTOP_REPORT_DIR"
+
+      - name: Syntax check
+        working-directory: contabo-k3s/ansible
+        run: ansible-playbook -i terraform_provider.yml --syntax-check desktop.yml 2>&1 | sed -u -E "$REDACT"
+
+      # Reports are written beside the checkout and read by the summary step; they hold no addresses.
+      - name: Preflight (read only)
+        if: inputs.action == 'preflight' || inputs.action == 'install'
+        working-directory: contabo-k3s/ansible
+        run: |
+          set -euo pipefail
+          ansible-playbook -i terraform_provider.yml desktop.yml --limit "$TARGET" \
+            -e linux_desktop_action=preflight 2>&1 | sed -u -E "$REDACT"
+
+      - name: ${{ inputs.action }}${{ inputs.check_mode && ' (check mode)' || '' }}
+        if: inputs.action != 'preflight'
+        working-directory: contabo-k3s/ansible
+        env:
+          DESKTOP_PASSWORD_HASH: ${{ contains(fromJSON('["install","configure","rotate-password"]'), inputs.action) && secrets.DESKTOP_PASSWORD_HASH || '' }}
+          DESKTOP_SSH_PUBLIC_KEY: ${{ vars.DESKTOP_SSH_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          extra="$(jq -cn --arg action "$ACTION" --arg confirm "$CONFIRM_UNINSTALL" \
+            --argjson dev "$DEV_TOOLS" --argjson restart "$ALLOW_RESTART" \
+            '{linux_desktop_action: $action, linux_desktop_install_developer_tools: $dev,
+              linux_desktop_allow_k3s_agent_restart: $restart, linux_desktop_confirm_uninstall: $confirm}')"
+          args=(-i terraform_provider.yml desktop.yml --limit "$TARGET" -e "$extra")
+          if [[ "$CHECK_MODE" == true ]]; then args+=(--check --diff); fi
+          ansible-playbook "${args[@]}" 2>&1 | sed -u -E "$REDACT"
+
+      - name: Graphical login test
+        if: >-
+          !inputs.check_mode &&
+          contains(fromJSON('["install","configure","verify","restart-rdp","rotate-password"]'), inputs.action)
+        run: |
+          set -euo pipefail
+          bash contabo-k3s/desktop-session-test.sh "$DESKTOP_NODE" "$DESKTOP_REPORT_DIR/session.md" 2>&1 | sed -u -E "$REDACT"
+
+      - name: Summary
+        if: always()
+        run: |
+          shopt -s nullglob
+          {
+            echo "## $ACTION on $TARGET$([[ "$CHECK_MODE" == true ]] && echo ' (check mode)')"
+            for report in "$DESKTOP_REPORT_DIR"/{preflight,status,reservations,uninstall,health}.md; do
+              sed -E "$REDACT" "$report"; echo
+            done
+            if [[ -s "$DESKTOP_REPORT_DIR/session.md" ]]; then
+              echo '| Check | Result | Detail |'; echo '| --- | --- | --- |'
+              sed -E "$REDACT" "$DESKTOP_REPORT_DIR/session.md"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the key and the reports
+        if: always()
+        run: rm -rf ~/.ssh/k3s "$DESKTOP_REPORT_DIR"

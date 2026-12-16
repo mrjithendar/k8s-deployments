@@ -1,0 +1,135 @@
+- name: Read the desktop role's record
+  ansible.builtin.stat:
+    path: "{{ linux_lab_web_desktop_record }}"
+  register: linux_lab_web_desktop
+
+- name: Stop unless the desktop is installed here (this only adds a way into it)
+  ansible.builtin.assert:
+    that: linux_lab_web_desktop.stat.exists
+    fail_msg: Install the desktop first (action install); browser access goes in front of it.
+    quiet: true
+
+- name: Stop if the tunnel token or the password hash is missing or malformed
+  ansible.builtin.assert:
+    that:
+      - linux_lab_web_tunnel_token | length > 20
+      - linux_lab_web_tunnel_token is match('^[A-Za-z0-9+/=_-]+$')
+      - linux_lab_web_password_sha256 is match('^[0-9A-Fa-f]{64}$')
+    fail_msg: >-
+      Secret LINUX_LAB_TUNNEL_TOKEN (the Cloudflare Tunnel token) or DESKTOP_WEB_PASSWORD_SHA256 (64 hex characters)
+      is missing or not in its expected form. Nothing was changed.
+    quiet: true
+  no_log: true
+
+- name: Read this role's record of what it installed
+  ansible.builtin.stat:
+    path: "{{ linux_lab_web_state_dir }}/installed-packages"
+  register: linux_lab_web_record
+
+- name: List the installed packages before
+  ansible.builtin.shell:
+    cmd: set -o pipefail; dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 == "ii" { print $2 }' | sort -u
+    executable: /bin/bash
+  register: linux_lab_web_dpkg_before
+  changed_when: false
+  check_mode: false
+  when: not linux_lab_web_record.stat.exists
+
+- name: Install Docker and Compose (Ubuntu's packages, no recommends)
+  ansible.builtin.apt:
+    name: "{{ linux_lab_web_packages }}"
+    state: present
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: 3600
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+    NEEDRESTART_MODE: l
+
+- name: Record the packages this role added (web-remove purges these and no others)
+  when: not linux_lab_web_record.stat.exists and not ansible_check_mode
+  block:
+    - name: List the installed packages after
+      ansible.builtin.shell:
+        cmd: set -o pipefail; dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 == "ii" { print $2 }' | sort -u
+        executable: /bin/bash
+      register: linux_lab_web_dpkg_after
+      changed_when: false
+
+    - name: State directory
+      ansible.builtin.file:
+        path: "{{ linux_lab_web_state_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Write the record
+      ansible.builtin.copy:
+        content: "{{ (linux_lab_web_dpkg_after.stdout_lines | difference(linux_lab_web_dpkg_before.stdout_lines)) | join('\n') }}\n"
+        dest: "{{ linux_lab_web_state_dir }}/installed-packages"
+        mode: "0600"
+
+- name: Configuration directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: "{{ item.group }}"
+    mode: "0750"
+  loop:
+    - { path: "{{ linux_lab_web_config_dir }}", group: root }
+    - { path: "{{ linux_lab_web_config_dir }}/guacamole", group: "{{ linux_lab_web_guacamole_gid }}" }
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Tomcat on loopback only
+  ansible.builtin.copy:
+    src: server.xml
+    dest: "{{ linux_lab_web_config_dir }}/server.xml"
+    mode: "0644"
+  register: linux_lab_web_conf_tomcat
+
+- name: Guacamole settings
+  ansible.builtin.template:
+    src: guacamole.properties.j2
+    dest: "{{ linux_lab_web_config_dir }}/guacamole/guacamole.properties"
+    owner: root
+    group: "{{ linux_lab_web_guacamole_gid }}"
+    mode: "0640"
+  register: linux_lab_web_conf_properties
+
+- name: Guacamole login and the desktop connection
+  ansible.builtin.template:
+    src: user-mapping.xml.j2
+    dest: "{{ linux_lab_web_config_dir }}/guacamole/user-mapping.xml"
+    owner: root
+    group: "{{ linux_lab_web_guacamole_gid }}"
+    mode: "0640"
+  register: linux_lab_web_conf_users
+  no_log: true
+
+- name: Tunnel token (read by Docker only)
+  ansible.builtin.template:
+    src: cloudflared.env.j2
+    dest: "{{ linux_lab_web_config_dir }}/cloudflared.env"
+    owner: root
+    group: root
+    mode: "0600"
+  register: linux_lab_web_conf_token
+  no_log: true
+
+- name: Compose file
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: "{{ linux_lab_web_config_dir }}/compose.yaml"
+    mode: "0644"
+  register: linux_lab_web_conf_compose
+
+- name: Start or update the containers
+  ansible.builtin.command:
+    cmd: >-
+      docker compose -f {{ linux_lab_web_config_dir }}/compose.yaml up -d --remove-orphans --quiet-pull
+      {{ '--force-recreate' if (linux_lab_web_conf_tomcat is changed or linux_lab_web_conf_properties is changed
+         or linux_lab_web_conf_users is changed or linux_lab_web_conf_token is changed) else '' }}
+  register: linux_lab_web_up
+  changed_when: linux_lab_web_up.stderr is search('Creat|Recreat|Start|Pull')
+  when: not ansible_check_mode

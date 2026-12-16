@@ -290,6 +290,62 @@ environment, `contabo-k3s`, as the worker desktop; it uses only SSH and its own 
 To connect, follow [Connect from a Mac](#connect-from-a-mac) with the linux-lab address and the tunnel key in place
 of worker 3's.
 
+### Browser access (linux-lab.jithendar.com)
+
+The desktop can also be opened in a browser, at `https://linux-lab.jithendar.com`, with nothing to install on the Mac.
+Role [`linux_lab_web`](../contabo-k3s/ansible/roles/linux_lab_web/README.md), playbook
+[`linux-lab-web.yml`](../contabo-k3s/ansible/linux-lab-web.yml), workflow actions `web-install`, `web-status` and
+`web-remove`.
+
+```
+browser ──HTTPS──> Cloudflare Access (your email) ──> Cloudflare Tunnel "linux-lab"
+                                                        │ (cloudflared dials out from the VPS)
+                                                        v
+     linux-lab: Guacamole 127.0.0.1:8080 ──> guacd 127.0.0.1:4822 ──> xrdp 127.0.0.1:3389 ──> GNOME
+```
+
+Nothing new listens on the VPS's public address: Guacamole, guacd and cloudflared's metrics are bound to 127.0.0.1,
+cloudflared only dials out (over TCP), and RDP stays on loopback as before. The health checks fail the run if a new
+port opens to the network. Cloudflare Access is the gate in front: a browser that has not signed in to Access never
+reaches the Guacamole login. That is why `linux-lab.jithendar.com` is the tunnel's CNAME, which Cloudflare makes, and
+not an A record to the VPS's address: an A record would send the browser to the VPS itself, where nothing listens,
+and opening a port for it would put a desktop login on the internet. The cluster's Terraform does not manage this
+name.
+
+One-time setup, in the Cloudflare dashboard and GitHub (only the account owner can do these):
+
+1. **Access first**, so the name is never open: Zero Trust > Access > Applications > Add an application >
+   Self-hosted. Name `linux-lab`, domain `linux-lab.jithendar.com`, a policy that allows only your own email.
+2. **Tunnel**: Zero Trust > Networks > Tunnels > Create a tunnel > Cloudflared, name `linux-lab`. Copy the token, the
+   long text after `--token` in the install command it shows; do not run that command on the VPS, the role runs
+   cloudflared. Save it as the secret `LINUX_LAB_TUNNEL_TOKEN` of environment `contabo-k3s`:
+
+   ```bash
+   gh secret set LINUX_LAB_TUNNEL_TOKEN --env contabo-k3s --repo mrjithendar/k8s-deployments
+   ```
+
+   (`gh` asks for the value; paste it there, not into a chat or a file.)
+3. **Public hostname** in that tunnel: subdomain `linux-lab`, domain `jithendar.com`, service `HTTP`, URL
+   `localhost:8080`. Cloudflare creates the DNS record. If DNS already has a `linux-lab` record, delete it first.
+4. **Browser password**: the Guacamole login is user `jithendar` and a password whose SHA-256 is the secret
+   `DESKTOP_WEB_PASSWORD_SHA256`. Use the desktop password, and one sign-in opens the desktop too (Guacamole passes
+   it on to xrdp). The password itself is never stored, only its hash:
+
+   ```bash
+   read -rs p && printf %s "$p" | shasum -a 256 | cut -d' ' -f1 \
+     | gh secret set DESKTOP_WEB_PASSWORD_SHA256 --env contabo-k3s --repo mrjithendar/k8s-deployments; unset p
+   ```
+
+5. Run "Linux Lab - Desktop Management" with `web-install`, check mode on, then again with check mode off. The run
+   installs Docker (`docker.io`, `docker-compose-v2`, recorded for removal), pulls the pinned images and starts them,
+   then checks: no new port on the network, everything on loopback, Guacamole answers, the tunnel is connected.
+
+Then open `https://linux-lab.jithendar.com`: Cloudflare asks for your email and a code, then Guacamole asks for
+`jithendar` and the password, and the desktop opens in the tab. `web-status` reruns the checks read only;
+`web-remove` (with `confirm_uninstall` set to `web-remove linux-lab`) stops the containers and purges only what
+`web-install` installed. The tunnel, the Access app and the DNS record stay in Cloudflare until you delete them. To
+change the browser password, set a new `DESKTOP_WEB_PASSWORD_SHA256` and run `web-install` again.
+
 ## Not covered
 
 Not tested before the first install: Windows App on a real Mac or iPhone, the linux-lab VPS itself, the developer tools (their vendors' key

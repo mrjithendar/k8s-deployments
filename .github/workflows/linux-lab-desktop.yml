@@ -8,6 +8,9 @@ name: Linux Lab - Desktop Management
 # Actions: preflight (read only, the default) | install | configure | status (read only) | verify | restart-rdp |
 # rotate-password | uninstall (needs confirm_uninstall = "uninstall linux-lab"). check_mode (on by default) runs the
 # playbook with --check: nothing on the machine changes.
+# Browser access (contabo-k3s/ansible/linux-lab-web.yml, role linux_lab_web): web-install | web-status (read only) |
+# web-remove (needs confirm_uninstall = "web-remove linux-lab"). Guacamole and cloudflared on loopback, reached only
+# through a Cloudflare Tunnel with Cloudflare Access in front; no port opens on the VPS.
 #
 # From the GitHub environment "contabo-k3s" (master only), whose desktop settings the worker desktop already uses.
 # Only SSH is used: no Terraform, no cluster state, no AWS role (the job cannot ask for one: no id-token permission).
@@ -16,6 +19,8 @@ name: Linux Lab - Desktop Management
 #   LINUX_LAB_HOST (secret): the VPS's public address. A secret so that GitHub masks it.
 #   DESKTOP_PASSWORD_HASH (secret): the desktop user's password as a crypt(3) hash (mkpasswd -m yescrypt).
 #   DESKTOP_SSH_PUBLIC_KEY (variable): the public key that may open the SSH tunnel to RDP as the desktop user.
+#   LINUX_LAB_TUNNEL_TOKEN (secret, web-install only): the token of the Cloudflare Tunnel "linux-lab".
+#   DESKTOP_WEB_PASSWORD_SHA256 (secret, web-install only): SHA-256 (hex) of the browser login password.
 # This repository is public, and so are its run logs: every output is filtered (env REDACT).
 on:
   workflow_dispatch:
@@ -33,6 +38,9 @@ on:
           - restart-rdp
           - rotate-password
           - uninstall
+          - web-install
+          - web-status
+          - web-remove
       target:
         description: The machine, the only one this workflow manages
         type: choice
@@ -48,7 +56,7 @@ on:
         type: boolean
         default: false
       confirm_uninstall:
-        description: For uninstall, type "uninstall linux-lab"
+        description: For uninstall, type "uninstall linux-lab"; for web-remove, "web-remove linux-lab"
         type: string
         default: ''
 
@@ -89,6 +97,9 @@ jobs:
           [[ "$TARGET" == linux-lab ]] || { echo "::error::This workflow only manages linux-lab."; exit 1; }
           if [[ "$ACTION" == uninstall && "$CONFIRM_UNINSTALL" != "uninstall $TARGET" && "$CHECK_MODE" != true ]]; then
             echo "::error::uninstall needs confirm_uninstall set to: uninstall $TARGET"; exit 1
+          fi
+          if [[ "$ACTION" == web-remove && "$CONFIRM_UNINSTALL" != "web-remove $TARGET" && "$CHECK_MODE" != true ]]; then
+            echo "::error::web-remove needs confirm_uninstall set to: web-remove $TARGET"; exit 1
           fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -133,6 +144,7 @@ jobs:
         run: |
           set -euo pipefail
           ansible-playbook -i inventory/linux-lab.yml --syntax-check linux-lab.yml 2>&1 | sed -u -E "$REDACT"
+          ansible-playbook -i inventory/linux-lab.yml --syntax-check linux-lab-web.yml 2>&1 | sed -u -E "$REDACT"
           ansible-playbook -i inventory/linux-lab.yml linux-lab.yml --limit "$TARGET" --list-hosts 2>&1 | sed -u -E "$REDACT"
 
       # Reports are written beside the checkout and read by the summary step; they hold no addresses.
@@ -147,7 +159,7 @@ jobs:
             -e linux_desktop_action=preflight 2>&1 | sed -u -E "$REDACT"
 
       - name: ${{ inputs.action }}${{ inputs.check_mode && ' (check mode)' || '' }}
-        if: inputs.action != 'preflight'
+        if: inputs.action != 'preflight' && !startsWith(inputs.action, 'web-')
         working-directory: contabo-k3s/ansible
         env:
           LINUX_LAB_HOST: ${{ secrets.LINUX_LAB_HOST }}
@@ -159,6 +171,22 @@ jobs:
             '{linux_desktop_action: $action, linux_desktop_install_developer_tools: $dev,
               linux_desktop_confirm_uninstall: $confirm}')"
           args=(-i inventory/linux-lab.yml linux-lab.yml --limit "$TARGET" -e "$extra")
+          if [[ "$CHECK_MODE" == true ]]; then args+=(--check --diff); fi
+          ansible-playbook "${args[@]}" 2>&1 | sed -u -E "$REDACT"
+
+      # Browser access. The two web secrets reach this step only for web-install, and only through its environment.
+      - name: ${{ inputs.action }} (browser access)${{ inputs.check_mode && ' (check mode)' || '' }}
+        if: startsWith(inputs.action, 'web-')
+        working-directory: contabo-k3s/ansible
+        env:
+          LINUX_LAB_HOST: ${{ secrets.LINUX_LAB_HOST }}
+          LINUX_LAB_TUNNEL_TOKEN: ${{ inputs.action == 'web-install' && secrets.LINUX_LAB_TUNNEL_TOKEN || '' }}
+          DESKTOP_WEB_PASSWORD_SHA256: ${{ inputs.action == 'web-install' && secrets.DESKTOP_WEB_PASSWORD_SHA256 || '' }}
+        run: |
+          set -euo pipefail
+          extra="$(jq -cn --arg action "$ACTION" --arg confirm "$CONFIRM_UNINSTALL" \
+            '{linux_lab_web_action: $action, linux_lab_web_confirm_remove: $confirm}')"
+          args=(-i inventory/linux-lab.yml linux-lab-web.yml --limit "$TARGET" -e "$extra")
           if [[ "$CHECK_MODE" == true ]]; then args+=(--check --diff); fi
           ansible-playbook "${args[@]}" 2>&1 | sed -u -E "$REDACT"
 
@@ -178,7 +206,7 @@ jobs:
           shopt -s nullglob
           {
             echo "## $ACTION on $TARGET$([[ "$CHECK_MODE" == true ]] && echo ' (check mode)')"
-            for report in "$DESKTOP_REPORT_DIR"/{preflight,status,uninstall,health}.md; do
+            for report in "$DESKTOP_REPORT_DIR"/{preflight,status,uninstall,health,web}.md; do
               [[ -f "$report" ]] || continue  # brace expansion names files that may not exist
               sed -E "$REDACT" "$report"; echo
             done
@@ -186,7 +214,7 @@ jobs:
               echo '| Check | Result | Detail |'; echo '| --- | --- | --- |'
               sed -E "$REDACT" "$DESKTOP_REPORT_DIR/session.md"
             fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"  # also in the log, which can be read without the run page
 
       - name: Remove the key and the reports
         if: always()

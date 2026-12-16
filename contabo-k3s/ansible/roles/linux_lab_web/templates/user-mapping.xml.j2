@@ -1,0 +1,18 @@
+<!-- {{ ansible_managed }} -->
+<!-- One Guacamole login, whose name and password go on to the desktop's RDP login (xrdp on loopback). -->
+<user-mapping>
+  <authorize username="{{ linux_lab_web_user }}" password="{{ linux_lab_web_password_sha256 | lower }}" encoding="sha256">
+    <connection name="linux-lab desktop">
+      <protocol>rdp</protocol>
+      <param name="hostname">127.0.0.1</param>
+      <param name="port">{{ linux_lab_web_rdp_port }}</param>
+      <param name="username">${GUAC_USERNAME}</param>
+      <param name="password">${GUAC_PASSWORD}</param>
+      <param name="security">any</param>
+      <param name="ignore-cert">true</param>
+      <param name="resize-method">display-update</param>
+      <param name="enable-drive">false</param>
+      <param name="enable-printing">false</param>
+    </connection>
+  </authorize>
+</user-mapping>

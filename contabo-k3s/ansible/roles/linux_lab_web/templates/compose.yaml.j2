@@ -1,0 +1,32 @@
+# {{ ansible_managed }}
+# Browser access to the linux-lab desktop. Every service uses the host's network and listens on 127.0.0.1 only:
+# guacd (-b 127.0.0.1) reaches xrdp on 127.0.0.1:{{ linux_lab_web_rdp_port }}, Tomcat (server.xml) serves Guacamole on
+# 127.0.0.1:{{ linux_lab_web_http_port }}, and cloudflared only dials out to Cloudflare, over TCP (http2: QUIC would leave an
+# unconnected UDP socket on 0.0.0.0). No port is published.
+name: linux-lab-web
+services:
+  guacd:
+    image: {{ linux_lab_web_guacd_image }}
+    network_mode: host
+    command: ["-b", "127.0.0.1", "-l", "{{ linux_lab_web_guacd_port }}"]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+  guacamole:
+    image: {{ linux_lab_web_guacamole_image }}
+    network_mode: host
+    depends_on: [guacd]
+    environment:
+      WEBAPP_CONTEXT: ROOT
+    volumes:
+      - {{ linux_lab_web_config_dir }}/server.xml:/usr/local/tomcat/conf/server.xml:ro
+      - {{ linux_lab_web_config_dir }}/guacamole:/etc/guacamole:ro
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+  cloudflared:
+    image: {{ linux_lab_web_cloudflared_image }}
+    network_mode: host
+    depends_on: [guacamole]
+    command: ["tunnel", "--no-autoupdate", "--protocol", "http2", "--metrics", "127.0.0.1:{{ linux_lab_web_metrics_port }}", "run"]
+    env_file: {{ linux_lab_web_config_dir }}/cloudflared.env
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]

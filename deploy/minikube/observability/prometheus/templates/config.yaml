@@ -8,14 +8,26 @@ data:
     global:
       scrape_interval: 30s
       evaluation_interval: 30s
-    # Rules are visible under Alerts; no Alertmanager is configured for delivery.
+    # Rules are visible under Alerts. With alertmanager.enabled, templates/alertmanager.yaml delivers what fires.
     rule_files:
       - /etc/prometheus/alerts.yml
+    {{- if .Values.alertmanager.enabled }}
+    alerting:
+      alertmanagers:
+        - static_configs:
+            - targets: ["alertmanager.{{ .Release.Namespace }}.svc.cluster.local:9093"]
+    {{- end }}
     scrape_configs:
       - job_name: prometheus
         metrics_path: /prometheus/metrics
         static_configs:
           - targets: ["localhost:9090"]
+      {{- if .Values.alertmanager.enabled }}
+      # Alertmanager's own metrics: alertmanager_notifications_failed_total (rule AlertmanagerNotificationsFailing).
+      - job_name: alertmanager
+        static_configs:
+          - targets: ["alertmanager.{{ .Release.Namespace }}.svc.cluster.local:9093"]
+      {{- end }}
       {{- if .Values.kubernetesMetrics.enabled }}
       {{- range $job, $path := dict "kubernetes-kubelet" "metrics" "kubernetes-cadvisor" "metrics/cadvisor" }}
       - job_name: {{ $job }}

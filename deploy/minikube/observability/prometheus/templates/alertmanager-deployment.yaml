@@ -1,0 +1,65 @@
+{{- if .Values.alertmanager.enabled }}
+{{- $am := .Values.alertmanager }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alertmanager
+  namespace: {{ .Release.Namespace }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: alertmanager}
+  template:
+    metadata:
+      labels: {app: alertmanager}
+      annotations:
+        # Meshed like Prometheus (namespace monitoring): the webhook goes to the site as mTLS (namespace jithendar is
+        # STRICT; its AuthorizationPolicy admits namespace monitoring, its NetworkPolicy app=alertmanager on 3000).
+        checksum/config: {{ include "alertmanager.config" . | sha256sum }}
+    spec:
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+      containers:
+        - name: alertmanager
+          image: {{ $am.image | quote }}
+          args:
+            - --config.file=/etc/alertmanager/config/alertmanager.yml
+            - --storage.path=/alertmanager
+            # A single instance: no gossip port, no peers.
+            - --cluster.listen-address=
+            - --web.listen-address=:9093
+          ports: [{name: http, containerPort: 9093}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            httpGet: {path: /-/ready, port: http}
+          livenessProbe:
+            httpGet: {path: /-/healthy, port: http}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/alertmanager/config, readOnly: true}
+            - {name: webhook, mountPath: /etc/alertmanager/webhook, readOnly: true}
+            - {name: data, mountPath: /alertmanager}
+      volumes:
+        - name: config
+          configMap: {name: alertmanager-config}
+        # optional: Alertmanager starts without it; each delivery then fails (alertmanager_notifications_failed_total,
+        # rule AlertmanagerNotificationsFailing) until the Secret exists.
+        - name: webhook
+          secret: {secretName: {{ $am.webhook.secretName | quote }}, optional: true}
+        - name: data
+          emptyDir: {sizeLimit: 64Mi}
+{{- end }}

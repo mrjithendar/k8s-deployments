@@ -187,7 +187,7 @@ Use the workflow for anything else, so the role's record stays right.
 | Sign-in fails | `journalctl -u xrdp-sesman -n 100` and `/var/log/xrdp-sesman.log`. The user must be in `rdp-users`; the password is the one from the last `rotate-password` or the first install. |
 | Black screen or the session closes at once | `~jithendar/.xsession-errors` and `~jithendar/.xorgxrdp.*.log`. Another session of the same user signed in at the console or on SSH with a display can block GNOME; `loginctl terminate-user jithendar` and retry. |
 | "Security layer" or TLS error | xrdp must read `/etc/ssl/private/ssl-cert-snakeoil.key`: `id xrdp` must show `ssl-cert`. Run `configure`. |
-| Slow or frozen desktop | It is at its memory cap: `systemctl status user-<uid>.slice` shows memory near 5G. Close apps; pods are not affected. |
+| Slow or frozen desktop | The `status` report's rows "Desktop held back by its limits" and "Desktop rendering" say whether its CPU or memory cap is holding it back. A VPS has no GPU, so GNOME always draws with the CPU (llvmpipe): the role keeps GNOME light (no animations, solid background, no desktop icons). From far away, the Windows App over the SSH tunnel is smoother than the browser. On a k3s worker, pods are not affected. |
 | Network changed after a reboot | Should not happen: the role diverts `/lib/netplan/00-network-manager-all.yaml` (see the role README). `dpkg-divert --list | grep netplan` shows the diversion while the desktop is installed; `verify` checks the renderer. |
 | Run stops at "Check the inputs" | `check_mode` off for `uninstall` or `apply-resource-reservations` needs the confirmation or the restart flag. |
 
@@ -375,6 +375,11 @@ Then open `https://lab-desktop.jithendar.com`: Cloudflare asks for your email an
 `web-remove` (with `confirm_uninstall` set to `web-remove linux-lab`) stops the containers and purges only what
 `web-install` installed. The tunnel, the Access app and the DNS record stay in Cloudflare until you delete them. To
 change the browser password, set a new `DESKTOP_WEB_PASSWORD_SHA256` and run `web-install` again.
+
+The browser connection is set up for a long link: 16-bit colour, no sound and none of the visual extras (wallpaper,
+font smoothing, window contents while dragging). Each screen change still goes through Cloudflare to the VPS and
+back, so from Asia to an EU VPS the Windows App over the SSH tunnel (see [Connect from a Mac](#connect-from-a-mac))
+feels faster. `linux_lab_web_rdp_color_depth: 24` gives better colours on a fast link.
 
 ### moks-cms lab tests on linux-lab
 

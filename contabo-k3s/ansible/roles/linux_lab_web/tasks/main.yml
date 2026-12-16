@@ -1,0 +1,30 @@
+- name: Check the action
+  ansible.builtin.assert:
+    that:
+      - linux_lab_web_action in ['web-install', 'web-status', 'web-remove']
+      - linux_lab_web_action != 'web-remove' or ansible_check_mode
+        or linux_lab_web_confirm_remove == 'web-remove ' ~ inventory_hostname
+    fail_msg: >-
+      Action must be web-install, web-status or web-remove; web-remove needs confirm_uninstall set to
+      "web-remove {{ inventory_hostname }}".
+    quiet: true
+
+- name: Listening sockets before (TCP and UDP)
+  ansible.builtin.shell:
+    cmd: set -o pipefail; ss -Hlntu | awk '{ print $1, $5 }' | sort -u
+    executable: /bin/bash
+  register: linux_lab_web_ss_before
+  changed_when: false
+  check_mode: false
+
+- name: Install or update
+  ansible.builtin.include_tasks: install.yml
+  when: linux_lab_web_action == 'web-install'
+
+- name: Remove
+  ansible.builtin.include_tasks: remove.yml
+  when: linux_lab_web_action == 'web-remove'
+
+- name: Checks and report
+  ansible.builtin.include_tasks: checks.yml
+  when: not (ansible_check_mode and linux_lab_web_action == 'web-install')

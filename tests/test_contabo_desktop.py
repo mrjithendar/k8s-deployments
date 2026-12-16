@@ -419,14 +419,15 @@ def test_linux_lab_workflow_is_manual_and_separate_from_the_cluster():
                       'k3s.orchestration', 'prepare.yml', 'drain'):
         assert forbidden not in steps, forbidden
     runs = '\n'.join(s.get('run', '') for s in LAB_JOB['steps'])
-    assert runs.count('ansible-playbook') == runs.count('linux-lab.yml') - runs.count('inventory/linux-lab.yml')
+    # Only the two linux-lab playbooks, with linux-lab's own inventory.
+    assert set(re.findall(r'[\w./-]+\.yml', runs)) == {'inventory/linux-lab.yml', 'linux-lab.yml', 'linux-lab-web.yml'}
 
 
 def test_linux_lab_workflow_inputs_have_safe_defaults():
     inputs = LAB[True]['workflow_dispatch']['inputs']
     assert inputs['action']['default'] == 'preflight'
     assert inputs['action']['options'] == [a for a in DEFAULTS['linux_desktop_actions']
-                                           if a != 'apply-resource-reservations']
+                                           if a != 'apply-resource-reservations'] + WEB_ACTIONS
     assert inputs['target']['options'] == ['linux-lab']
     assert inputs['check_mode']['default'] is True
     assert inputs['install_developer_tools']['default'] is False
@@ -466,3 +467,109 @@ def test_login_test_refreshes_the_runner_package_lists_before_installing_its_too
     lines = [line.strip() for line in (ROOT / 'contabo-k3s/desktop-session-test.sh').read_text().splitlines()]
     install = next(i for i, line in enumerate(lines) if line.startswith('sudo apt-get install'))
     assert any(line.startswith('sudo apt-get update') for line in lines[:install])
+
+
+# Browser access (linux-lab-web.yml, role linux_lab_web): Guacamole and cloudflared on loopback behind Cloudflare Access.
+WEB = ANSIBLE / 'roles/linux_lab_web'
+WEB_ACTIONS = ['web-install', 'web-status', 'web-remove']
+WEB_DEFAULTS = yaml.safe_load((WEB / 'defaults/main.yml').read_text())
+
+
+def web_step():
+    return next(s for s in LAB_JOB['steps'] if s.get('if') == "startsWith(inputs.action, 'web-')")
+
+
+def test_web_playbook_targets_the_one_standalone_host():
+    plays = yaml.safe_load((ANSIBLE / 'linux-lab-web.yml').read_text())
+    lab = yaml.safe_load((ANSIBLE / 'linux-lab.yml').read_text())
+    assert plays[0] == lab[0]
+    assert plays[1]['hosts'] == 'linux_lab:&linux-lab' and plays[1]['roles'] == ['linux_lab_web']
+    assert plays[1]['pre_tasks'] == lab[1]['pre_tasks']
+
+
+def test_web_services_publish_no_port_and_listen_on_loopback():
+    compose = (WEB / 'templates/compose.yaml.j2').read_text()
+    assert 'ports:' not in compose and '0.0.0.0' not in compose.replace('unconnected UDP socket on 0.0.0.0', '')
+    services = yaml.safe_load(re.sub(r'\{\{[^}]*\}\}', 'X', compose))['services']
+    assert set(services) == {'guacd', 'guacamole', 'cloudflared'}
+    for service in services.values():
+        assert service['network_mode'] == 'host' and service['security_opt'] == ['no-new-privileges:true']
+        assert 'privileged' not in service and 'cap_add' not in service
+    assert services['guacd']['command'][:2] == ['-b', '127.0.0.1']
+    tunnel = services['cloudflared']['command']
+    assert tunnel[tunnel.index('--metrics') + 1].startswith('127.0.0.1:')
+    assert tunnel[tunnel.index('--protocol') + 1] == 'http2'  # QUIC would hold a UDP socket on every address
+    server = (WEB / 'files/server.xml').read_text()
+    assert '<Server port="-1"' in server and 'address="127.0.0.1"' in server
+    assert server.count('<Connector') == 1 and 'AJP' not in server
+    properties = (WEB / 'templates/guacamole.properties.j2').read_text()
+    assert 'guacd-hostname: 127.0.0.1' in properties
+    mapping = (WEB / 'templates/user-mapping.xml.j2').read_text()
+    assert '<param name="hostname">127.0.0.1</param>' in mapping
+    assert 'encoding="sha256"' in mapping
+
+
+def test_web_secrets_stay_in_root_only_files_and_out_of_logs():
+    compose = (WEB / 'templates/compose.yaml.j2').read_text()
+    assert 'tunnel_token' not in compose and 'TUNNEL_TOKEN' not in compose
+    assert 'env_file' in compose
+    install = yaml.safe_load((WEB / 'tasks/install.yml').read_text())
+    for task in install:
+        text = yaml.safe_dump(task)
+        if 'tunnel_token' in text or 'password_sha256' in text or 'user-mapping' in text:
+            assert task.get('no_log') is True, task['name']
+    env_file = next(t for t in install if 'cloudflared.env' in str(t.get('ansible.builtin.template', '')))
+    assert env_file['ansible.builtin.template']['mode'] == '0600'
+    assert env_file['ansible.builtin.template']['owner'] == 'root'
+    step = web_step()
+    assert step['env']['LINUX_LAB_TUNNEL_TOKEN'] == (
+        "${{ inputs.action == 'web-install' && secrets.LINUX_LAB_TUNNEL_TOKEN || '' }}")
+    assert step['env']['DESKTOP_WEB_PASSWORD_SHA256'] == (
+        "${{ inputs.action == 'web-install' && secrets.DESKTOP_WEB_PASSWORD_SHA256 || '' }}")
+    assert LAB_TEXT.count('secrets.LINUX_LAB_TUNNEL_TOKEN') == 1
+    assert LAB_TEXT.count('secrets.DESKTOP_WEB_PASSWORD_SHA256') == 1
+
+
+def test_web_actions_run_only_the_web_playbook():
+    desktop = next(s for s in LAB_JOB['steps'] if 'linux_desktop_action: $action' in s.get('run', ''))
+    assert desktop['if'] == "inputs.action != 'preflight' && !startsWith(inputs.action, 'web-')"
+    step = web_step()
+    assert 'linux-lab-web.yml --limit "$TARGET"' in step['run'] and ' linux-lab.yml' not in step['run']
+    assert 'args+=(--check --diff)' in step['run']
+    main = yaml.safe_load((WEB / 'tasks/main.yml').read_text())
+    assert main[0]['ansible.builtin.assert']['that'][0] == "linux_lab_web_action in " + str(WEB_ACTIONS)
+    assert WEB_DEFAULTS['linux_lab_web_action'] == 'web-status'
+
+
+def test_web_remove_needs_its_own_confirmation_and_purges_only_what_it_installed():
+    check = LAB_JOB['steps'][0]['run']
+    assert '"$ACTION" == web-remove && "$CONFIRM_UNINSTALL" != "web-remove $TARGET"' in check
+    main = (WEB / 'tasks/main.yml').read_text()
+    assert "linux_lab_web_confirm_remove == 'web-remove ' ~ inventory_hostname" in main
+    remove = (WEB / 'tasks/remove.yml').read_text()
+    assert 'autoremove: false' in remove and 'autoremove: true' not in remove
+    assert 'linux_lab_web_state_dir }}/installed-packages' in remove
+    install = (WEB / 'tasks/install.yml').read_text()
+    assert 'linux_lab_web_desktop_record' in install
+
+
+def test_web_install_needs_the_desktop_and_never_touches_the_firewall_or_xrdp():
+    text = '\n'.join(p.read_text() for p in (WEB / 'tasks').glob('*.yml'))
+    for forbidden in ('ufw', 'iptables', 'nftables', 'xrdp.ini', 'netplan', 'ansible.builtin.reboot', 'sshd'):
+        assert forbidden not in text, forbidden
+
+
+def test_web_check_flags_new_ports_on_the_network_only():
+    checks = yaml.safe_load((WEB / 'tasks/checks.yml').read_text())
+    judge = next(t for t in checks if t['name'] == 'Judge the checks')['vars']
+    loopback, cut = judge['loopback'], judge['proto_port']
+
+    def exposed(lines):
+        return sorted({re.sub(cut, ' ', line) for line in lines if not re.search(loopback, line)})
+
+    before = ['tcp 0.0.0.0:22', 'tcp [::]:22', 'udp 127.0.0.54:53', 'tcp 127.0.0.1:3389', 'tcp [::1]:631']
+    web = ['tcp 127.0.0.1:8080', 'tcp 127.0.0.1:4822', 'tcp 127.0.0.1:20241']
+    assert exposed(before) == ['tcp 22']
+    assert exposed(before + web) == ['tcp 22']
+    assert exposed(before + ['udp 0.0.0.0:41641', 'tcp *:8080']) == ['tcp 22', 'tcp 8080', 'udp 41641']
+    assert "'\\1" not in (WEB / 'tasks/checks.yml').read_text()  # a folded scalar keeps backslashes doubled

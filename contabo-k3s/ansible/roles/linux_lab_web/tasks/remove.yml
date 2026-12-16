@@ -1,0 +1,49 @@
+- name: Is the compose file there
+  ansible.builtin.stat:
+    path: "{{ linux_lab_web_config_dir }}/compose.yaml"
+  register: linux_lab_web_compose_file
+
+- name: Is Docker there
+  ansible.builtin.stat:
+    path: /usr/bin/docker
+  register: linux_lab_web_docker
+
+- name: Stop and remove the containers and their images
+  ansible.builtin.command:
+    cmd: docker compose -f {{ linux_lab_web_config_dir }}/compose.yaml down --rmi all --volumes
+  register: linux_lab_web_down
+  changed_when: linux_lab_web_down.stderr is search('Remov|Stop')
+  when: linux_lab_web_compose_file.stat.exists and linux_lab_web_docker.stat.exists and not ansible_check_mode
+
+- name: Remove the configuration (the token and the password hash with it)
+  ansible.builtin.file:
+    path: "{{ linux_lab_web_config_dir }}"
+    state: absent
+
+- name: Read this role's record of what it installed
+  ansible.builtin.slurp:
+    src: "{{ linux_lab_web_state_dir }}/installed-packages"
+  register: linux_lab_web_record
+  failed_when: false
+
+- name: Purge only the packages this role installed (no autoremove)
+  ansible.builtin.apt:
+    name: "{{ (linux_lab_web_record.content | b64decode).split() }}"
+    state: absent
+    purge: true
+    autoremove: false
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+  when: linux_lab_web_record.content is defined and (linux_lab_web_record.content | b64decode).split() | length > 0
+
+- name: Docker's data, only when this role installed Docker
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: [/var/lib/docker, /var/lib/containerd]
+  when: linux_lab_web_record.content is defined and 'docker.io' in (linux_lab_web_record.content | b64decode).split()
+
+- name: Remove the record
+  ansible.builtin.file:
+    path: "{{ linux_lab_web_state_dir }}"
+    state: absent

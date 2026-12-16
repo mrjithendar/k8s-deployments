@@ -1,0 +1,44 @@
+- name: Did this role create the account
+  ansible.builtin.stat:
+    path: "{{ moks_lab_state_dir }}/created-user"
+  register: moks_lab_created
+
+- name: SSH settings, key, runner and tests
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ moks_lab_sshd_dropin }}"
+    - "{{ moks_lab_keys_dir }}"
+    - "{{ moks_lab_runner }}"
+    - "{{ moks_lab_tests_dir | dirname }}"
+  notify: Reload sshd
+
+- name: The account and its home (only if this role created it)
+  ansible.builtin.user:
+    name: "{{ moks_lab_user }}"
+    state: absent
+    remove: true
+  when: moks_lab_created.stat.exists
+
+- name: Is there such an account anyway
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ moks_lab_user }}"
+    fail_key: false
+  register: moks_lab_left
+  when: not moks_lab_created.stat.exists
+
+- name: Lock an account this role did not create (kept with its files)
+  ansible.builtin.user:
+    name: "{{ moks_lab_user }}"
+    password_lock: true
+    shell: /usr/sbin/nologin
+  when:
+    - not moks_lab_created.stat.exists
+    - moks_lab_left.ansible_facts.getent_passwd[moks_lab_user] | default(none)
+
+- name: State directory
+  ansible.builtin.file:
+    path: "{{ moks_lab_state_dir }}"
+    state: absent

@@ -1,0 +1,25 @@
+- name: Check the action
+  ansible.builtin.assert:
+    that:
+      - moks_lab_action in ['moks-lab-install', 'moks-lab-status', 'moks-lab-remove']
+      - moks_lab_action != 'moks-lab-remove' or ansible_check_mode
+        or moks_lab_confirm_remove == 'moks-lab-remove ' ~ inventory_hostname
+    fail_msg: >-
+      Action must be moks-lab-install, moks-lab-status or moks-lab-remove; moks-lab-remove needs confirm_uninstall set
+      to "moks-lab-remove {{ inventory_hostname }}".
+    quiet: true
+
+- name: Install or update
+  ansible.builtin.include_tasks: install.yml
+  when: moks_lab_action == 'moks-lab-install'
+
+- name: Remove
+  ansible.builtin.include_tasks: remove.yml
+  when: moks_lab_action == 'moks-lab-remove'
+
+- name: Apply the SSH settings now
+  ansible.builtin.meta: flush_handlers
+
+- name: Checks and report
+  ansible.builtin.include_tasks: checks.yml
+  when: not (ansible_check_mode and moks_lab_action == 'moks-lab-install')

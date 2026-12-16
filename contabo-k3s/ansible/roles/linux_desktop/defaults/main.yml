@@ -229,6 +229,9 @@ linux_desktop_protected_paths:
 # A second account for future MOKS Lab automation: not created while false; locked (password and SSH) if it exists.
 linux_desktop_moks_lab_enabled: false
 linux_desktop_moks_lab_user: moks-lab
+# True where another role (moks_lab, on linux-lab) owns that account: this role then leaves it out of its SSH settings
+# and never creates or locks it.
+linux_desktop_moks_lab_external: false
 
 # --- Resources -----------------------------------------------------------------------------------------------------
 # systemd limits on the desktop user's slice (user-<uid>.slice): every process of the RDP session, Xorg included.

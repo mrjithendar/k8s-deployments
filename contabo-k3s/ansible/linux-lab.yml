@@ -35,6 +35,8 @@
     linux_desktop_cpu_quota: 500%
     linux_desktop_cpu_weight: 100
     linux_desktop_io_weight: 100
+    # The moks-lab account on linux-lab belongs to role moks_lab (linux-lab-moks.yml): leave it alone here.
+    linux_desktop_moks_lab_external: true
   pre_tasks:
     - name: Run on this one host only
       ansible.builtin.assert:

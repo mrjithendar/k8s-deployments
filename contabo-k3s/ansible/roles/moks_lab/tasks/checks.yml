@@ -1,0 +1,148 @@
+# Read only. After install and on status everything must hold; after remove, nothing of moks-lab may be left.
+- name: The account
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ moks_lab_user }}"
+    fail_key: false
+  register: moks_lab_account
+
+- name: Its groups and password state
+  ansible.builtin.shell:
+    cmd: set -o pipefail; id -nG {{ moks_lab_user | quote }} && passwd -S {{ moks_lab_user | quote }} | awk '{ print $2 }'
+    executable: /bin/bash
+  register: moks_lab_id
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Effective SSH settings for moks-lab and for the desktop user
+  ansible.builtin.command: "/usr/sbin/sshd -T -C user={{ item }},host=lab,addr=192.0.2.1"
+  loop: ["{{ moks_lab_user }}", "{{ moks_lab_desktop_user }}"]
+  register: moks_lab_sshd
+  changed_when: false
+  check_mode: false
+
+- name: The key file, the runner and the tests directory
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: ["{{ moks_lab_keys_dir }}/{{ moks_lab_user }}.keys", "{{ moks_lab_runner }}", "{{ moks_lab_tests_dir }}"]
+  register: moks_lab_files
+
+- name: Key lines
+  ansible.builtin.command: grep -v -e '^#' -e '^$' {{ (moks_lab_keys_dir ~ '/' ~ moks_lab_user ~ '.keys') | quote }}
+  register: moks_lab_keys
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# The runner as moks-lab with what a client could send: list, a real test, and commands it must refuse.
+- name: Try the runner as moks-lab
+  ansible.builtin.command:
+    argv: [runuser, -u, "{{ moks_lab_user }}", --, env, -i, "HOME=/home/{{ moks_lab_user }}", "USER={{ moks_lab_user }}",
+           "PATH=/usr/bin:/bin", "SSH_ORIGINAL_COMMAND={{ item }}", "{{ moks_lab_runner }}"]
+  loop: ["list", "run smoke", "bash", "run ../smoke", "run smoke;id", "run smoke $(id)", "list -la"]
+  register: moks_lab_tries
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: moks_lab_account.ansible_facts.getent_passwd[moks_lab_user] | default(none) and moks_lab_files.results[1].stat.exists
+
+- name: Host key fingerprint, to check moks-cms's known_hosts against
+  ansible.builtin.command: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+  register: moks_lab_hostkey
+  changed_when: false
+  check_mode: false
+
+- name: Judge the checks
+  vars:
+    removing: "{{ moks_lab_action == 'moks-lab-remove' }}"
+    exists: "{{ moks_lab_account.ansible_facts.getent_passwd[moks_lab_user] | default(none) is not none }}"
+    member_of: "{{ (moks_lab_id.stdout_lines | first | default('')).split() }}"
+    sshd: "{{ moks_lab_sshd.results[0].stdout_lines }}"
+    desktop_sshd: "{{ moks_lab_sshd.results[1].stdout_lines }}"
+    keys: "{{ moks_lab_keys.stdout_lines }}"
+    tries: "{{ moks_lab_tries.results | default([]) | rejectattr('skipped', 'defined') | list }}"
+    rc: "{{ dict(tries | map(attribute='item') | zip(tries | map(attribute='rc'))) }}"
+    root_only: >-
+      {{ moks_lab_files.results[1:] | selectattr('stat.exists') | rejectattr('stat.pw_name', 'eq', 'root')
+         | list | length == 0
+         and moks_lab_files.results[1:] | selectattr('stat.exists') | selectattr('stat.woth') | list | length == 0 }}
+  ansible.builtin.set_fact:
+    moks_lab_checks: >-
+      {{ ([
+           {'name': 'moks-lab and everything of it removed',
+            'ok': not exists and 'forcecommand ' ~ moks_lab_runner not in sshd
+                  and not moks_lab_files.results | selectattr('stat.exists') | list,
+            'detail': 'account left (locked)' if exists else 'nothing left'},
+         ] if removing else [
+           {'name': 'Account moks-lab: password locked, no privileged groups',
+            'ok': exists and (moks_lab_id.stdout_lines | last | default('')) == 'L'
+                  and member_of | intersect(moks_lab_privileged_groups) | length == 0,
+            'detail': ('groups ' ~ member_of | join(' ')) if exists else 'no account'},
+           {'name': 'Its key runs the test runner only (no shell, terminal or forwarding)',
+            'ok': 'forcecommand ' ~ moks_lab_runner in sshd and 'permittty no' in sshd
+                  and 'allowtcpforwarding no' in sshd and 'permitopen none' in sshd
+                  and 'passwordauthentication no' in sshd and 'authenticationmethods publickey' in sshd
+                  and 'authorizedkeysfile ' ~ moks_lab_keys_dir ~ '/%u.keys' in sshd,
+            'detail': sshd | select('match', '^(forcecommand|permittty|allowtcpforwarding) ') | join(', ')},
+           {'name': 'One key, limited to the k3s nodes',
+            'ok': keys | length == 1 and keys[0] is match('restrict,from="[^"]+",command="' ~ moks_lab_runner ~ '" '),
+            'detail': (keys | length) ~ ' key(s), ' ~ ((keys[0] | regex_search('from="[^"]*"') | default('', true)
+                       | regex_replace('[^,]', '') | length + 1) if keys else 0) ~ ' source(s)'},
+           {'name': 'Runner and tests owned by root, not writable by others',
+            'ok': moks_lab_files.results[1].stat.exists and moks_lab_files.results[2].stat.exists and root_only | bool,
+            'detail': moks_lab_tests_dir},
+           {'name': 'The runner lists the tests and runs smoke',
+            'ok': rc.get('list') == 0 and rc.get('run smoke') == 0,
+            'detail': (tries | selectattr('item', 'eq', 'list') | map(attribute='stdout_lines') | first | default([])
+                       | join(' ')) or 'no tests'},
+           {'name': 'The runner refuses anything else',
+            'ok': rc | length == 7 and rc | dict2items | rejectattr('key', 'in', ['list', 'run smoke'])
+                  | selectattr('value', 'eq', 0) | list | length == 0,
+            'detail': rc | dict2items | rejectattr('key', 'in', ['list', 'run smoke'])
+                      | map(attribute='value') | map('string') | join(' ')},
+         ]) + [
+           {'name': 'The desktop user still tunnels to RDP only',
+            'ok': desktop_sshd | select('match', '^permitopen 127\.0\.0\.1:') | list | length == 1
+                  and 'forcecommand ' ~ moks_lab_runner not in desktop_sshd,
+            'detail': desktop_sshd | select('match', '^(forcecommand|permitopen) ') | join(', ')},
+         ] }}
+
+- name: Report directory
+  ansible.builtin.file:
+    path: "{{ moks_lab_report_dir }}"
+    state: directory
+    mode: "0700"
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+- name: Write the report
+  ansible.builtin.copy:
+    content: |
+      ### moks-cms lab access ({{ moks_lab_action }})
+
+      | Check | Result | Detail |
+      | --- | --- | --- |
+      {% for check in moks_lab_checks %}
+      | {{ check.name }} | {{ 'ok' if check.ok | bool else '**failed**' }} | {{ check.detail }} |
+      {% endfor %}
+
+      Host key: `{{ moks_lab_hostkey.stdout }}`
+    dest: "{{ moks_lab_report_dir }}/moks-lab.md"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+- name: Show the checks
+  ansible.builtin.debug:
+    msg: "{{ item.name }}: {{ 'ok' if item.ok | bool else 'FAILED' }} ({{ item.detail }})"
+  loop: "{{ moks_lab_checks }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Stop on failed checks
+  ansible.builtin.fail:
+    msg: "Failed: {{ moks_lab_checks | rejectattr('ok', 'truthy') | map(attribute='name') | join('; ') }}"
+  when: moks_lab_checks | rejectattr('ok', 'truthy') | list | length > 0

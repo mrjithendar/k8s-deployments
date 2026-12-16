@@ -76,7 +76,7 @@
     create_home: true
     groups: []
     append: false
-  when: linux_desktop_moks_lab_enabled | bool
+  when: linux_desktop_moks_lab_enabled | bool and not linux_desktop_moks_lab_external | bool
 
 - name: Is there a MOKS Lab account while it is turned off
   ansible.builtin.getent:
@@ -84,7 +84,7 @@
     key: "{{ linux_desktop_moks_lab_user }}"
     fail_key: false
   register: linux_desktop_moks_entry
-  when: not linux_desktop_moks_lab_enabled | bool
+  when: not linux_desktop_moks_lab_enabled | bool and not linux_desktop_moks_lab_external | bool
 
 - name: Lock it (kept with its files)
   ansible.builtin.user:
@@ -93,4 +93,5 @@
     shell: /usr/sbin/nologin
   when:
     - not linux_desktop_moks_lab_enabled | bool
+    - not linux_desktop_moks_lab_external | bool
     - linux_desktop_moks_entry.ansible_facts.getent_passwd[linux_desktop_moks_lab_user] | default(none)

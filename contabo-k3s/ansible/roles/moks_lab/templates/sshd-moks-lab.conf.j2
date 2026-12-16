@@ -1,0 +1,18 @@
+# {{ ansible_managed }}: role moks_lab. The moks-lab key runs {{ moks_lab_runner }} and nothing else: no shell, no
+# terminal, no forwarding. sshd ends this Match block at the end of the file, so nobody else is affected; the file
+# sorts before 50-linux-desktop.conf, so these values are the ones sshd takes for moks-lab.
+Match User {{ moks_lab_user }}
+  AuthorizedKeysFile {{ moks_lab_keys_dir }}/%u.keys
+  AuthenticationMethods publickey
+  PasswordAuthentication no
+  KbdInteractiveAuthentication no
+  PermitTTY no
+  ForceCommand {{ moks_lab_runner }}
+  AllowTcpForwarding no
+  PermitOpen none
+  AllowAgentForwarding no
+  AllowStreamLocalForwarding no
+  X11Forwarding no
+  PermitTunnel no
+  GatewayPorts no
+  PermitUserRC no

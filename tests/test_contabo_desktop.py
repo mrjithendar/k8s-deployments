@@ -420,14 +420,15 @@ def test_linux_lab_workflow_is_manual_and_separate_from_the_cluster():
         assert forbidden not in steps, forbidden
     runs = '\n'.join(s.get('run', '') for s in LAB_JOB['steps'])
     # Only the two linux-lab playbooks, with linux-lab's own inventory.
-    assert set(re.findall(r'[\w./-]+\.yml', runs)) == {'inventory/linux-lab.yml', 'linux-lab.yml', 'linux-lab-web.yml'}
+    assert set(re.findall(r'[\w./-]+\.yml', runs)) == {'inventory/linux-lab.yml', 'linux-lab.yml', 'linux-lab-web.yml',
+                                                       'linux-lab-moks.yml'}
 
 
 def test_linux_lab_workflow_inputs_have_safe_defaults():
     inputs = LAB[True]['workflow_dispatch']['inputs']
     assert inputs['action']['default'] == 'preflight'
     assert inputs['action']['options'] == [a for a in DEFAULTS['linux_desktop_actions']
-                                           if a != 'apply-resource-reservations'] + WEB_ACTIONS
+                                           if a != 'apply-resource-reservations'] + WEB_ACTIONS + MOKS_ACTIONS
     assert inputs['target']['options'] == ['linux-lab']
     assert inputs['check_mode']['default'] is True
     assert inputs['install_developer_tools']['default'] is False
@@ -532,7 +533,8 @@ def test_web_secrets_stay_in_root_only_files_and_out_of_logs():
 
 def test_web_actions_run_only_the_web_playbook():
     desktop = next(s for s in LAB_JOB['steps'] if 'linux_desktop_action: $action' in s.get('run', ''))
-    assert desktop['if'] == "inputs.action != 'preflight' && !startsWith(inputs.action, 'web-')"
+    assert desktop['if'] == ("inputs.action != 'preflight' && !startsWith(inputs.action, 'web-')"
+                             " && !startsWith(inputs.action, 'moks-lab-')")
     step = web_step()
     assert 'linux-lab-web.yml --limit "$TARGET"' in step['run'] and ' linux-lab.yml' not in step['run']
     assert 'args+=(--check --diff)' in step['run']
@@ -573,3 +575,89 @@ def test_web_check_flags_new_ports_on_the_network_only():
     assert exposed(before + web) == ['tcp 22']
     assert exposed(before + ['udp 0.0.0.0:41641', 'tcp *:8080']) == ['tcp 22', 'tcp 8080', 'udp 41641']
     assert "'\\1" not in (WEB / 'tasks/checks.yml').read_text()  # a folded scalar keeps backslashes doubled
+
+
+# moks-cms lab tests (linux-lab-moks.yml, role moks_lab): a key that runs named tests only, from the k3s nodes only.
+MOKS = ANSIBLE / 'roles/moks_lab'
+MOKS_ACTIONS = ['moks-lab-install', 'moks-lab-status', 'moks-lab-remove']
+_mspec = importlib.util.spec_from_file_location('moks_lab_filters', MOKS / 'filter_plugins/moks_lab.py')
+M = importlib.util.module_from_spec(_mspec)
+_mspec.loader.exec_module(M)
+
+
+def test_moks_lab_sources_are_narrow_and_never_empty():
+    assert M.moks_lab_sources('192.0.2.2, 192.0.2.1/32,198.51.100.0/24\n2001:db8::1') == [
+        '192.0.2.1', '192.0.2.2', '198.51.100.0/24', '2001:db8::1']
+    for bad in ('', ' , ', '0.0.0.0/0', '10.0.0.0/8', '192.0.2.0/23', '2001:db8::/48', 'linux-lab', '192.0.2.1/24',
+                '192.0.2.1 192.0.2.2', '"x"'):
+        with pytest.raises(Exception):
+            M.moks_lab_sources(bad)
+
+
+def test_moks_lab_key_is_one_plain_key_line():
+    assert M.moks_lab_key('ssh-ed25519 AAAAC3Nz me@mac\n') == 'ssh-ed25519 AAAAC3Nz'
+    for bad in ('', 'command="sh" ssh-ed25519 AAAA', 'ssh-ed25519 AAAA\nssh-ed25519 AAAB', 'ssh-dss AAAA', 'ssh-ed25519 x'):
+        with pytest.raises(Exception):
+            M.moks_lab_key(bad)
+
+
+def test_moks_lab_key_line_restricts_and_forces_the_runner():
+    keys = (MOKS / 'templates/moks-lab.keys.j2').read_text()
+    assert ('restrict,from="{{ moks_lab_sources | join(\',\') }}",command="{{ moks_lab_runner }}" '
+            '{{ moks_lab_key_line }} moks-lab') in keys
+    sshd = (MOKS / 'templates/sshd-moks-lab.conf.j2').read_text()
+    assert '\nMatch User {{ moks_lab_user }}\n' in sshd
+    for line in ('ForceCommand {{ moks_lab_runner }}', 'PermitTTY no',
+                 'AllowTcpForwarding no', 'PermitOpen none', 'AllowAgentForwarding no', 'PasswordAuthentication no',
+                 'AuthenticationMethods publickey', 'X11Forwarding no', 'PermitTunnel no'):
+        assert '\n  ' + line + '\n' in sshd, line
+    defaults = yaml.safe_load((MOKS / 'defaults/main.yml').read_text())
+    # Sorts before the desktop's drop-in, so sshd takes these values for moks-lab.
+    assert Path(defaults['moks_lab_sshd_dropin']).name < '50-linux-desktop.conf'
+    install = yaml.safe_load((MOKS / 'tasks/install.yml').read_text())
+    account = next(t for t in install if 'ansible.builtin.user' in t)['ansible.builtin.user']
+    assert account['password_lock'] is True and account['groups'] == [] and account['append'] is False
+    for task in install:
+        if 'moks_lab_ssh_public_key' in str(task) or 'moks-lab.keys' in str(task):
+            assert task.get('no_log') is True, task['name']
+
+
+def test_moks_lab_runner_accepts_only_list_and_named_tests():
+    run = (MOKS / 'templates/moks-lab-run.j2').read_text()
+    assert 'set -f' in run and 'eval' not in run and 'bash -c' not in run and 'sh -c' not in run
+    assert '[[ "$name" =~ ^[a-z0-9][a-z0-9_-]{0,63}$ ]]' in run
+    assert 'env -i PATH=' in run and 'timeout --kill-after=30' in run
+    for test in (MOKS / 'files/tests').iterdir():
+        assert re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', test.name), test.name
+        assert test.stat().st_mode & 0o111, test.name
+
+
+def test_desktop_role_leaves_moks_lab_alone_on_linux_lab():
+    plays = yaml.safe_load((ANSIBLE / 'linux-lab.yml').read_text())
+    assert plays[1]['vars']['linux_desktop_moks_lab_external'] is True
+    assert DEFAULTS['linux_desktop_moks_lab_external'] is False
+    sshd = (ROLE / 'templates/sshd-desktop.conf.j2').read_text()
+    assert "'' if linux_desktop_moks_lab_external | bool else ',' ~ linux_desktop_moks_lab_user" in sshd
+    users = (ROLE / 'tasks/users.yml').read_text()
+    assert users.count('linux_desktop_moks_lab_external') == 3
+
+
+def test_moks_lab_actions_and_secrets_in_the_workflow():
+    step = next(s for s in LAB_JOB['steps'] if s.get('if') == "startsWith(inputs.action, 'moks-lab-')")
+    assert 'linux-lab-moks.yml --limit "$TARGET"' in step['run'] and 'args+=(--check --diff)' in step['run']
+    assert step['env']['MOKS_LAB_ALLOWED_FROM'] == (
+        "${{ inputs.action == 'moks-lab-install' && secrets.MOKS_LAB_ALLOWED_FROM || '' }}")
+    assert 'MOKS_LAB_SSH_PRIVATE_KEY' not in LAB_TEXT  # the linux-lab job never sees the private key
+    assert '"$ACTION" == moks-lab-remove && "$CONFIRM_UNINSTALL" != "moks-lab-remove $TARGET"' in LAB_JOB['steps'][0]['run']
+    main = yaml.safe_load((MOKS / 'tasks/main.yml').read_text())
+    assert main[0]['ansible.builtin.assert']['that'][0] == 'moks_lab_action in ' + str(MOKS_ACTIONS)
+    text = '\n'.join(p.read_text() for p in (MOKS / 'tasks').glob('*.yml'))
+    for forbidden in ('ufw', 'iptables', 'nftables', 'xrdp', 'reboot', '50-linux-desktop'):
+        assert forbidden not in text, forbidden
+
+
+def test_lab_secrets_writes_the_linux_lab_ssh_secret_from_secrets_only():
+    text = (ROOT / '.github/workflows/lab-secrets.yml').read_text()
+    assert 'kubectl -n jithendar create secret generic linux-lab-ssh' in text
+    assert '--from-file=id_ed25519=<(printf' in text and 'does not match variable MOKS_LAB_SSH_PUBLIC_KEY' in text
+    assert not re.search(r'\b([0-9]{1,3}\.){3}[0-9]{1,3}\b', text.replace('x.x.x.x', ''))

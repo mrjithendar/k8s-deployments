@@ -1,0 +1,16 @@
+#!/bin/bash
+# Lab test "smoke": linux-lab answers and has room to work. Prints a few facts; fails only if the disk or memory is
+# nearly full. Use: ssh ... moks-lab@<linux-lab> run smoke
+set -euo pipefail
+. /etc/os-release
+echo "os: $PRETTY_NAME"
+echo "kernel: $(uname -r)"
+echo "uptime: $(uptime -p)"
+echo "cpus: $(nproc)"
+mem_avail_mb=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)
+disk_avail_mb=$(df -Pm / | awk 'NR == 2 { print $4 }')
+echo "memory available: ${mem_avail_mb} MB"
+echo "disk available: ${disk_avail_mb} MB"
+(( mem_avail_mb >= 256 )) || { echo "FAIL: less than 256 MB of memory available"; exit 1; }
+(( disk_avail_mb >= 1024 )) || { echo "FAIL: less than 1 GB of disk available"; exit 1; }
+echo "PASS"

@@ -1,0 +1,49 @@
+# One action per run (runner_action). preflight and status change nothing; every other action ends with the checks,
+# which read the host again and stop the run when something is not as the contract says.
+- name: Check the action and the inputs before anything is read or changed
+  ansible.builtin.assert:
+    that:
+      - runner_action in runner_actions
+      - runner_server_url is match('^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$')
+      - runner_name is match('^[a-z0-9][a-z0-9-]{1,39}$')
+      - runner_heartbeat_seconds | int >= 5
+      - runner_action != 'uninstall' or ansible_check_mode or runner_confirm == 'uninstall moks-lab-runner'
+    fail_msg: >-
+      runner_action must be one of {{ runner_actions | join(', ') }}; runner_server_url must start with https://;
+      runner_name must match ^[a-z0-9][a-z0-9-]{1,39}$; uninstall needs runner_confirm set to
+      "uninstall moks-lab-runner". Nothing was changed.
+    quiet: true
+
+# install and upgrade copy lab-runner/ of one moks-cms commit: its first 12 characters name the release.
+- name: Check the release and its source (install, upgrade)
+  ansible.builtin.assert:
+    that:
+      - runner_release is match('^[0-9a-f]{12}$')
+      - runner_release | length == 12
+      - runner_source | length > 0
+    fail_msg: >-
+      install and upgrade need runner_release (the first 12 characters of the moks-cms commit, lower-case hex) and
+      runner_source (lab-runner/ of that checkout). Nothing was changed.
+    quiet: true
+  when: runner_action in ['install', 'upgrade']
+
+- name: The personal desktop account and its slice, before (read only)
+  ansible.builtin.include_tasks: desktop.yml
+
+- name: Keep what the desktop account and its slice were before
+  ansible.builtin.set_fact:
+    runner_desktop_before: "{{ runner_desktop }}"
+
+- name: "{{ runner_action }}"
+  ansible.builtin.include_tasks: "{{ runner_action }}.yml"
+
+- name: Apply changed units now
+  ansible.builtin.meta: flush_handlers
+
+# After a dry run of install, upgrade, rollback or uninstall the host is as it was: judging it would only report the
+# changes the run did not make.
+- name: Checks and report
+  ansible.builtin.include_tasks: checks.yml
+  when:
+    - runner_action != 'preflight'
+    - not (ansible_check_mode and runner_action in ['install', 'upgrade', 'rollback', 'uninstall'])

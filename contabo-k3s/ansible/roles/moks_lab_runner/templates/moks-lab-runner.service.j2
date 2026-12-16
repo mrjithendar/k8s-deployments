@@ -1,0 +1,44 @@
+# {{ ansible_managed }}: moks_lab_runner role. The MOKS Lab runner's service loop (`serve`): heartbeats out to the
+# site over HTTPS, nothing listens. It starts only once `register` has written its credential.
+[Unit]
+Description=MOKS Lab runner
+Documentation=https://github.com/mrjithendar/moks-cms/blob/master/docs/engineering/lab-runner-protocol.md
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists={{ runner_credential }}
+
+[Service]
+Type=simple
+User={{ runner_user }}
+Group={{ runner_group }}
+Slice={{ runner_slice }}
+Environment=MOKS_LAB_RUNNER_CONFIG={{ runner_config_file }}
+ExecStart={{ runner_argv | join(' ') }} serve
+WorkingDirectory={{ runner_state_dir }}
+Restart=on-failure
+RestartSec=10
+# 3: not registered (the credential went away); restarting would not help.
+RestartPreventExitStatus=3
+TimeoutStopSec=30
+UMask=0077
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths={{ runner_state_dir }}
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

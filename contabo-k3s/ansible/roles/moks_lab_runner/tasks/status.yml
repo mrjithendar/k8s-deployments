@@ -1,0 +1,5 @@
+# status: read only. The checks that follow every action read the account, the files, the units, the slice and the
+# runner's own `status` (offline); nothing is started, stopped or written on linux-lab.
+- name: Status reads only
+  ansible.builtin.debug:
+    msg: status changes nothing on linux-lab; the checks below read the runner's state.

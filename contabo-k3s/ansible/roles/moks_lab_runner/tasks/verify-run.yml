@@ -1,0 +1,18 @@
+# The runner's own verify (contract: probes, the site's `self`, one heartbeat; exit 0 ok, 1 failed, 3 not registered),
+# as moks-runner. It writes only the runner's last_heartbeat.json, so the verify action runs it under --check too.
+# Used by the verify action and by service.yml; judged by the checks (and by upgrade, which switches back when it
+# fails).
+- name: Runner verify (as moks-runner)
+  ansible.builtin.command:
+    argv: "{{ runner_argv + ['verify'] }}"
+    chdir: /
+  become: true
+  become_user: "{{ runner_user }}"
+  become_method: sudo
+  environment:
+    MOKS_LAB_RUNNER_CONFIG: "{{ runner_config_file }}"
+  register: runner_verify
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: not ansible_check_mode or runner_action == 'verify'

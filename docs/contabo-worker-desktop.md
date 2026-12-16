@@ -478,6 +478,12 @@ and are stopped after 30 minutes. Two come with it: `smoke` (the machine answers
 `desktop` (xrdp runs and RDP is on loopback only). If moks-cms ever adds egress network policies, allow TCP 22 to
 linux-lab.
 
+### Lab runner
+
+linux-lab also runs the MOKS Lab runner (moks-cms `lab-runner/`, as the system user `moks-runner` in `moks-lab.slice`,
+outbound HTTPS only), managed by "Linux Lab - Runner Management": install, register, verify. Setup, the secret
+`MOKS_LAB_RUNNER_ENROLL_KEY` and every action: [linux-lab-runner.md](linux-lab-runner.md).
+
 ## Not covered
 
 Not tested before the first install: Windows App on a real Mac or iPhone, the linux-lab VPS itself, the developer tools (their vendors' key

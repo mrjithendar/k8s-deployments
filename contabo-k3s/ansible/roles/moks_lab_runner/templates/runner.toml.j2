@@ -1,0 +1,6 @@
+# {{ ansible_managed }}: moks_lab_runner role. Read by moks-lab-runner (moks-cms lab-runner/).
+# root:{{ runner_group }} 0640.
+server_url = {{ runner_server_url | to_json }}
+name = {{ runner_name | to_json }}
+heartbeat_seconds = {{ runner_heartbeat_seconds | int }}
+state_dir = {{ runner_state_dir | to_json }}

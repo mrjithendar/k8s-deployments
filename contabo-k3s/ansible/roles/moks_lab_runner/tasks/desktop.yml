@@ -1,0 +1,37 @@
+# Read only: the personal desktop account (role linux_desktop), its home and its slice. This role never changes any of
+# them; the checks compare what they read before and after the action.
+- name: The desktop account
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ runner_desktop_user }}"
+    fail_key: false
+  register: runner_desktop_entry
+
+- name: Its home
+  ansible.builtin.stat:
+    path: "{{ runner_desktop_entry.ansible_facts.getent_passwd[runner_desktop_user][4] }}"
+    get_checksum: false
+  register: runner_desktop_home
+  when: runner_desktop_entry.ansible_facts.getent_passwd[runner_desktop_user] | default([], true) | length > 0
+
+- name: Its slice's limits
+  ansible.builtin.command: >-
+    systemctl show user-{{ runner_desktop_entry.ansible_facts.getent_passwd[runner_desktop_user][1] }}.slice
+    -p MemoryHigh,MemoryMax,CPUQuotaPerSecUSec,CPUWeight,IOWeight,TasksMax
+  register: runner_desktop_slice
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: runner_desktop_entry.ansible_facts.getent_passwd[runner_desktop_user] | default([], true) | length > 0
+
+- name: Sum up the desktop account
+  vars:
+    entry: "{{ runner_desktop_entry.ansible_facts.getent_passwd[runner_desktop_user] | default([], true) }}"
+  ansible.builtin.set_fact:
+    runner_desktop:
+      exists: "{{ entry | length > 0 }}"
+      uid: "{{ entry[1] if entry | length > 0 else '' }}"
+      home: "{{ entry[4] if entry | length > 0 else '' }}"
+      home_mode: "{{ runner_desktop_home.stat.mode | default('') if entry | length > 0 else '' }}"
+      home_owner: "{{ runner_desktop_home.stat.pw_name | default('') if entry | length > 0 else '' }}"
+      slice: "{{ (runner_desktop_slice.stdout | default('')) | mlr_props }}"

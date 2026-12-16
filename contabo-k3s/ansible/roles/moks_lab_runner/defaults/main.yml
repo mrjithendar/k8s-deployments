@@ -1,0 +1,60 @@
+# The MOKS Lab runner on linux-lab (Phase 17, KAN-190): moks-cms's lab-runner/ program, run as the system user
+# moks-runner in its own slice, calling out to the site over HTTPS only. Run by .github/workflows/linux-lab-runner.yml
+# ("Linux Lab - Runner Management") through linux-lab-runner.yml. The host layout and the runner's commands are the
+# contract in moks-cms docs/engineering/lab-runner-protocol.md (sections 3 and 4). README.md beside this file says how.
+
+# preflight | install | configure | register | status | verify | restart | upgrade | rollback | pause | resume |
+# unregister | uninstall. preflight and status change nothing.
+runner_action: preflight
+runner_actions: [preflight, install, configure, register, status, verify, restart, upgrade, rollback, pause, resume,
+                 unregister, uninstall]
+# uninstall needs this to be "uninstall moks-lab-runner".
+runner_confirm: ""
+
+# install and upgrade: lab-runner/ of a moks-cms checkout on the machine running Ansible, and the release name (the
+# first 12 characters of that checkout's commit).
+runner_source: ""
+runner_release: ""
+
+# The site the runner calls (https only) and the name it registers under.
+runner_server_url: https://jithendar.com
+runner_name: linux-lab
+runner_heartbeat_seconds: 30
+
+runner_user: moks-runner
+runner_group: moks-runner
+runner_state_dir: /var/lib/moks-lab-runner
+runner_base_dir: /opt/moks-lab-runner
+runner_releases_dir: "{{ runner_base_dir }}/releases"
+runner_current: "{{ runner_base_dir }}/current"
+runner_previous: "{{ runner_base_dir }}/previous"
+runner_keep_releases: 3
+runner_config_dir: /etc/moks-lab-runner
+runner_config_file: "{{ runner_config_dir }}/runner.toml"
+runner_credential: "{{ runner_state_dir }}/credential"
+
+runner_python: /usr/bin/python3
+runner_python_min: "3.12"
+runner_launcher: "{{ runner_current }}/moks-lab-runner"
+# The runner as the contract starts it; a command (status, verify, ...) is added at the end.
+runner_argv: ["{{ runner_python }}", "-I", "{{ runner_launcher }}"]
+
+runner_unit_dir: /etc/systemd/system
+runner_service: moks-lab-runner.service
+runner_slice: moks-lab.slice
+# Limits of moks-lab.slice: small for Phase 17 (heartbeats only); the owner approves the job limits in Phase 19.
+runner_memory_high: 1G
+runner_memory_max: 1536M
+runner_cpu_quota: 200%
+runner_tasks_max: 512
+
+# moks-runner is in its own group and no other. The personal desktop account (role linux_desktop), its home and its
+# slice are only ever read by this role.
+runner_desktop_user: jithendar
+
+# preflight reports these as low (it does not stop for them).
+runner_min_disk_free_mb: 2048
+runner_min_memory_available_mb: 1024
+
+# The run's report (no addresses), on the machine running Ansible.
+runner_report_dir: "{{ lookup('ansible.builtin.env', 'RUNNER_REPORT_DIR') | default('/tmp/runner-report', true) }}"

@@ -1,0 +1,14 @@
+# Stops an action that needs the runner installed (install first), before it changes anything.
+- name: What of the runner is there
+  ansible.builtin.include_tasks: state.yml
+
+- name: Stop unless the runner is installed
+  ansible.builtin.assert:
+    that:
+      - runner_state.account | bool
+      - runner_state.installed | bool
+      - runner_state.configured | bool
+    fail_msg: >-
+      {{ runner_action }} needs the runner installed (account {{ runner_user }}, {{ runner_current }} and
+      {{ runner_config_file }}): run install first. Nothing was changed.
+    quiet: true

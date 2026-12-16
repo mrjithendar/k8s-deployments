@@ -1,0 +1,37 @@
+# The MOKS Lab runner on linux-lab (roles/moks_lab_runner, Phase 17, KAN-190): moks-cms's lab-runner/ as the system
+# user moks-runner, in its own slice, calling out to the site only. Run by .github/workflows/linux-lab-runner.yml with
+# -i inventory/linux-lab.yml -e runner_action=<action> (and runner_source, runner_release for install and upgrade).
+# Like linux-lab.yml, linux-lab alone: no cluster node, no Terraform, no Kubernetes.
+- name: Check the target
+  hosts: localhost
+  gather_facts: false
+  vars:
+    desktop_host: linux-lab
+  tasks:
+    - name: Exactly this one host, with an address, and no cluster groups
+      ansible.builtin.assert:
+        that:
+          - groups['linux_lab'] | default([]) == [desktop_host]
+          - groups['all'] | default([]) == [desktop_host]
+          - groups['agent'] | default([]) | length == 0
+          - groups['server'] | default([]) | length == 0
+          - hostvars[desktop_host].ansible_host | default('') | length > 0
+        fail_msg: >-
+          The inventory must hold {{ desktop_host }} alone, with its address in LINUX_LAB_HOST: stopping before
+          anything runs.
+        quiet: true
+
+- name: Linux lab, MOKS Lab runner
+  hosts: "linux_lab:&linux-lab"
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Run on this one host only
+      ansible.builtin.assert:
+        that: ansible_play_hosts_all == ['linux-lab']
+        fail_msg: "This play must run on linux-lab alone, not {{ ansible_play_hosts_all | length }} host(s)."
+        quiet: true
+      run_once: true  # noqa: run-once[task]
+  roles:
+    - moks_lab_runner

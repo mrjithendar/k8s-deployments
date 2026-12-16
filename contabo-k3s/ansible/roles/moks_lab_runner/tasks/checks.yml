@@ -1,0 +1,44 @@
+# Read only. After uninstall nothing of the runner may be left; after any other action the host must be as the
+# contract's section 4 says, the runner registered where the action needs it, and the desktop account and its slice
+# exactly as they were before the action.
+- name: What of the runner is there now
+  ansible.builtin.include_tasks: state.yml
+
+- name: Does sudo give moks-runner anything
+  ansible.builtin.command: sudo -n -l -U {{ runner_user | quote }}
+  register: runner_sudo
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: runner_state.account | bool
+
+- name: The desktop account and its slice, after (read only)
+  ansible.builtin.include_tasks: desktop.yml
+
+# The judging itself is filter mlr_judge (filter_plugins/moks_lab_runner.py), tested by tests/test_linux_lab_runner.py.
+- name: Judge the checks
+  ansible.builtin.set_fact:
+    runner_checks: >-
+      {{ {'action': runner_action,
+          'cfg': {'user': runner_user, 'group': runner_group, 'name': runner_name, 'state_dir': runner_state_dir,
+                  'base_dir': runner_base_dir, 'releases_dir': runner_releases_dir, 'current': runner_current,
+                  'config_dir': runner_config_dir, 'config_file': runner_config_file,
+                  'credential': runner_credential, 'slice': runner_slice,
+                  'service_unit': runner_unit_dir ~ '/' ~ runner_service,
+                  'slice_unit': runner_unit_dir ~ '/' ~ runner_slice,
+                  'memory_high': runner_memory_high, 'memory_max': runner_memory_max,
+                  'cpu_quota': runner_cpu_quota, 'tasks_max': runner_tasks_max,
+                  'desktop_user': runner_desktop_user},
+          'entry': runner_account.ansible_facts.getent_passwd[runner_user] | default(none, true),
+          'id_lines': runner_id.stdout_lines | default([]),
+          'paths': runner_paths, 'state': runner_state,
+          'svc': runner_service_props, 'slice': runner_slice_props,
+          'sudo': runner_sudo.stdout | default(''),
+          'status_rc': runner_status.rc | default(none),
+          'verify': {'rc': runner_verify.rc,
+                     'out': runner_verify.stderr | default('') or runner_verify.stdout | default('')}
+                    if runner_verify is defined and runner_verify.rc is defined else none,
+          'desktop_before': runner_desktop_before, 'desktop_after': runner_desktop} | mlr_judge }}
+
+- name: Report
+  ansible.builtin.include_tasks: report.yml

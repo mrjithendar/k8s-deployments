@@ -1,0 +1,122 @@
+# GNOME and xrdp settings. Safe to run again: every file is templated, every change goes through a handler. The
+# package's own xrdp files are copied once to the backup directory before the first change.
+- name: Keep the package's xrdp files (first time only)
+  ansible.builtin.copy:
+    src: "/etc/xrdp/{{ item }}"
+    remote_src: true
+    dest: "{{ linux_desktop_backup_dir }}/etc/xrdp/"
+    force: false
+    mode: preserve
+  loop: [xrdp.ini, sesman.ini, startwm.sh]
+  when: not ansible_check_mode
+
+# Ubuntu's xrdp uses the ssl-cert snakeoil key, readable by group ssl-cert only. Without the group xrdp falls back to
+# plain RDP security, which Windows App refuses or warns about.
+- name: Let xrdp read its TLS key
+  ansible.builtin.user:
+    name: xrdp
+    groups: [ssl-cert]
+    append: true
+  notify: Restart xrdp
+
+- name: Xrdp listener
+  ansible.builtin.template:
+    src: xrdp.ini.j2
+    dest: /etc/xrdp/xrdp.ini
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart xrdp
+
+- name: Xrdp sessions
+  ansible.builtin.template:
+    src: sesman.ini.j2
+    dest: /etc/xrdp/sesman.ini
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart xrdp-sesman
+
+- name: GNOME session start
+  ansible.builtin.template:
+    src: startwm.sh.j2
+    dest: /etc/xrdp/startwm.sh
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: No administrator prompts for RDP users
+  ansible.builtin.template:
+    src: polkit-rdp.rules.j2
+    dest: /etc/polkit-1/rules.d/50-linux-desktop.rules
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Dconf directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - /etc/dconf/profile
+    - /etc/dconf/db/local.d
+
+- name: Dconf profile (user settings over the defaults below)
+  ansible.builtin.copy:
+    content: "user-db:user\nsystem-db:local\n"
+    dest: /etc/dconf/profile/user
+    force: false
+    mode: "0644"
+  register: linux_desktop_dconf_profile
+
+- name: Record the dconf profile as the role's (uninstall removes it)
+  ansible.builtin.lineinfile:
+    path: "{{ linux_desktop_state_dir }}/installed-files"
+    line: /etc/dconf/profile/user
+    create: true
+    mode: "0600"
+  when: linux_desktop_dconf_profile is changed  # noqa: no-handler
+
+- name: Desktop defaults (no sleep, no indexing)
+  ansible.builtin.template:
+    src: dconf-defaults.j2
+    dest: /etc/dconf/db/local.d/00-linux-desktop
+    mode: "0644"
+  notify: Update dconf
+
+# What `systemctl --global mask` does: a link to /dev/null in the user units of every user.
+- name: File indexer off for every desktop user  # noqa: risky-file-permissions
+  ansible.builtin.file:
+    path: /etc/systemd/user/tracker-miner-fs-3.service
+    src: /dev/null
+    state: "{{ 'link' if linux_desktop_disable_indexer | bool else 'absent' }}"
+    force: true
+
+- name: Which sleep targets are masked already
+  ansible.builtin.command: systemctl is-enabled {{ item }}  # noqa: command-instead-of-module
+  loop: "{{ linux_desktop_sleep_targets }}"
+  register: linux_desktop_sleep_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: The node never sleeps (sleep, suspend, hibernate masked)
+  ansible.builtin.systemd_service:
+    name: "{{ item.item }}"
+    masked: true
+  loop: "{{ linux_desktop_sleep_state.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stdout | trim != 'masked'
+
+- name: Record the sleep targets this role masked (uninstall unmasks only these)
+  ansible.builtin.lineinfile:
+    path: "{{ linux_desktop_state_dir }}/masked-units"
+    line: "{{ item.item }}"
+    create: true
+    mode: "0600"
+  loop: "{{ linux_desktop_sleep_state.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stdout | trim != 'masked'

@@ -1,0 +1,11 @@
+# restart-rdp: restart the RDP listener (xrdp). Running sessions belong to xrdp-sesman and keep running; reconnect
+# to them afterwards. xrdp-sesman itself is only started if it is not running.
+- name: Restart xrdp
+  ansible.builtin.systemd_service:
+    name: xrdp.service
+    state: restarted
+
+- name: Xrdp-sesman runs
+  ansible.builtin.systemd_service:
+    name: xrdp-sesman.service
+    state: started

@@ -1,0 +1,25 @@
+# Only xrdp's own services restart; k3s, SSH and the network never restart from this role's handlers (sshd reloads).
+- name: Restart xrdp
+  ansible.builtin.systemd_service:
+    name: xrdp.service
+    state: restarted
+
+# Sessions survive an xrdp restart, but a sesman restart can end them: with someone connected, the change waits.
+- name: Restart xrdp-sesman
+  ansible.builtin.systemd_service:
+    name: xrdp-sesman.service
+    state: restarted
+  when: linux_desktop_node.user.sessions | default([]) | length == 0
+
+- name: Update dconf
+  ansible.builtin.command: dconf update
+  changed_when: true
+
+- name: Reload systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+- name: Reload sshd
+  ansible.builtin.systemd_service:
+    name: ssh.service
+    state: reloaded

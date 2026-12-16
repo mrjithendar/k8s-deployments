@@ -1,0 +1,24 @@
+# Writes <linux_desktop_report_name>.md on the machine running Ansible (never on the node), from what this run found.
+# The repository is public and the workflow shows these reports: no addresses, only names, sizes and states. Any
+# IPv4 address that slips into a value is replaced anyway.
+- name: Make the report directory
+  ansible.builtin.file:
+    path: "{{ linux_desktop_report_dir }}"
+    state: directory
+    mode: "0700"
+  delegate_to: localhost
+  become: false
+  run_once: true
+  check_mode: false
+
+- name: Write the report
+  ansible.builtin.copy:
+    content: >-
+      {{ lookup('ansible.builtin.template', 'report.md.j2')
+         | regex_replace('\b([0-9]{1,3}\.){3}[0-9]{1,3}\b', 'x.x.x.x') }}
+    dest: "{{ linux_desktop_report_dir }}/{{ linux_desktop_report_name }}.md"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  changed_when: false

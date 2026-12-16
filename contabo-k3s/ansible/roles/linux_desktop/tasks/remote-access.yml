@@ -1,0 +1,96 @@
+# How the desktop is reached: xrdp on {{ linux_desktop_rdp_bind_address }} (loopback by default), and an SSH tunnel
+# to it as the desktop user. No firewall rule changes: on loopback, nothing outside the node can reach RDP at all.
+- name: Check the listening address
+  ansible.builtin.assert:
+    that: >-
+      linux_desktop_rdp_bind_address == '127.0.0.1'
+      or (linux_desktop_allow_private_bind | bool
+          and linux_desktop_rdp_bind_address | ld_private_address
+          and linux_desktop_node.interfaces.values() | map(attribute='addresses') | flatten
+              | map('regex_replace', '/.*$', '') | select('equalto', linux_desktop_rdp_bind_address) | list | length == 1)
+    fail_msg: >-
+      RDP may listen on 127.0.0.1, or, with linux_desktop_allow_private_bind, on one private address of this node.
+      The requested address is neither.
+    quiet: true
+
+# A root-owned key file the user cannot change. Left as it is when no key is given this run.
+- name: Key directory for SSH tunnels
+  ansible.builtin.file:
+    path: /etc/ssh/linux-desktop
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: The desktop user's tunnel key
+  ansible.builtin.copy:
+    content: >
+      {{ 'restrict,port-forwarding,permitopen="127.0.0.1:' ~ linux_desktop_rdp_port ~ '",command="/usr/sbin/nologin" '
+         if linux_desktop_ssh_tunnel_only | bool else '' }}{{ (linux_desktop_ssh_public_key | split(' '))[0:2] | join(' ') }}
+      {{ linux_desktop_user }}-desktop
+    dest: "/etc/ssh/linux-desktop/{{ linux_desktop_user }}.keys"
+    owner: root
+    group: root
+    mode: "0644"
+  when: linux_desktop_ssh_public_key | length > 0
+
+- name: Check the tunnel key
+  ansible.builtin.assert:
+    that: linux_desktop_ssh_public_key is match('^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh.com|ssh-rsa) [A-Za-z0-9+/]+={0,3}( .*)?$')
+    fail_msg: DESKTOP_SSH_PUBLIC_KEY is not an SSH public key line (ssh-keygen -y -f <key>)
+    quiet: true
+  when: linux_desktop_ssh_public_key | length > 0
+
+# sshd ends a Match block at the end of the file it is in (see api-tunnel.yml), so nobody else is affected.
+- name: SSH lets the desktop user tunnel to RDP and nothing else
+  block:
+    - name: Settings for the desktop user
+      ansible.builtin.template:
+        src: sshd-desktop.conf.j2
+        dest: /etc/ssh/sshd_config.d/50-linux-desktop.conf
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reload sshd
+
+    - name: SSH daemon accepts its configuration
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false
+  rescue:
+    - name: Remove the settings sshd refused
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/50-linux-desktop.conf
+        state: absent
+
+    - name: Stop
+      ansible.builtin.fail:
+        msg: sshd refused the desktop user's settings; they were removed again
+
+- name: Apply the SSH and xrdp settings now
+  ansible.builtin.meta: flush_handlers
+
+- name: Effective SSH settings for the desktop user and for root
+  ansible.builtin.command: "/usr/sbin/sshd -T -C user={{ item }},host=localhost,addr=127.0.0.1"
+  loop: ["{{ linux_desktop_user }}", root]
+  register: linux_desktop_sshd_effective
+  changed_when: false
+  check_mode: false
+
+- name: The desktop user may only use a key, only forward to RDP; root is unchanged
+  ansible.builtin.assert:
+    that:
+      - "'passwordauthentication no' in linux_desktop_sshd_effective.results[0].stdout_lines"
+      - "'permitopen 127.0.0.1:' ~ linux_desktop_rdp_port in linux_desktop_sshd_effective.results[0].stdout_lines"
+      - "'allowtcpforwarding local' in linux_desktop_sshd_effective.results[0].stdout_lines"
+      - not linux_desktop_ssh_tunnel_only | bool or 'forcecommand /usr/sbin/nologin' in linux_desktop_sshd_effective.results[0].stdout_lines
+      - "'permitopen 127.0.0.1:' ~ linux_desktop_rdp_port not in linux_desktop_sshd_effective.results[1].stdout_lines"
+    fail_msg: sshd does not apply the desktop user's settings as intended (sshd -T)
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Xrdp runs and starts at boot
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop: [xrdp-sesman.service, xrdp.service]

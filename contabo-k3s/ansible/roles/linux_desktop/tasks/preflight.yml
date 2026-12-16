@@ -1,0 +1,132 @@
+# Read-only assessment before anything changes (and the whole of the preflight action). Every check below either
+# passes, warns, or blocks; install stops on any blocker before its first change. Writes preflight.md on the machine
+# running Ansible. Nothing on the node changes, in check mode or not.
+- name: Look at the node
+  ansible.builtin.include_tasks: facts.yml
+
+- name: Start with no findings
+  ansible.builtin.set_fact:
+    linux_desktop_blockers: []
+    linux_desktop_warnings: []
+
+- name: Is the desktop already installed by this role
+  ansible.builtin.stat:
+    path: "{{ linux_desktop_state_dir }}/installed-packages"
+  register: linux_desktop_state_file
+  check_mode: false
+
+- name: Note whether this role installed the desktop
+  ansible.builtin.set_fact:
+    linux_desktop_already_installed: "{{ linux_desktop_state_file.stat.exists }}"
+
+- name: Simulate the desktop's packages
+  ansible.builtin.include_tasks: apt-guard.yml
+  vars:
+    linux_desktop_guard_packages: "{{ linux_desktop_packages }}"
+
+# A desktop user is an ordinary local account: anything every account can read, it can read too.
+- name: Permissions of the node's credentials
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop: "{{ linux_desktop_protected_paths }}"
+  register: linux_desktop_protected_stat
+  check_mode: false
+
+- name: Work out the findings
+  vars:
+    node: "{{ linux_desktop_node }}"
+    k8s: "{{ linux_desktop_k8s }}"
+    mem_available_mib: "{{ (node.memory.available / 1048576) | int }}"
+    disk_available_gib: "{{ (node.root_fs.available / 1073741824) | round(1) }}"
+    inodes_free_percent: "{{ (100 * node.root_fs.inodes_free / [node.root_fs.inodes, 1] | max) | round(1) }}"
+    rdp_listeners: >-
+      {{ linux_desktop_listeners | selectattr('port', 'equalto', linux_desktop_rdp_port | string) | list }}
+    other_desktop_ports: >-
+      {{ linux_desktop_listeners | selectattr('port', 'match', '^(3390|59[0-9][0-9]|5800)$') | list }}
+    active_display_managers: >-
+      {{ node.display_managers | dict2items | selectattr('value.ActiveState', 'defined')
+         | selectattr('value.ActiveState', 'equalto', 'active') | map(attribute='key') | list }}
+    open_to_all: >-
+      {{ linux_desktop_protected_stat.results | selectattr('stat.exists') | selectattr('stat.roth') | map(attribute='item') | list
+         + linux_desktop_protected_stat.results | selectattr('stat.exists') | selectattr('stat.issock')
+           | selectattr('stat.woth') | map(attribute='item') | list }}
+    other_desktops: >-
+      {{ node.installed | intersect(['xfce4', 'kde-plasma-desktop', 'mate-desktop-environment', 'lxde', 'cinnamon',
+                                     'tigervnc-standalone-server', 'x11vnc', 'gnome-remote-desktop']) }}
+  ansible.builtin.set_fact:
+    linux_desktop_blockers: >-
+      {{ linux_desktop_blockers
+         + (['readable by every account (a desktop user could read it): ' ~ open_to_all | join(', ')] if open_to_all else [])
+         + ([] if node.os.id == 'ubuntu' and node.os.version_id == '24.04'
+            else ['not Ubuntu 24.04: ' ~ node.os.id ~ ' ' ~ node.os.version_id])
+         + ([] if node.architecture in ['x86_64', 'aarch64'] else ['unsupported architecture ' ~ node.architecture])
+         + ([] if node.cgroup_v2 or not linux_desktop_require_cgroup_v2 | bool
+            else ['cgroup v2 is not in use: the desktop limits need it'])
+         + ([] if node.services['k3s-agent.service'].ActiveState | default('') == 'active'
+            else ['k3s-agent is not active (' ~ node.services['k3s-agent.service'].ActiveState | default('missing') ~ ')'])
+         + (['k3s (server) runs here: this is a control-plane node']
+            if node.services['k3s.service'].ActiveState | default('') == 'active' else [])
+         + (['the Kubernetes API could not be asked about this node: ' ~ linux_desktop_kube_error]
+            if not k8s else [])
+         + (['node is not Ready in Kubernetes'] if k8s and not k8s.ready else [])
+         + (['node reports ' ~ k8s.pressure | join(', ')] if k8s and k8s.pressure else [])
+         + (['node has control-plane role'] if k8s and 'control-plane' in k8s.roles else [])
+         + ([] if mem_available_mib | int >= linux_desktop_min_available_memory_mib
+            else ['only ' ~ mem_available_mib ~ ' MiB memory available, ' ~ linux_desktop_min_available_memory_mib
+                  ~ ' MiB needed'])
+         + ([] if disk_available_gib | float >= linux_desktop_min_available_disk_gib
+            else ['only ' ~ disk_available_gib ~ ' GiB free on /, ' ~ linux_desktop_min_available_disk_gib ~ ' GiB needed'])
+         + ([] if inodes_free_percent | float >= linux_desktop_min_free_inodes_percent
+            else ['only ' ~ inodes_free_percent ~ '% inodes free on /'])
+         + ([] if node.dns_ok else ['DNS resolution fails on the node'])
+         + (['another remote desktop listens on port ' ~ linux_desktop_rdp_port ~ ' (' ~ rdp_listeners | map(attribute='address') | join(', ') ~ ')']
+            if rdp_listeners and not linux_desktop_already_installed else [])
+         + (['a display manager is running: ' ~ active_display_managers | join(', ')] if active_display_managers else [])
+         + (['GNOME Remote Desktop is active (a second RDP server)']
+            if node.services['gnome-remote-desktop.service'].ActiveState | default('') == 'active' else [])
+         + (['RDP would be bound to ' ~ linux_desktop_rdp_bind_address ~ ', which is not loopback and not allowed '
+             ~ '(linux_desktop_allow_private_bind)']
+            if not (linux_desktop_rdp_bind_address | ld_private_address or linux_desktop_rdp_bind_address == '127.0.0.1')
+               or (linux_desktop_rdp_bind_address != '127.0.0.1' and not linux_desktop_allow_private_bind) else []) }}
+    linux_desktop_warnings: >-
+      {{ linux_desktop_warnings
+         + (['other desktops or VNC servers are installed: ' ~ other_desktops | join(', ')] if other_desktops else [])
+         + (['other remote-desktop ports listen: ' ~ other_desktop_ports | map(attribute='port') | unique | join(', ')]
+            if other_desktop_ports else [])
+         + (['NetworkManager is active here; the role keeps it off every interface']
+            if node.services['NetworkManager.service'].ActiveState | default('') == 'active' else [])
+         + (['netplan renderer: ' ~ node.netplan.renderers | join(', ')]
+            if 'NetworkManager' in node.netplan.renderers else [])
+         + ([] if (node.ufw.status | first | default('')) == 'Status: active' else ['ufw is not active on the node'])
+         + (['unhealthy pods on the node now: ' ~ k8s.unhealthy_pods | length ~ ' (' ~ k8s.unhealthy_pods[:5] | join(', ') ~ ')']
+            if k8s and k8s.unhealthy_pods else [])
+         + (['the node is cordoned (unschedulable)'] if k8s and k8s.unschedulable else [])
+         + (['kubelet reservation arguments already set: ' ~ node.kubelet_reservations | to_json]
+            if node.kubelet_reservations else [])
+         + (['package lists are ' ~ ((node.apt_lists_age_seconds | default(0, true)) / 3600) | round(1)
+             ~ ' h old; install refreshes them and simulates again']
+            if (node.apt_lists_age_seconds | default(0, true)) > 86400 else [])
+         + (['no history from Prometheus: only a point-in-time reading backs the memory check']
+            if linux_desktop_kube.history is not defined or linux_desktop_kube.history.node_memory_max is none else [])
+         + (['in the last ' ~ linux_desktop_kube.history.window ~ ' the pods used up to '
+             ~ linux_desktop_kube.history.pods_memory_max | ld_gib ~ ' GiB; with the desktop at its '
+             ~ linux_desktop_memory_max ~ ' cap that leaves less than 5% of the node']
+            if linux_desktop_kube.history is defined and linux_desktop_kube.history.pods_memory_max is not none
+               and (linux_desktop_kube.history.pods_memory_max + (linux_desktop_memory_max | human_to_bytes))
+                   > 0.95 * node.memory.total else []) }}
+    linux_desktop_preflight_facts:
+      memory_available_mib: "{{ mem_available_mib }}"
+      disk_available_gib: "{{ disk_available_gib }}"
+      inodes_free_percent: "{{ inodes_free_percent }}"
+      rdp_listening: "{{ rdp_listeners | map(attribute='address') | map('ld_private_address') | list }}"
+
+- name: Write the preflight report (on the machine running Ansible)
+  ansible.builtin.include_tasks: report.yml
+  vars:
+    linux_desktop_report_name: preflight
+
+- name: Stop on blockers
+  ansible.builtin.fail:
+    msg: "Preflight found {{ linux_desktop_blockers | length }} blocker(s): {{ linux_desktop_blockers | join('; ') }}"
+  when: linux_desktop_blockers | length > 0

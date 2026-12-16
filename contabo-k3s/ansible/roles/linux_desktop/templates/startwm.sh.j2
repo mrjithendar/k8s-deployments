@@ -1,0 +1,17 @@
+#!/bin/sh
+# {{ ansible_managed }}: linux_desktop role. Starts the Ubuntu GNOME session (Xorg) for an xrdp login.
+# Copy of the package's version in {{ linux_desktop_backup_dir }}/etc/xrdp.
+if test -r /etc/profile; then
+	. /etc/profile
+fi
+if test -r "$HOME/.profile"; then
+	. "$HOME/.profile"
+fi
+export GNOME_SHELL_SESSION_MODE=ubuntu
+export XDG_CURRENT_DESKTOP=ubuntu:GNOME
+export XDG_SESSION_DESKTOP=ubuntu
+export XDG_SESSION_TYPE=x11
+export XDG_DATA_DIRS=/usr/share/ubuntu:/usr/local/share:/usr/share:/var/lib/snapd/desktop
+export XDG_CONFIG_DIRS=/etc/xdg/xdg-ubuntu:/etc/xdg
+# Xsession takes the whole command as its one argument.
+exec /etc/X11/Xsession "/usr/bin/gnome-session --session=ubuntu"

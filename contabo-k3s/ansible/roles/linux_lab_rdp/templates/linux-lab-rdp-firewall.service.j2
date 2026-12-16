@@ -1,0 +1,17 @@
+# {{ ansible_managed }}: linux_lab_rdp role. The RDP allow-list (nftables table inet {{ linux_lab_rdp_nft_table }}),
+# loaded before the network comes up and before the public RDP socket may listen.
+[Unit]
+Description=linux-lab: RDP port {{ linux_lab_rdp_port }} from the allow-list only
+DefaultDependencies=no
+Before=network-pre.target {{ linux_lab_rdp_socket_unit }}
+Wants=network-pre.target
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f {{ linux_lab_rdp_config_dir }}/rdp-firewall.nft
+ExecStop=/usr/sbin/nft delete table inet {{ linux_lab_rdp_nft_table }}
+
+[Install]
+WantedBy=multi-user.target

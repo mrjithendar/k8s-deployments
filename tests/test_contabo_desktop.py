@@ -419,16 +419,17 @@ def test_linux_lab_workflow_is_manual_and_separate_from_the_cluster():
                       'k3s.orchestration', 'prepare.yml', 'drain'):
         assert forbidden not in steps, forbidden
     runs = '\n'.join(s.get('run', '') for s in LAB_JOB['steps'])
-    # Only the two linux-lab playbooks, with linux-lab's own inventory.
+    # Only the linux-lab playbooks, with linux-lab's own inventory.
     assert set(re.findall(r'[\w./-]+\.yml', runs)) == {'inventory/linux-lab.yml', 'linux-lab.yml', 'linux-lab-web.yml',
-                                                       'linux-lab-moks.yml'}
+                                                       'linux-lab-moks.yml', 'linux-lab-rdp.yml'}
 
 
 def test_linux_lab_workflow_inputs_have_safe_defaults():
     inputs = LAB[True]['workflow_dispatch']['inputs']
     assert inputs['action']['default'] == 'preflight'
     assert inputs['action']['options'] == [a for a in DEFAULTS['linux_desktop_actions']
-                                           if a != 'apply-resource-reservations'] + WEB_ACTIONS + MOKS_ACTIONS
+                                           if a != 'apply-resource-reservations'] + WEB_ACTIONS + MOKS_ACTIONS + [
+                                               'rdp-allow']
     assert inputs['target']['options'] == ['linux-lab']
     assert inputs['check_mode']['default'] is True
     assert inputs['install_developer_tools']['default'] is False
@@ -533,8 +534,8 @@ def test_web_secrets_stay_in_root_only_files_and_out_of_logs():
 
 def test_web_actions_run_only_the_web_playbook():
     desktop = next(s for s in LAB_JOB['steps'] if 'linux_desktop_action: $action' in s.get('run', ''))
-    assert desktop['if'] == ("inputs.action != 'preflight' && !startsWith(inputs.action, 'web-')"
-                             " && !startsWith(inputs.action, 'moks-lab-')")
+    assert desktop['if'] == ("inputs.action != 'preflight' && inputs.action != 'rdp-allow' &&"
+                             " !startsWith(inputs.action, 'web-') && !startsWith(inputs.action, 'moks-lab-')")
     step = web_step()
     assert 'linux-lab-web.yml --limit "$TARGET"' in step['run'] and ' linux-lab.yml' not in step['run']
     assert 'args+=(--check --diff)' in step['run']
@@ -697,3 +698,104 @@ def test_browser_rdp_connection_is_light():
     for extra in ('wallpaper', 'theming', 'font-smoothing', 'full-window-drag', 'desktop-composition',
                   'menu-animations'):
         assert f'<param name="enable-{extra}">false</param>' in mapping
+
+
+# --- Direct RDP from the allow-list (linux-lab-rdp.yml, role linux_lab_rdp) -------------------------------------------
+
+RDP = ANSIBLE / 'roles/linux_lab_rdp'
+_rdp_spec = importlib.util.spec_from_file_location('linux_lab_rdp_filters', RDP / 'filter_plugins/linux_lab_rdp.py')
+RDP_F = importlib.util.module_from_spec(_rdp_spec)
+_rdp_spec.loader.exec_module(RDP_F)
+
+
+def rdp_step():
+    return next(s for s in LAB_JOB['steps'] if s.get('if') == "inputs.action == 'rdp-allow'")
+
+
+def test_rdp_allow_list_is_parsed_merged_and_sorted():
+    assert RDP_F.rdp_allow_list('') == []
+    assert RDP_F.rdp_allow_list(' 203.0.113.7, 198.51.100.0/24\n198.51.100.9 203.0.113.7/32 ') == [
+        '198.51.100.0/24', '203.0.113.7/32']
+    assert RDP_F.rdp_allow_list('192.0.2.1/23') == ['192.0.2.0/23']  # host bits dropped
+
+
+@pytest.mark.parametrize('text, error', [
+    ('0.0.0.0/0', 'wider than /16'),
+    ('10.0.0.0/8', 'wider than /16'),
+    ('203.0.113.7, 2001:db8::1', 'entry 2 is IPv6'),
+    ('203.0.113.7;rm', 'entry 1 is not an IPv4'),
+    ('0.0.0.0', 'not a usable address'),
+    ('127.0.0.1', 'not a usable address'),
+    (','.join(f'203.0.113.{i}' for i in range(21)), 'at most 20'),
+])
+def test_rdp_allow_list_refuses_what_would_open_too_much(text, error):
+    with pytest.raises(ValueError, match=error):
+        RDP_F.rdp_allow_list(text)
+    result = RDP_F.rdp_allow_check(text)
+    assert result['ok'] is False and error.split()[0] in result['error']
+    assert '203.0.113' not in result['error'] and '2001' not in result['error']  # positions, never addresses
+
+
+def test_rdp_playbook_targets_the_one_standalone_host():
+    plays = yaml.safe_load((ANSIBLE / 'linux-lab-rdp.yml').read_text())
+    assert plays[0]['hosts'] == 'localhost'
+    assert "groups['all'] | default([]) == [desktop_host]" in plays[0]['tasks'][0]['ansible.builtin.assert']['that']
+    assert plays[1]['hosts'] == 'linux_lab:&linux-lab' and plays[1]['roles'] == ['linux_lab_rdp']
+
+
+def test_rdp_firewall_drops_every_other_source_and_keeps_loopback():
+    nft = (RDP / 'templates/rdp-firewall.nft.j2').read_text()
+    assert 'policy accept;' in nft  # only port 3389 is this table's business
+    rules = [line.strip() for line in nft.splitlines() if 'dport' in line]
+    assert rules == ['iifname "lo" tcp dport {{ linux_lab_rdp_port }} accept',
+                     'ip saddr @allowed tcp dport {{ linux_lab_rdp_port }} accept',
+                     'tcp dport {{ linux_lab_rdp_port }} counter drop']
+    assert 'delete table inet {{ linux_lab_rdp_nft_table }}' in nft  # replaces its own table, nothing else
+    assert 'flush ruleset' not in nft
+
+
+def test_rdp_socket_never_listens_without_the_firewall():
+    socket = (RDP / 'templates/linux-lab-rdp.socket.j2').read_text()
+    assert 'BindsTo={{ linux_lab_rdp_firewall_unit }}' in socket and 'After={{ linux_lab_rdp_firewall_unit }}' in socket
+    assert 'ListenStream={{ linux_lab_rdp_public_address }}:{{ linux_lab_rdp_port }}' in socket
+    service = (RDP / 'templates/linux-lab-rdp.service.j2').read_text()
+    assert 'systemd-socket-proxyd' in service and '{{ linux_lab_rdp_backend }}' in service
+    assert 'DynamicUser=yes' in service
+    defaults = yaml.safe_load((RDP / 'defaults/main.yml').read_text())
+    assert defaults['linux_lab_rdp_backend'].startswith('127.0.0.1:')
+    opening = yaml.safe_load((RDP / 'tasks/open.yml').read_text())
+    names = [t['name'] for t in opening]
+    assert names.index('Load the allow-list') < names.index('The allow-list is in force') < names.index(
+        'Public RDP socket')
+    for task in opening:
+        text = yaml.safe_dump(task)
+        if 'rdp-firewall' in text or 'linux_lab_rdp_address' in text or 'public_address' in text and 'set_fact' in text:
+            assert task.get('no_log') is True, task['name']
+
+
+def test_rdp_role_leaves_ufw_and_other_rules_alone():
+    tasks = '\n'.join(p.read_text() for p in (RDP / 'tasks').glob('*.yml'))
+    assert 'ufw' not in tasks and 'iptables' not in tasks and 'flush ruleset' not in tasks
+    assert 'nftables.service' not in tasks and '/etc/nftables.conf' not in tasks
+    assert 'autoremove' not in tasks
+
+
+def test_rdp_action_gets_only_the_allow_list_and_no_diff():
+    step = rdp_step()
+    assert step['env'] == {'LINUX_LAB_HOST': '${{ secrets.LINUX_LAB_HOST }}',
+                           'LINUX_LAB_RDP_ALLOWED_FROM': '${{ vars.LINUX_LAB_RDP_ALLOWED_FROM }}'}
+    assert 'linux-lab-rdp.yml --limit "$TARGET"' in step['run'] and '--diff' not in step['run']
+    assert 'sed -u -E "$REDACT"' in step['run']
+
+
+def test_desktop_checks_accept_the_allow_list_socket_only_on_linux_lab():
+    assert DEFAULTS['linux_desktop_rdp_allowlist_proxy'] is False
+    assert DEFAULTS['linux_desktop_rdp_security_layer'] == 'negotiate'
+    plays = yaml.safe_load((ANSIBLE / 'linux-lab.yml').read_text())
+    lab_vars = plays[1]['vars']
+    assert lab_vars['linux_desktop_rdp_security_layer'] == 'tls'
+    assert 'LINUX_LAB_RDP_ALLOWED_FROM' in lab_vars['linux_desktop_rdp_allowlist_proxy']
+    assert 'security_layer={{ linux_desktop_rdp_security_layer }}' in (ROLE / 'templates/xrdp.ini.j2').read_text()
+    # xrdp itself never leaves loopback for this: the role's own assert on the bind address is unchanged.
+    access = (ROLE / 'tasks/remote-access.yml').read_text()
+    assert "linux_desktop_rdp_bind_address == '127.0.0.1'" in access

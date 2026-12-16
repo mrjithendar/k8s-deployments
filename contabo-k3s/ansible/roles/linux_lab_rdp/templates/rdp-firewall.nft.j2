@@ -1,0 +1,20 @@
+#!/usr/sbin/nft -f
+# {{ ansible_managed }}: linux_lab_rdp role. Port {{ linux_lab_rdp_port }} from the allow-list only; every other port is
+# left to the rest of the machine's rules. Loaded by {{ linux_lab_rdp_firewall_unit }}; replaces only its own table.
+table inet {{ linux_lab_rdp_nft_table }}
+delete table inet {{ linux_lab_rdp_nft_table }}
+
+table inet {{ linux_lab_rdp_nft_table }} {
+	set allowed {
+		type ipv4_addr
+		flags interval
+		elements = { {{ linux_lab_rdp_networks | join(', ') }} }
+	}
+
+	chain input {
+		type filter hook input priority filter - 10; policy accept;
+		iifname "lo" tcp dport {{ linux_lab_rdp_port }} accept
+		ip saddr @allowed tcp dport {{ linux_lab_rdp_port }} accept
+		tcp dport {{ linux_lab_rdp_port }} counter drop
+	}
+}

@@ -381,6 +381,49 @@ font smoothing, window contents while dragging). Each screen change still goes t
 back, so from Asia to an EU VPS the Windows App over the SSH tunnel (see [Connect from a Mac](#connect-from-a-mac))
 feels faster. `linux_lab_web_rdp_color_depth: 24` gives better colours on a fast link.
 
+### Direct RDP from your own addresses (no tunnel)
+
+Windows App can connect straight to `linux-lab.jithendar.com` (port 3389), with no SSH tunnel, from the addresses you
+list and from nowhere else:
+
+```
+Windows App ──TCP 3389──> linux-lab public IPv4: nftables table "linux_lab_rdp" (your addresses only, all else dropped)
+                          └─ systemd socket (linux-lab-rdp.socket) ──> xrdp 127.0.0.1:3389 ──> GNOME
+```
+
+xrdp itself stays on loopback, so the SSH tunnel and the browser keep working as before, from anywhere. The firewall
+table is the machine's only rule on port 3389, loaded by its own unit (`linux-lab-rdp-firewall.service`) at boot,
+before the network; the socket is bound to that unit and never listens without it. ufw and every other rule are left
+alone. xrdp on linux-lab accepts TLS only (`security_layer=tls`).
+
+1. Find your public IPv4 address on the machine you connect from (on your Wi-Fi, not a VPN):
+
+   ```bash
+   curl -4 ifconfig.me
+   ```
+
+2. In the repository's Settings > Environments > `contabo-k3s` > Variables, set `LINUX_LAB_RDP_ALLOWED_FROM` to that
+   address. Separate several with commas: `203.0.113.7,198.51.100.20`. A network works too (`198.51.100.0/24`), at most
+   a /16; IPv6 is refused (RDP listens on IPv4 only). Or from a terminal:
+
+   ```bash
+   gh variable set LINUX_LAB_RDP_ALLOWED_FROM --env contabo-k3s --repo mrjithendar/k8s-deployments --body "203.0.113.7"
+   ```
+
+3. Run "Linux Lab - Desktop Management" with `rdp-allow` and check mode off. It checks the list (nothing changes if
+   an entry is wrong), loads the allow-list, opens the socket, then checks: xrdp still on loopback, one public socket,
+   the allow-list in force, the GitHub runner (not on the list) turned away, no other new port.
+4. In Windows App: Add PC, PC name `linux-lab.jithendar.com`, user account `jithendar` with the desktop password.
+   Accept the self-signed certificate once.
+
+**When your address changes, RDP stops answering.** Home connections get a new address from time to time, and
+travel (another country, a hotel, a phone hotspot) always gives a different one. Then run `curl -4 ifconfig.me` again,
+add the new address to `LINUX_LAB_RDP_ALLOWED_FROM` (drop the ones you no longer use) and rerun `rdp-allow`. Until
+then, the browser at `lab-desktop.jithendar.com` and the SSH tunnel work from anywhere.
+
+To close direct RDP again, empty the variable (or delete it) and run `rdp-allow`: the socket, the units and the table
+go, and port 3389 is closed to the network as before. Run that before `uninstall`.
+
 ### moks-cms lab tests on linux-lab
 
 linux-lab is also where moks-cms runs lab tests, beside the desktop. moks-cms logs in over SSH as `moks-lab`, its own

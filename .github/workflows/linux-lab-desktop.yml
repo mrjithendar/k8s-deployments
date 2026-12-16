@@ -14,6 +14,9 @@ name: Linux Lab - Desktop Management
 # moks-cms lab tests (contabo-k3s/ansible/linux-lab-moks.yml, role moks_lab): moks-lab-install | moks-lab-status (read
 # only) | moks-lab-remove (needs confirm_uninstall = "moks-lab-remove linux-lab"). The moks-lab key runs named tests
 # only, from the k3s nodes only.
+# Direct RDP (contabo-k3s/ansible/linux-lab-rdp.yml, role linux_lab_rdp): rdp-allow opens port 3389 on the VPS's public
+# address to the addresses in LINUX_LAB_RDP_ALLOWED_FROM only, and drops everyone else; with the variable empty it
+# closes the port again. Rerun it whenever the list changes.
 #
 # From the GitHub environment "contabo-k3s" (master only), whose desktop settings the worker desktop already uses.
 # Only SSH is used: no Terraform, no cluster state, no AWS role (the job cannot ask for one: no id-token permission).
@@ -27,6 +30,8 @@ name: Linux Lab - Desktop Management
 #   DESKTOP_WEB_PASSWORD_SHA256 (secret, web-install only): SHA-256 (hex) of the browser login password.
 #   MOKS_LAB_SSH_PUBLIC_KEY (variable) and MOKS_LAB_ALLOWED_FROM (secret: the k3s nodes' public addresses, comma
 #     separated), moks-lab-install only.
+#   LINUX_LAB_RDP_ALLOWED_FROM (variable): the IPv4 addresses or networks (at most /16) that may use RDP directly,
+#     separated by commas. Empty: port 3389 stays closed to the network.
 # This repository is public, and so are its run logs: every output is filtered (env REDACT).
 on:
   workflow_dispatch:
@@ -50,6 +55,7 @@ on:
           - moks-lab-install
           - moks-lab-status
           - moks-lab-remove
+          - rdp-allow
       target:
         description: The machine, the only one this workflow manages
         type: choice
@@ -156,7 +162,8 @@ jobs:
         run: |
           set -euo pipefail
           ansible-playbook -i inventory/linux-lab.yml --syntax-check linux-lab.yml 2>&1 | sed -u -E "$REDACT"
-          ansible-playbook -i inventory/linux-lab.yml --syntax-check linux-lab-web.yml linux-lab-moks.yml 2>&1 | sed -u -E "$REDACT"
+          ansible-playbook -i inventory/linux-lab.yml --syntax-check linux-lab-web.yml linux-lab-moks.yml linux-lab-rdp.yml \
+            2>&1 | sed -u -E "$REDACT"
           ansible-playbook -i inventory/linux-lab.yml linux-lab.yml --limit "$TARGET" --list-hosts 2>&1 | sed -u -E "$REDACT"
 
       # Reports are written beside the checkout and read by the summary step; they hold no addresses.
@@ -171,10 +178,13 @@ jobs:
             -e linux_desktop_action=preflight 2>&1 | sed -u -E "$REDACT"
 
       - name: ${{ inputs.action }}${{ inputs.check_mode && ' (check mode)' || '' }}
-        if: inputs.action != 'preflight' && !startsWith(inputs.action, 'web-') && !startsWith(inputs.action, 'moks-lab-')
+        if: >-
+          inputs.action != 'preflight' && inputs.action != 'rdp-allow' && !startsWith(inputs.action, 'web-') &&
+          !startsWith(inputs.action, 'moks-lab-')
         working-directory: contabo-k3s/ansible
         env:
           LINUX_LAB_HOST: ${{ secrets.LINUX_LAB_HOST }}
+          LINUX_LAB_RDP_ALLOWED_FROM: ${{ vars.LINUX_LAB_RDP_ALLOWED_FROM }}
           DESKTOP_PASSWORD_HASH: ${{ contains(fromJSON('["install","configure","rotate-password"]'), inputs.action) && secrets.DESKTOP_PASSWORD_HASH || '' }}
           DESKTOP_SSH_PUBLIC_KEY: ${{ vars.DESKTOP_SSH_PUBLIC_KEY }}
         run: |
@@ -218,6 +228,19 @@ jobs:
           if [[ "$CHECK_MODE" == true ]]; then args+=(--check --diff); fi
           ansible-playbook "${args[@]}" 2>&1 | sed -u -E "$REDACT"
 
+      # Direct RDP from the allow-list. The list is a variable (people's addresses): only the filtered output shows.
+      - name: rdp-allow (direct RDP from the allow-list)${{ inputs.check_mode && ' (check mode)' || '' }}
+        if: inputs.action == 'rdp-allow'
+        working-directory: contabo-k3s/ansible
+        env:
+          LINUX_LAB_HOST: ${{ secrets.LINUX_LAB_HOST }}
+          LINUX_LAB_RDP_ALLOWED_FROM: ${{ vars.LINUX_LAB_RDP_ALLOWED_FROM }}
+        run: |
+          set -euo pipefail
+          args=(-i inventory/linux-lab.yml linux-lab-rdp.yml --limit "$TARGET")
+          if [[ "$CHECK_MODE" == true ]]; then args+=(--check); fi
+          ansible-playbook "${args[@]}" 2>&1 | sed -u -E "$REDACT"
+
       - name: Graphical login test
         if: >-
           !inputs.check_mode &&
@@ -234,7 +257,7 @@ jobs:
           shopt -s nullglob
           {
             echo "## $ACTION on $TARGET$([[ "$CHECK_MODE" == true ]] && echo ' (check mode)')"
-            for report in "$DESKTOP_REPORT_DIR"/{preflight,status,uninstall,health,web,moks-lab}.md; do
+            for report in "$DESKTOP_REPORT_DIR"/{preflight,status,uninstall,health,web,moks-lab,rdp}.md; do
               [[ -f "$report" ]] || continue  # brace expansion names files that may not exist
               sed -E "$REDACT" "$report"; echo
             done

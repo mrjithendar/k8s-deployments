@@ -1,0 +1,40 @@
+# Empty allow-list: the public socket and the firewall table go, in that order; xrdp stays on loopback as before.
+- name: Stop the public RDP socket and the firewall
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+  loop:
+    - "{{ linux_lab_rdp_proxy_unit }}"
+    - "{{ linux_lab_rdp_socket_unit }}"
+    - "{{ linux_lab_rdp_firewall_unit }}"
+  register: linux_lab_rdp_stop
+  # A unit that was never installed is already closed.
+  failed_when: linux_lab_rdp_stop.failed and 'Could not find the requested service' not in linux_lab_rdp_stop.msg | default('')
+
+- name: Remove the units and the firewall file
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/etc/systemd/system/{{ linux_lab_rdp_proxy_unit }}"
+    - "/etc/systemd/system/{{ linux_lab_rdp_socket_unit }}"
+    - "/etc/systemd/system/{{ linux_lab_rdp_firewall_unit }}"
+    - "{{ linux_lab_rdp_config_dir }}/rdp-firewall.nft"
+  register: linux_lab_rdp_removed
+
+- name: Reload systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: linux_lab_rdp_removed is changed  # noqa: no-handler
+
+# Normally gone with its unit's stop; left over only if the unit file was removed by hand.
+- name: No allow-list table left
+  ansible.builtin.shell:
+    cmd: >-
+      if command -v nft >/dev/null && nft list table inet {{ linux_lab_rdp_nft_table }} >/dev/null 2>&1; then
+      nft delete table inet {{ linux_lab_rdp_nft_table }} && echo deleted; fi
+    executable: /bin/bash
+  register: linux_lab_rdp_table_gone
+  changed_when: "'deleted' in linux_lab_rdp_table_gone.stdout"
+  when: not ansible_check_mode

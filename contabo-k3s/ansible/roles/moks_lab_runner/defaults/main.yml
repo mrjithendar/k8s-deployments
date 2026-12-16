@@ -5,7 +5,12 @@
 
 # preflight | install | configure | register | status | verify | restart | upgrade | rollback | pause | resume |
 # unregister | uninstall. preflight and status change nothing.
-runner_action: preflight
+runner_action: status
+# Retired (moks-cms decision D-405, KAN-190 Phase 17.1): the Lab runs as Kubernetes Jobs on linux-lab, a dedicated k3s
+# worker (linux-lab-worker.yml), so the standalone runner is no longer installed. Only these actions still run: status
+# (read only) and uninstall, which removes a runner installed before the change. The rest of the role is kept as
+# reference for its probes and tests.
+runner_retired_actions: [status, uninstall]
 runner_actions: [preflight, install, configure, register, status, verify, restart, upgrade, rollback, pause, resume,
                  unregister, uninstall]
 # uninstall needs this to be "uninstall moks-lab-runner".

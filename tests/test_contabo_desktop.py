@@ -402,7 +402,10 @@ def test_standalone_mode_leaves_kubernetes_out():
     assert "linux_desktop_kubernetes_node | bool or linux_desktop_action != 'apply-resource-reservations'" in main
     preflight = (ROLE / 'tasks/preflight.yml').read_text()
     assert "if kube and not k8s else []" in preflight
-    assert "if not kube and node.services['k3s-agent.service'].ActiveState" in preflight
+    # A k3s agent stops the standalone desktop's preflight, unless linux-lab is the dedicated Lab worker (D-405).
+    assert "if not kube and not linux_desktop_dedicated_lab_worker | bool" in preflight
+    assert "and node.services['k3s-agent.service'].ActiveState" in preflight
+    assert DEFAULTS['linux_desktop_dedicated_lab_worker'] is False
     health = (ROLE / 'tasks/healthcheck.yml').read_text()
     assert health.count('kubernetes: true') == 4
     assert "rejectattr('kubernetes', 'defined')" in health

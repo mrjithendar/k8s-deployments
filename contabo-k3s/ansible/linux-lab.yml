@@ -1,7 +1,8 @@
 # Ubuntu GNOME over private RDP on the linux-lab VPS, a standalone machine outside the k3s cluster: the same role as
 # desktop.yml (roles/linux_desktop) with everything about Kubernetes left out. Run by
 # .github/workflows/linux-lab-desktop.yml with -i inventory/linux-lab.yml -e linux_desktop_action=<action>.
-# It never touches a cluster node: the inventory has this one host only, and the preflight stops if k3s runs on it.
+# It never touches a cluster node: the inventory has this one host only, and the preflight stops if k3s runs on it,
+# unless linux_lab_mode is dedicated-worker (it joined k3s on purpose: linux-lab-worker.yml).
 - name: Check the target
   hosts: localhost
   gather_facts: false
@@ -28,6 +29,9 @@
   any_errors_fatal: true
   vars:
     linux_desktop_kubernetes_node: false
+    # linux_lab_mode (inventory/linux-lab.yml): "standalone" until the owner approves the join as a dedicated k3s
+    # worker (linux-lab-worker.yml); then "dedicated-worker", and the preflight accepts the k3s agent it finds.
+    linux_desktop_dedicated_lab_worker: "{{ linux_lab_mode | default('standalone') == 'dedicated-worker' }}"
     # A machine of its own, sized for a Cloud VPS 6 (6 vCPU, 12 GB): the desktop may use most of it and still leaves
     # a core and some memory to SSH and the system. The preflight report shows the machine's real memory and CPUs.
     linux_desktop_memory_high: 8G

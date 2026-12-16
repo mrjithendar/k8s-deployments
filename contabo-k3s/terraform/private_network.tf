@@ -6,10 +6,14 @@
 resource "contabo_private_network" "k3s" {
   count = var.private_network ? 1 : 0
 
-  name         = "${var.cluster_name}-k3s"
-  description  = local.cf_description
-  region       = var.region
-  instance_ids = [for name, node in local.nodes : tonumber(contabo_instance.node[name].id) if node.role != "lb"]
+  name        = "${var.cluster_name}-k3s"
+  description = local.cf_description
+  region      = var.region
+  # The linux-lab worker joins with var.lab_worker.private_network (lab_worker.tf): it is never one of local.nodes.
+  instance_ids = concat(
+    [for name, node in local.nodes : tonumber(contabo_instance.node[name].id) if node.role != "lb"],
+    local.lab_worker_in_network ? [tonumber(local.lab_worker_id)] : [],
+  )
 
   lifecycle {
     postcondition {

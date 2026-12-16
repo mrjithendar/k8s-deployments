@@ -1,4 +1,9 @@
-# MOKS Lab runner on linux-lab
+# MOKS Lab runner on linux-lab (retired)
+
+> **Retired (moks-cms decision D-405, Jira KAN-204).** Lab Jobs now run as Kubernetes Jobs on linux-lab as a dedicated,
+> tainted k3s worker: see [`linux-lab-worker.md`](linux-lab-worker.md). "Linux Lab - Runner Management" now offers only
+> `status` and `uninstall`, to see and remove a runner installed earlier; `install`, `register`, `upgrade` and the other
+> actions are gone, and so is the enrolment key. The rest of this page describes the runner as it was.
 
 The MOKS Lab runner (Phase 17, KAN-190) is moks-cms's `lab-runner/` program on the linux-lab VPS. It runs as its own
 system user `moks-runner`, in its own slice, and only calls out to the site over HTTPS: nothing connects in to it. In

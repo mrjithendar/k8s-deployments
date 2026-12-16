@@ -7,6 +7,10 @@
 # false: a standalone machine (linux-lab.yml). Everything about Kubernetes is left out, apply-resource-reservations is
 # refused, and the preflight stops if k3s runs there after all.
 linux_desktop_kubernetes_node: true
+# true: a machine outside the cluster's managed nodes that joined k3s on purpose as a dedicated, tainted worker (the
+# linux-lab worker, linux-lab-worker.yml, decision D-405 in moks-cms). With linux_desktop_kubernetes_node false the
+# preflight then accepts a running k3s-agent instead of stopping. The desktop still never manages the agent.
+linux_desktop_dedicated_lab_worker: false
 
 # What to do: preflight | install | configure | status | verify | restart-rdp | apply-resource-reservations |
 # rotate-password | uninstall. preflight and status change nothing.

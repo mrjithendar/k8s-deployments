@@ -8,3 +8,7 @@ all:
         linux-lab:
           ansible_host: "{{ lookup('ansible.builtin.env', 'LINUX_LAB_HOST') }}"
           ansible_user: root
+          # standalone: a desktop outside the cluster (no k3s agent; linux-lab.yml's preflight stops if it finds one).
+          # dedicated-worker: joined to k3s as the dedicated, tainted Lab worker (linux-lab-worker.yml, decision D-405
+          # in moks-cms). Changing this is a pull request the owner approves before the join.
+          linux_lab_mode: standalone

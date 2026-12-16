@@ -1,0 +1,51 @@
+# Settings of linux-lab-worker.yml: linux-lab as the dedicated, tainted k3s worker for Lab Jobs (moks-cms decision
+# D-405, Jira KAN-190 and KAN-204). The labels and the taint are the contract moks-cms's Lab Manager schedules against
+# (Phase 20, KAN-193): every Lab Job selects all three labels and tolerates the taint, and nothing else tolerates it.
+lab_node: linux-lab
+
+# preflight (read only, the default) | plan (read only) | network | join | configure | status (read only) | verify
+# (read only) | cordon | uncordon | drain | upgrade | rollback | remove.
+lab_action: preflight
+lab_actions: [preflight, plan, network, join, configure, status, verify, cordon, uncordon, drain, upgrade, rollback,
+              remove]
+lab_read_only_actions: [preflight, plan, status, verify]
+# Actions that change linux-lab itself or take its work away need the run's confirm input to be exactly this.
+lab_confirm: ""
+lab_confirmations:
+  network: network linux-lab
+  join: join linux-lab
+  drain: drain linux-lab
+  upgrade: upgrade linux-lab
+  rollback: rollback linux-lab
+  remove: remove linux-lab
+# Only with inventory/linux-lab.yml's linux_lab_mode at dedicated-worker (an owner-approved pull request).
+lab_dedicated_actions: [network, join, configure, upgrade]
+
+lab_labels:
+  moks.io/workload: lab
+  moks.io/gui: "true"
+  moks.io/platform: linux
+lab_taint_key: moks.io/dedicated
+lab_taint_value: lab
+lab_taint_effect: NoSchedule
+
+# What k3s may never take from the personal desktop (provisional: Phase 18, KAN-191, measures it with RDP in use).
+# Its own drop-in file: roles/linux_desktop writes 50-linux-desktop.yaml only on cluster nodes it manages.
+lab_dropin: /etc/rancher/k3s/config.yaml.d/50-moks-lab-worker.yaml
+lab_kubelet_args:
+  - system-reserved=cpu=3500m,memory=8Gi
+  - kube-reserved=cpu=250m,memory=512Mi
+  - eviction-hard=memory.available<500Mi,nodefs.available<10%
+
+# k3s's default pod and service networks: nothing on linux-lab may already use them (a Docker bridge, say).
+lab_cluster_cidrs: [10.42.0.0/16, 10.43.0.0/16]
+lab_cidr_prefixes: ['10.42.', '10.43.']
+# The ufw rules this playbook adds, so rollback removes exactly these.
+lab_ufw_comment: moks-lab-worker
+
+# The preflight's floor for a join, and the desktop's services that must stay up.
+lab_min_vcpus: 6
+lab_min_memory_mb: 11000
+lab_min_free_gib: 20
+lab_desktop_services: [ssh.service, xrdp.service]
+lab_optional_services: [guacd.service, cloudflared.service, linux-lab-rdp-firewall.service]

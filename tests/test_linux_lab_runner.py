@@ -327,17 +327,25 @@ def test_config_and_dirs_have_the_contract_modes():
 # --- Role ------------------------------------------------------------------------------------------------------------
 
 def test_actions_are_the_thirteen_of_the_contract():
-    assert DEFAULTS['runner_actions'] == ACTIONS and DEFAULTS['runner_action'] == 'preflight'
+    assert DEFAULTS['runner_actions'] == ACTIONS and DEFAULTS['runner_action'] == 'status'
     for action in ACTIONS:
         assert (TASKS / (action + '.yml')).is_file(), action
     main = tasks('main.yml')
     that = main[0]['ansible.builtin.assert']['that']
     assert 'runner_action in runner_actions' in that
+    assert 'runner_action in runner_retired_actions' in that
     assert ("runner_action != 'uninstall' or ansible_check_mode or runner_confirm == 'uninstall moks-lab-runner'"
             in that)
-    assert "runner_server_url is match('^https://" in that[1]
+    assert "runner_server_url is match('^https://" in that[2]
     action = next(t for t in main if t.get('ansible.builtin.include_tasks') == '{{ runner_action }}.yml')
     assert action['name'] == '{{ runner_action }}'
+
+
+def test_runner_is_retired_to_status_and_uninstall():
+    # moks-cms D-405 (KAN-190 Phase 17.1): Lab jobs run on the linux-lab k3s worker; only these two still run.
+    assert DEFAULTS['runner_retired_actions'] == ['status', 'uninstall']
+    assert DEFAULTS['runner_action'] in DEFAULTS['runner_retired_actions']
+    assert 'D-405' in tasks('main.yml')[0]['ansible.builtin.assert']['fail_msg']
 
 
 def test_release_is_validated_before_anything_changes():
@@ -507,7 +515,7 @@ def test_playbook_targets_the_one_standalone_host():
 # --- Workflow --------------------------------------------------------------------------------------------------------
 
 def test_workflow_is_manual_from_master_in_the_linux_lab_queue():
-    assert WORKFLOW['name'] == 'Linux Lab - Runner Management'
+    assert WORKFLOW['name'] == 'Linux Lab - Runner Management (retired)'
     assert set(WORKFLOW[True]) == {'workflow_dispatch'}
     assert WORKFLOW['permissions'] == {'contents': 'read'} and JOB['permissions'] == {'contents': 'read'}
     assert JOB['if'] == "github.ref == 'refs/heads/master'" and JOB['environment'] == 'contabo-k3s'
@@ -521,9 +529,9 @@ def test_workflow_is_manual_from_master_in_the_linux_lab_queue():
 
 def test_workflow_inputs():
     inputs = WORKFLOW[True]['workflow_dispatch']['inputs']
-    assert inputs['action']['options'] == ACTIONS and inputs['action']['default'] == 'preflight'
+    assert inputs['action']['options'] == ['status', 'uninstall'] and inputs['action']['default'] == 'status'
     assert inputs['check_mode']['type'] == 'boolean' and inputs['check_mode']['default'] is True
-    assert inputs['moks_cms_ref']['default'] == 'master'
+    assert 'moks_cms_ref' not in inputs and 'RETIRED' in WORKFLOW_TEXT and 'linux-lab-worker.yml' in WORKFLOW_TEXT
     assert inputs['confirm_uninstall']['default'] == ''
 
 
@@ -535,15 +543,9 @@ def test_uninstall_needs_its_confirmation_in_the_workflow_too():
     assert 'runner_confirm: $confirm' in ansible_step()['run']
 
 
-def test_enrolment_key_reaches_only_the_register_run():
-    assert WORKFLOW_TEXT.count('secrets.MOKS_LAB_RUNNER_ENROLL_KEY') == 1
-    holders = [s for s in STEPS if 'MOKS_LAB_RUNNER_ENROLL_KEY' in yaml.safe_dump(s.get('env', {}))]
-    assert holders == [ansible_step()]
-    assert ansible_step()['env']['MOKS_LAB_RUNNER_ENROLL_KEY'] == (
-        "${{ inputs.action == 'register' && secrets.MOKS_LAB_RUNNER_ENROLL_KEY || '' }}")
-    assert 'MOKS_LAB_RUNNER_ENROLL_KEY' not in yaml.safe_dump(JOB['env'])
-    for s in STEPS:
-        assert 'MOKS_LAB_RUNNER_ENROLL_KEY' not in s.get('run', ''), s.get('name')
+def test_retired_workflow_has_no_enrolment_key_or_install_source():
+    for gone in ('MOKS_LAB_RUNNER_ENROLL_KEY', 'mrjithendar/moks-cms', 'RUNNER_SOURCE', 'RUNNER_RELEASE'):
+        assert gone not in WORKFLOW_TEXT, gone
 
 
 def test_no_expression_or_secret_in_any_command_and_every_output_filtered():
@@ -560,7 +562,7 @@ def test_no_expression_or_secret_in_any_command_and_every_output_filtered():
     summary = step('Summary')
     assert summary['if'] == 'always()' and 'sed -E "$REDACT"' in summary['run']
     last = STEPS[-1]
-    assert last['if'] == 'always()' and 'rm -rf ~/.ssh/linux-lab' in last['run'] and '.moks-cms' in last['run']
+    assert last['if'] == 'always()' and 'rm -rf ~/.ssh/linux-lab' in last['run']
 
 
 def test_ssh_and_host_key_handling_is_the_desktop_workflows():
@@ -584,21 +586,6 @@ def test_actions_pinned_to_the_desktop_workflows_shas():
     assert not re.search(r'uses: \S+@(?![0-9a-f]{40}\b)', WORKFLOW_TEXT)
 
 
-def test_moks_cms_checkout_for_install_and_upgrade_only():
-    checkout = step('Check out moks-cms')
-    assert checkout['if'] == "inputs.action == 'install' || inputs.action == 'upgrade'"
-    w = checkout['with']
-    assert w['repository'] == 'mrjithendar/moks-cms' and w['ref'] == '${{ inputs.moks_cms_ref }}'
-    assert w['persist-credentials'] is False and w['sparse-checkout'] == 'lab-runner'
-    release = step('The release to install')
-    assert release['if'] == checkout['if']
-    assert 'rev-parse HEAD | cut -c1-12' in release['run'] and '^[0-9a-f]{12}$' in release['run']
-    assert 'RUNNER_SOURCE=$GITHUB_WORKSPACE/.moks-cms/lab-runner' in release['run']
-    run = ansible_step()['run']
-    assert 'runner_source: $source, runner_release: $release' in run
-    assert 'args+=(--check --diff)' in run and '--limit "$TARGET"' in run
-
-
 def test_server_url_is_a_variable_with_an_https_default():
     env = ansible_step()['env']
     assert env['MOKS_LAB_RUNNER_SERVER_URL'] == '${{ vars.MOKS_LAB_RUNNER_SERVER_URL }}'
@@ -606,13 +593,6 @@ def test_server_url_is_a_variable_with_an_https_default():
     assert 'server_url="${MOKS_LAB_RUNNER_SERVER_URL:-https://jithendar.com}"' in run
     assert '[[ "$server_url" == https://* ]]' in run
     assert DEFAULTS['runner_server_url'] == 'https://jithendar.com' and DEFAULTS['runner_name'] == 'linux-lab'
-
-
-def test_preflight_runs_before_install_without_check_mode():
-    pre = step('Preflight (read only)')
-    assert pre['if'] == "inputs.action == 'install'"
-    assert '-e runner_action=preflight' in pre['run'] and '--check' not in pre['run']
-    assert STEPS.index(pre) < STEPS.index(ansible_step())
 
 
 def test_no_address_or_secret_value_in_the_new_files():

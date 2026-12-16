@@ -1,0 +1,46 @@
+# Ubuntu GNOME over private RDP on the linux-lab VPS, a standalone machine outside the k3s cluster: the same role as
+# desktop.yml (roles/linux_desktop) with everything about Kubernetes left out. Run by
+# .github/workflows/linux-lab-desktop.yml with -i inventory/linux-lab.yml -e linux_desktop_action=<action>.
+# It never touches a cluster node: the inventory has this one host only, and the preflight stops if k3s runs on it.
+- name: Check the target
+  hosts: localhost
+  gather_facts: false
+  vars:
+    desktop_host: linux-lab
+  tasks:
+    - name: Exactly this one host, with an address, and no cluster groups
+      ansible.builtin.assert:
+        that:
+          - groups['linux_lab'] | default([]) == [desktop_host]
+          - groups['all'] | default([]) == [desktop_host]
+          - groups['agent'] | default([]) | length == 0
+          - groups['server'] | default([]) | length == 0
+          - hostvars[desktop_host].ansible_host | default('') | length > 0
+        fail_msg: >-
+          The inventory must hold {{ desktop_host }} alone, with its address in LINUX_LAB_HOST: stopping before
+          anything runs.
+        quiet: true
+
+- name: Linux lab desktop
+  hosts: "linux_lab:&linux-lab"
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    linux_desktop_kubernetes_node: false
+    # A machine of its own, sized for a Cloud VPS 6 (6 vCPU, 12 GB): the desktop may use most of it and still leaves
+    # a core and some memory to SSH and the system. The preflight report shows the machine's real memory and CPUs.
+    linux_desktop_memory_high: 8G
+    linux_desktop_memory_max: 10G
+    linux_desktop_cpu_quota: 500%
+    linux_desktop_cpu_weight: 100
+    linux_desktop_io_weight: 100
+  pre_tasks:
+    - name: Run on this one host only
+      ansible.builtin.assert:
+        that: ansible_play_hosts_all == ['linux-lab']
+        fail_msg: "This play must run on linux-lab alone, not {{ ansible_play_hosts_all | length }} host(s)."
+        quiet: true
+      run_once: true  # noqa: run-once[task]
+  roles:
+    - linux_desktop

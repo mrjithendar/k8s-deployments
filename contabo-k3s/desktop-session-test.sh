@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# A real graphical login on the worker's desktop, from the machine running it (a GitHub runner, by
-# .github/workflows/contabo-worker-desktop.yml): a service that runs proves a listener, not a working desktop.
+# A real graphical login on the desktop of worker-3 or linux-lab, from the machine running it (a GitHub runner, by
+# .github/workflows/contabo-worker-desktop.yml or linux-lab-desktop.yml): a service that runs proves a listener, not
+# a working desktop.
 #
 #   desktop-session-test.sh <node address> <report file>
 #

@@ -1,4 +1,4 @@
-# GNOME desktop on Contabo K3s worker 3
+# GNOME desktop on Contabo K3s worker 3 and the linux-lab VPS
 
 A private Ubuntu GNOME desktop on worker 3, node name `worker-3` (`jithendar-worker-3` in the Contabo control panel,
 which shows `<cluster>-<node name>`; Contabo Cloud VPS 6 NVMe: 6 vCPU, 12 GB, Ubuntu 24.04), which
@@ -11,6 +11,9 @@ internet and the firewall is not changed.
 | Role | [`contabo-k3s/ansible/roles/linux_desktop`](../contabo-k3s/ansible/roles/linux_desktop/README.md) (design and task files) |
 | Workflow | [`.github/workflows/contabo-worker-desktop.yml`](../.github/workflows/contabo-worker-desktop.yml), "Contabo K3s - Worker Desktop Management" |
 | Login test | [`contabo-k3s/desktop-session-test.sh`](../contabo-k3s/desktop-session-test.sh) |
+
+The same desktop can go on the linux-lab VPS, a standalone machine outside the cluster, with its own workflow:
+see [The linux-lab VPS](#the-linux-lab-vps).
 
 ## Architecture
 
@@ -234,8 +237,57 @@ Nothing is added to the monitoring stack. Suggestions, using the Prometheus and 
 - Watching the node's allocatable after `apply-resource-reservations`, so new deployments that no longer fit are
   noticed.
 
+## The linux-lab VPS
+
+linux-lab is a Contabo Cloud VPS 6 of its own (Ubuntu 24.04), outside the k3s cluster. It gets the same desktop from
+the same role, with everything about Kubernetes left out (`linux_desktop_kubernetes_node: false`): no Kubernetes API,
+no pods, no kubelet reservation, no k3s-agent checks. The preflight stops if k3s runs on it after all.
+
+| Part | Path |
+| --- | --- |
+| Playbook (pins the host) | [`contabo-k3s/ansible/linux-lab.yml`](../contabo-k3s/ansible/linux-lab.yml) |
+| Inventory (no address in it) | [`contabo-k3s/ansible/inventory/linux-lab.yml`](../contabo-k3s/ansible/inventory/linux-lab.yml) |
+| Workflow | [`.github/workflows/linux-lab-desktop.yml`](../.github/workflows/linux-lab-desktop.yml), "Linux Lab - Desktop Management" |
+
+The workflow has no Terraform, no cluster state and no AWS role, and its own queue (`linux-lab-desktop`), so it never
+waits for or blocks the cluster's workflows. Its actions are those of the worker workflow except
+`apply-resource-reservations`; `uninstall` needs `confirm_uninstall` set to `uninstall linux-lab`. The desktop's limits
+are larger on a machine of its own: `MemoryHigh` 8G, `MemoryMax` 10G, `CPUQuota` 500% (set in `linux-lab.yml`).
+
+**Keep it out of the cluster.** The cluster's Terraform adopts every EU server on the workers' plan whose display
+name in the Contabo control panel is empty, its `vmi…` name, or starts with `jithendar-`, and reinstalls it as a
+worker on the next cluster run. Give linux-lab a display name that does not start with `jithendar-`, such as
+`linux-lab`, before any cluster workflow runs.
+
+### Setting it up
+
+1. On your Mac, make a key for the workflow and put it on the VPS. `ssh-copy-id` asks for the root password once,
+   in your own terminal:
+
+   ```bash
+   ssh-keygen -t ed25519 -f ~/.ssh/linux-lab-ansible -N "" -C linux-lab-ansible
+   ssh-copy-id -i ~/.ssh/linux-lab-ansible.pub root@<linux-lab public address>
+   ssh -i ~/.ssh/linux-lab-ansible root@<linux-lab public address> true && echo key works
+   ```
+
+   Once the key works, you can turn off password logins for SSH on the VPS (`PasswordAuthentication no` in a file
+   under `/etc/ssh/sshd_config.d/`, then `systemctl reload ssh`). The role does not change this.
+2. In GitHub, Settings > Environments, create the environment `linux-lab` (deployment branch: `master`) with:
+
+   | Name | Kind | Value |
+   | --- | --- | --- |
+   | `LINUX_LAB_HOST` | Secret | The VPS's public IPv4 address. A secret, so GitHub masks it in the public logs. |
+   | `LINUX_LAB_SSH_PRIVATE_KEY` | Secret | The whole of `~/.ssh/linux-lab-ansible` (the private key, from `-----BEGIN` to `-----END`). |
+   | `DESKTOP_PASSWORD_HASH` | Secret | As in [Secrets and variables](#secrets-and-variables): a crypt(3) hash, never the password. |
+   | `DESKTOP_SSH_PUBLIC_KEY` | Variable | The public key for the tunnel, as in [Secrets and variables](#secrets-and-variables) (for example `~/.ssh/linux-lab-desktop.pub`). |
+
+3. Run "Linux Lab - Desktop Management" with `preflight` (read only), then `install` with check mode off.
+
+To connect, follow [Connect from a Mac](#connect-from-a-mac) with the linux-lab address and the tunnel key in place
+of worker 3's.
+
 ## Not covered
 
-Not tested before the first install: Windows App on a real Mac or iPhone, the developer tools (their vendors' key
+Not tested before the first install: Windows App on a real Mac or iPhone, the linux-lab VPS itself, the developer tools (their vendors' key
 fingerprints are pinned in the role and checked; a mismatch stops the install), and a real k3s node. The role was
 tested end to end on a throwaway Ubuntu 24.04 machine with a real RDP sign-in to GNOME.

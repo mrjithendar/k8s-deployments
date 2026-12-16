@@ -4,6 +4,7 @@
   ansible.builtin.assert:
     that:
       - linux_desktop_action in linux_desktop_actions
+      - linux_desktop_kubernetes_node | bool or linux_desktop_action != 'apply-resource-reservations'
       - linux_desktop_allow_k3s_agent_restart | bool or linux_desktop_action != 'apply-resource-reservations'
           or ansible_check_mode
       - linux_desktop_action != 'uninstall' or linux_desktop_confirm_uninstall == 'uninstall ' ~ inventory_hostname
@@ -11,6 +12,8 @@
     fail_msg: >-
       {{ 'Unknown action ' ~ linux_desktop_action ~ '; one of ' ~ linux_desktop_actions | join(', ')
          if linux_desktop_action not in linux_desktop_actions
+         else 'apply-resource-reservations is for a k3s worker; ' ~ inventory_hostname ~ ' is not one'
+         if not linux_desktop_kubernetes_node | bool and linux_desktop_action == 'apply-resource-reservations'
          else ('apply-resource-reservations restarts k3s-agent: set linux_desktop_allow_k3s_agent_restart'
                if linux_desktop_action == 'apply-resource-reservations'
                else 'uninstall needs linux_desktop_confirm_uninstall set to "uninstall ' ~ inventory_hostname ~ '"') }}

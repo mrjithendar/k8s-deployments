@@ -91,14 +91,17 @@
         ok: "{{ linux_desktop_ssh_check.rc == 0 }}"
         detail: "{{ 'connected' if linux_desktop_ssh_check.rc == 0 else 'failed, exit ' ~ linux_desktop_ssh_check.rc }}"
       - name: k3s-agent
+        kubernetes: true
         ok: "{{ after.services['k3s-agent.service'].ActiveState | default('') == 'active' }}"
         detail: "{{ after.services['k3s-agent.service'].ActiveState | default('missing') }}"
       - name: Node Ready, no pressure
+        kubernetes: true
         ok: "{{ k8s.ready | default(false) and not k8s.pressure | default(['unknown']) }}"
         detail: >-
           {{ ('Ready' if k8s.ready | default(false) else 'not Ready or unknown')
              ~ (('; ' ~ k8s.pressure | join(', ')) if k8s.pressure | default([]) else '') }}
       - name: Pods on the node
+        kubernetes: true
         ok: "{{ k8s | length > 0 and new_unhealthy | length == 0 }}"
         detail: >-
           {{ k8s.pods | default('?') }} pods; {{ 'newly not ready: ' ~ new_unhealthy | join(', ') if new_unhealthy
@@ -120,6 +123,7 @@
         ok: "{{ after.ufw == before.node.ufw }}"
         detail: "{{ after.ufw.status | first | default('unknown') }}, {{ after.ufw.added | length }} rules"
       - name: Kubelet settings unchanged (other than this role's reservation)
+        kubernetes: true
         ok: "{{ reservations_now == reservations_before }}"
         detail: "{{ after.kubelet_reservations | dict2items | map(attribute='value') | flatten | join(', ') or 'none' }}"
       - name: No new ports open to the network
@@ -169,6 +173,11 @@
       - name: Graphical RDP login
         ok: ~
         detail: "{{ 'not applicable' if removing else 'separate workflow step (desktop-session-test.sh)' }}"
+
+- name: Leave out the Kubernetes checks on a standalone machine
+  ansible.builtin.set_fact:
+    linux_desktop_checks: "{{ linux_desktop_checks | rejectattr('kubernetes', 'defined') | list }}"
+  when: not linux_desktop_kubernetes_node | bool
 
 - name: Kubelet reservation in place (apply-resource-reservations only)
   ansible.builtin.set_fact:

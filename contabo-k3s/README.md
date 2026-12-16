@@ -281,6 +281,11 @@ stays a k3s worker. Its own manual workflow (Contabo K3s - Worker Desktop Manage
 and never provisions or reconciles: [docs/contabo-worker-desktop.md](../docs/contabo-worker-desktop.md), and the
 role's design in [ansible/roles/linux_desktop](ansible/roles/linux_desktop/README.md).
 
+The linux-lab VPS, a standalone machine outside the cluster, gets the same desktop from its own workflow (Linux Lab -
+Desktop Management, `ansible/linux-lab.yml`). Like any server kept out of the cluster, it needs a display name in the
+control panel that does not start with `jithendar-` (see [Add or remove a node](#add-or-remove-a-node)), or the
+cluster's next run adopts and reinstalls it.
+
 ## What to know
 
 - **Plans.** The keys of `plans` are Contabo product ids; the table is under "Create a new instance" at
@@ -356,6 +361,7 @@ and its restart turns the check back on.
 | `ansible/edge.yml`, `ansible/templates/edge-haproxy.cfg.j2` | HAProxy on every worker: 80/443 to the Istio gateway's NodePorts with the PROXY protocol. |
 | `ansible/group_vars/` | `k3s_cluster.yml`: k3s version, join secret, `ADMIN_CIDRS` (from the environment). `lb.yml`: who may reach HAProxy, PROXY protocol. `all.yml`: `ssh_cidrs`. |
 | `ansible/desktop.yml`, `ansible/roles/linux_desktop/`, `desktop-session-test.sh` | The worker 3 desktop (see [Worker 3 desktop](#worker-3-desktop)); run only by `contabo-worker-desktop.yml`. |
+| `ansible/linux-lab.yml`, `ansible/inventory/linux-lab.yml` | The same desktop on the standalone linux-lab VPS; run only by `linux-lab-desktop.yml`. |
 | `reconcile.sh` | The nine steps above (`--control-plane-only`, `--workers`, `--check`, `--edge`: the workflow's stages). `--help` lists what it needs. |
 | `../.github/actions/contabo-k3s-setup` | Terraform, Ansible, the SSH key and state credentials for each workflow job. |
 | `discover-nodes.sh`, `restart-instance.sh`, `contabo-api.sh` | The nodes among the servers in the account (run by Terraform); restarting a server through Contabo; their shared API calls. |

@@ -210,7 +210,7 @@ kubectl -n monitoring exec deploy/alertmanager -- amtool alert add MoksCmsDelive
 ### Editorial rules (moks-cms)
 
 The groups `jithendar-com-seo`, `jithendar-com-seo-agent`, `jithendar-com-seo-ml`, `jithendar-com-news` and
-`jithendar-com-cache-bus` (29 rules) at the end of `files/alerts.yml` are copied from moks-cms
+`jithendar-com-cache-bus` (30 rules) at the end of `files/alerts.yml` are copied from moks-cms
 `docs/seo/alerts-for-minikube-repo.yaml`, which that repository generates (`scripts/build-alerts.py`). Replace that
 block when moks-cms changes it. `tests/test_moks_cms_editorial_alerts.py` checks the rules are complete, read scraped
 jobs, and fire as written (`promtool check rules` and `promtool test rules`; CI installs promtool). They are applied

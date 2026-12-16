@@ -607,6 +607,13 @@ groups:
       annotations:
         summary: '{{ $value }} rejected MCP bearer tokens in 15 minutes on /mcp/{{ $labels.server }} (token guessing or a broken client; kill switch ADMIN_MCP_ENABLED=false)'
         runbook_url: https://github.com/moks-tech/moks-cms/blob/master/docs/seo/MCP.md#operations
+    - alert: SeoDiscoveryAccountingError
+      expr: sum(increase(seo_discovery_accounting_errors_total{job="seo-agent"}[2h])) > 0
+      labels:
+        severity: warning
+      annotations:
+        summary: 'A topic discovery run failed its accounting check: its candidate decisions do not add up to the raw candidates (Calendar, Discovery panel, the run''s details)'
+        runbook_url: https://github.com/moks-tech/moks-cms/blob/master/docs/seo/EDITORIAL_AUTOMATION.md#discovery-accounting-errors
     - alert: LiteLlmBudget80
       expr: max by (scope) (moks_llm_budget_used_ratio{job="jithendar-com"}) >= 0.8 and max by (scope) (moks_llm_budget_used_ratio{job="jithendar-com"}) < 1
       labels:

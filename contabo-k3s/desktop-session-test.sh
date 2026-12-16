@@ -43,6 +43,8 @@ finish() {
 }
 trap finish EXIT
 
+# The runner's package lists can be older than its mirror, which then answers 404 for a package it has replaced.
+sudo apt-get update -qq >/dev/null
 sudo apt-get install -y -qq xvfb freerdp2-x11 >/dev/null
 
 # The hash goes over SSH's stdin, never on a command line.

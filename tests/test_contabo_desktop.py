@@ -459,3 +459,10 @@ def test_install_checks_the_password_hash_before_the_packages():
     check = main[early]
     assert check['when'] == "linux_desktop_action == 'install'"
     assert all(task.get('no_log') for task in check['block'] if 'assert' in str(task))
+
+
+def test_login_test_refreshes_the_runner_package_lists_before_installing_its_tools():
+    # Run 49768997620: the runner's lists named a libsndfile1 the mirror had replaced, and apt-get install got a 404.
+    lines = [line.strip() for line in (ROOT / 'contabo-k3s/desktop-session-test.sh').read_text().splitlines()]
+    install = next(i for i, line in enumerate(lines) if line.startswith('sudo apt-get install'))
+    assert any(line.startswith('sudo apt-get update') for line in lines[:install])

@@ -9,10 +9,11 @@ name: Linux Lab - Desktop Management
 # rotate-password | uninstall (needs confirm_uninstall = "uninstall linux-lab"). check_mode (on by default) runs the
 # playbook with --check: nothing on the machine changes.
 #
-# From the GitHub environment "linux-lab" (master only):
-#   LINUX_LAB_HOST (secret): the VPS's public address. A secret so that GitHub masks it in the logs.
-#   LINUX_LAB_SSH_PRIVATE_KEY (secret): a private key without a passphrase whose public key is in root's
-#     authorized_keys on the VPS.
+# From the GitHub environment "contabo-k3s" (master only), whose settings the worker desktop already uses:
+#   SSH_PRIVATE_KEY (secret): the cluster's key. Its public half is the Contabo secret "jithendar-k3s", which Contabo
+#     put into root's authorized_keys when linux-lab was created with it. Only SSH is used: no Terraform, no cluster
+#     state, no AWS role (the job cannot ask for one: no id-token permission).
+#   LINUX_LAB_HOST (secret, added for this workflow): the VPS's public address. A secret so that GitHub masks it.
 #   DESKTOP_PASSWORD_HASH (secret): the desktop user's password as a crypt(3) hash (mkpasswd -m yescrypt).
 #   DESKTOP_SSH_PUBLIC_KEY (variable): the public key that may open the SSH tunnel to RDP as the desktop user.
 # This repository is public, and so are its run logs: every output is filtered (env REDACT).
@@ -64,7 +65,7 @@ jobs:
     name: ${{ inputs.action }} on ${{ inputs.target }}${{ inputs.check_mode && ' (check mode)' || '' }}
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04-arm
-    environment: linux-lab
+    environment: contabo-k3s
     timeout-minutes: 90
     permissions:
       contents: read
@@ -106,17 +107,17 @@ jobs:
       - name: SSH key and address
         env:
           LINUX_LAB_HOST: ${{ secrets.LINUX_LAB_HOST }}
-          LINUX_LAB_SSH_PRIVATE_KEY: ${{ secrets.LINUX_LAB_SSH_PRIVATE_KEY }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          [[ -n "$LINUX_LAB_HOST" ]] || { echo "::error::Secret LINUX_LAB_HOST of environment linux-lab is not set."; exit 1; }
+          [[ -n "$LINUX_LAB_HOST" ]] || { echo "::error::Secret LINUX_LAB_HOST of environment contabo-k3s is not set."; exit 1; }
           echo "::add-mask::$LINUX_LAB_HOST"
           install -d -m 700 ~/.ssh
-          (umask 077; printf '%s\n' "$LINUX_LAB_SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/linux-lab)
+          (umask 077; printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/linux-lab)
           public="$(ssh-keygen -y -P '' -f ~/.ssh/linux-lab | awk '{print $1}')" \
-            || { echo "::error::LINUX_LAB_SSH_PRIVATE_KEY is not a private key without a passphrase"; exit 1; }
+            || { echo "::error::SSH_PRIVATE_KEY is not a private key without a passphrase"; exit 1; }
           [[ "$public" == ssh-* || "$public" == ecdsa-* ]] \
-            || { echo "::error::LINUX_LAB_SSH_PRIVATE_KEY is not a private key without a passphrase"; exit 1; }
+            || { echo "::error::SSH_PRIVATE_KEY is not a private key without a passphrase"; exit 1; }
           {
             echo "ANSIBLE_PRIVATE_KEY_FILE=$HOME/.ssh/linux-lab"
             echo "ANSIBLE_SSH_COMMON_ARGS=-o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes"

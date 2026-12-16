@@ -404,7 +404,7 @@ def test_linux_lab_workflow_is_manual_and_separate_from_the_cluster():
     assert set(LAB[True]) == {'workflow_dispatch'}
     assert LAB['permissions'] == {'contents': 'read'}
     assert LAB_JOB['permissions'] == {'contents': 'read'}
-    assert LAB_JOB['environment'] == 'linux-lab' and LAB_JOB['if'] == "github.ref == 'refs/heads/master'"
+    assert LAB_JOB['environment'] == 'contabo-k3s' and LAB_JOB['if'] == "github.ref == 'refs/heads/master'"
     assert LAB['concurrency'] == {'group': 'linux-lab-desktop', 'cancel-in-progress': False}
     steps = yaml.safe_dump(LAB_JOB['steps'])
     for forbidden in ('terraform', 'contabo-k3s-setup', 'aws-actions', 'id-token', ' desktop.yml', 'reconcile.sh',
@@ -436,5 +436,6 @@ def test_linux_lab_workflow_keeps_secrets_out_of_commands_and_logs():
     assert not re.search(r'\$\{\{\s*secrets\.', yaml.safe_dump(LAB_JOB['env']))
     key = next(s for s in LAB_JOB['steps'] if s.get('name') == 'SSH key and address')
     assert 'echo "::add-mask::$LINUX_LAB_HOST"' in key['run']
+    assert key['env']['SSH_PRIVATE_KEY'] == '${{ secrets.SSH_PRIVATE_KEY }}'
     last = LAB_JOB['steps'][-1]
     assert last['if'] == 'always()' and 'rm -rf ~/.ssh/linux-lab' in last['run']

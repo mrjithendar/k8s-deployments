@@ -261,25 +261,26 @@ worker on the next cluster run. Give linux-lab a display name that does not star
 
 ### Setting it up
 
-1. On your Mac, make a key for the workflow and put it on the VPS. `ssh-copy-id` asks for the root password once,
-   in your own terminal:
+linux-lab was created with the Contabo secret `jithendar-k3s`, the cluster's SSH key, so root on it already accepts
+the key that the cluster's workflows hold as `SSH_PRIVATE_KEY`. The workflow reuses that key and runs from the same
+GitHub environment, `contabo-k3s`, as the worker desktop; it uses only SSH from it.
+
+1. Check from your Mac that the key opens root on the VPS (the cluster's private key file):
 
    ```bash
-   ssh-keygen -t ed25519 -f ~/.ssh/linux-lab-ansible -N "" -C linux-lab-ansible
-   ssh-copy-id -i ~/.ssh/linux-lab-ansible.pub root@<linux-lab public address>
-   ssh -i ~/.ssh/linux-lab-ansible root@<linux-lab public address> true && echo key works
+   ssh -i <the cluster's private key file> root@<linux-lab public address> true && echo key works
    ```
 
    Once the key works, you can turn off password logins for SSH on the VPS (`PasswordAuthentication no` in a file
    under `/etc/ssh/sshd_config.d/`, then `systemctl reload ssh`). The role does not change this.
-2. In GitHub, Settings > Environments, create the environment `linux-lab` (deployment branch: `master`) with:
+2. In GitHub, Settings > Environments > `contabo-k3s`, add:
 
    | Name | Kind | Value |
    | --- | --- | --- |
    | `LINUX_LAB_HOST` | Secret | The VPS's public IPv4 address. A secret, so GitHub masks it in the public logs. |
-   | `LINUX_LAB_SSH_PRIVATE_KEY` | Secret | The whole of `~/.ssh/linux-lab-ansible` (the private key, from `-----BEGIN` to `-----END`). |
-   | `DESKTOP_PASSWORD_HASH` | Secret | As in [Secrets and variables](#secrets-and-variables): a crypt(3) hash, never the password. |
-   | `DESKTOP_SSH_PUBLIC_KEY` | Variable | The public key for the tunnel, as in [Secrets and variables](#secrets-and-variables) (for example `~/.ssh/linux-lab-desktop.pub`). |
+
+   `DESKTOP_PASSWORD_HASH` and `DESKTOP_SSH_PUBLIC_KEY` are the worker desktop's (see
+   [Secrets and variables](#secrets-and-variables)); add them there too if they are not set yet.
 
 3. Run "Linux Lab - Desktop Management" with `preflight` (read only), then `install` with check mode off.
 

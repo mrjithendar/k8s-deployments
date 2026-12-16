@@ -1,7 +1,10 @@
 """Filters of role moks_lab."""
 import ipaddress
 
-from ansible.errors import AnsibleFilterError
+try:
+    from ansible.errors import AnsibleFilterError
+except ImportError:  # the unit tests run without Ansible
+    AnsibleFilterError = ValueError
 
 # The widest network a source may be: a handful of machines, never the internet.
 MIN_PREFIX = {4: 24, 6: 56}

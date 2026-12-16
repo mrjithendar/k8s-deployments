@@ -1,0 +1,13 @@
+#!/bin/bash
+# Lab test "desktop": the RDP desktop is up and still private. xrdp and its session manager run, RDP listens on
+# loopback only, and no desktop port listens on the network. Use: ssh ... moks-lab@<linux-lab> run desktop
+set -uo pipefail
+failed=0
+check() { if "${@:2}"; then echo "ok: $1"; else echo "FAIL: $1"; failed=1; fi; }
+check "xrdp runs" systemctl is-active --quiet xrdp.service
+check "xrdp-sesman runs" systemctl is-active --quiet xrdp-sesman.service
+listeners="$(ss -Hltn | awk '{ print $4 }')"
+check "RDP listens on 127.0.0.1:3389" grep -qx '127.0.0.1:3389' <<< "$listeners"
+check "no RDP or VNC port on the network" \
+  bash -c '! grep -Ev "^(127\.[0-9.]+|\[::1\]):" <<< "$1" | grep -Eq ":(3389|3390|590[0-9])$"' _ "$listeners"
+(( failed == 0 )) && echo PASS || { echo FAIL; exit 1; }

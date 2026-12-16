@@ -346,6 +346,52 @@ Then open `https://linux-lab.jithendar.com`: Cloudflare asks for your email and 
 `web-install` installed. The tunnel, the Access app and the DNS record stay in Cloudflare until you delete them. To
 change the browser password, set a new `DESKTOP_WEB_PASSWORD_SHA256` and run `web-install` again.
 
+### moks-cms lab tests on linux-lab
+
+linux-lab is also where moks-cms runs lab tests, beside the desktop. moks-cms logs in over SSH as `moks-lab`, its own
+account (not root, not `jithendar`, password locked, no privileged groups). Role
+[`moks_lab`](../contabo-k3s/ansible/roles/moks_lab/README.md), playbook
+[`linux-lab-moks.yml`](../contabo-k3s/ansible/linux-lab-moks.yml), workflow actions `moks-lab-install`,
+`moks-lab-status` and `moks-lab-remove` (needs `confirm_uninstall` = `moks-lab-remove linux-lab`).
+
+Its one key can only run tests by name: `list` shows them, `run <name> [arg ...]` runs one and returns its output and
+exit code. No shell, no terminal, no port forwarding, and it works only from the addresses in `MOKS_LAB_ALLOWED_FROM`
+(the k3s nodes; pods leave the cluster with their node's address). SSH itself stays open as before, so the workflow and
+your own tunnel keep working; the desktop user, RDP and browser access are not changed.
+
+Setup, once:
+
+1. Make the key on your Mac:
+   `ssh-keygen -t ed25519 -N "" -C moks-lab -f ~/.ssh/moks-lab`
+2. In GitHub, environment `contabo-k3s`: variable `MOKS_LAB_SSH_PUBLIC_KEY` = the contents of `~/.ssh/moks-lab.pub`;
+   secret `MOKS_LAB_ALLOWED_FROM` = the k3s nodes' public IPv4 addresses, comma separated (from the Contabo panel);
+   secret `MOKS_LAB_SSH_PRIVATE_KEY` = the whole of `~/.ssh/moks-lab`:
+
+   ```bash
+   gh variable set MOKS_LAB_SSH_PUBLIC_KEY --env contabo-k3s --repo mrjithendar/k8s-deployments < ~/.ssh/moks-lab.pub
+   gh secret set MOKS_LAB_ALLOWED_FROM --env contabo-k3s --repo mrjithendar/k8s-deployments
+   gh secret set MOKS_LAB_SSH_PRIVATE_KEY --env contabo-k3s --repo mrjithendar/k8s-deployments < ~/.ssh/moks-lab
+   ```
+3. Run "Linux Lab - Desktop Management" with `moks-lab-install` (check mode on, then off). Its checks try the runner
+   as `moks-lab` and print linux-lab's host key fingerprint.
+4. Run "Lab secrets (contabo-k3s)". It writes Secret `linux-lab-ssh` in namespace `jithendar`: `id_ed25519`, `host`
+   and `known_hosts` (compare the fingerprint in its summary with step 3's).
+
+moks-cms mounts that Secret (mode 0400) and calls, for example:
+
+```bash
+ssh -i /etc/linux-lab/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes \
+  -o UserKnownHostsFile=/etc/linux-lab/known_hosts -o StrictHostKeyChecking=yes \
+  "moks-lab@$(cat /etc/linux-lab/host)" run smoke
+```
+
+Tests are executables in [`roles/moks_lab/files/tests/`](../contabo-k3s/ansible/roles/moks_lab/files/tests): add one
+there (lower-case name, prints its result, exits 0 on pass), merge, and run `moks-lab-install`; tests no longer in the
+folder are removed. They run as `moks-lab` in an empty working directory with a clean environment, at low priority,
+and are stopped after 30 minutes. Two come with it: `smoke` (the machine answers and has memory and disk) and
+`desktop` (xrdp runs and RDP is on loopback only). If moks-cms ever adds egress network policies, allow TCP 22 to
+linux-lab.
+
 ## Not covered
 
 Not tested before the first install: Windows App on a real Mac or iPhone, the linux-lab VPS itself, the developer tools (their vendors' key

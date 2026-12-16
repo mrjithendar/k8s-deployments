@@ -42,7 +42,7 @@ inventory server 192.0.2.2 192.0.2.3
 ansible-playbook -i "$work/hosts.yml" --syntax-check \
   prepare.yml drain-removed.yml load-balancer.yml edge.yml private-network.yml flannel-backend.yml k3s-rejoin.yml \
   verify.yml api-tunnel.yml admission-guard.yml server-ready.yml desktop.yml k3s.orchestration.site
-LINUX_LAB_HOST=192.0.2.50 ansible-playbook -i inventory/linux-lab.yml --syntax-check linux-lab.yml linux-lab-web.yml
+LINUX_LAB_HOST=192.0.2.50 ansible-playbook -i inventory/linux-lab.yml --syntax-check linux-lab.yml linux-lab-web.yml linux-lab-moks.yml
 
 play() { ansible-playbook -i "$work/hosts.yml" --limit this "$@"; }
 

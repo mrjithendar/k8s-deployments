@@ -1,7 +1,7 @@
 # linux_desktop
 
 Ubuntu GNOME, reached over private RDP, on one k3s worker that stays a production worker. Run only by
-`../../desktop.yml`, which pins the host to `jithendar-worker-3`, and that only by the manual workflow
+`../../desktop.yml`, which pins the host to `worker-3`, and that only by the manual workflow
 `.github/workflows/contabo-worker-desktop.yml`. How to use it, connect and recover: [docs/contabo-worker-desktop.md](../../../../docs/contabo-worker-desktop.md).
 
 ## Design

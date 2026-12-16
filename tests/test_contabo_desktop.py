@@ -24,7 +24,7 @@ GiB = 2**30
 
 def node(memory='12Gi', allocatable_memory='11Gi', cpu='6', allocatable_cpu='6', ready='True', **conditions):
     return {
-        'metadata': {'name': 'jithendar-worker-3', 'labels': {'kubernetes.io/hostname': 'jithendar-worker-3'}},
+        'metadata': {'name': 'worker-3', 'labels': {'kubernetes.io/hostname': 'worker-3'}},
         'spec': {},
         'status': {'conditions': [{'type': 'Ready', 'status': ready}]
                    + [{'type': t, 'status': s} for t, s in conditions.items()],
@@ -70,11 +70,11 @@ def test_node_summary_counts_requests_state_and_local_volumes():
     pvs = {'items': [
         {'metadata': {'name': 'pv-local'},
          'spec': {'nodeAffinity': {'required': {'nodeSelectorTerms': [{'matchExpressions': [
-             {'key': 'kubernetes.io/hostname', 'operator': 'In', 'values': ['jithendar-worker-3']}]}]}},
+             {'key': 'kubernetes.io/hostname', 'operator': 'In', 'values': ['worker-3']}]}]}},
                   'claimRef': {'namespace': 'apps', 'name': 'data-db-0'}, 'capacity': {'storage': '10Gi'}}},
         {'metadata': {'name': 'pv-elsewhere'},
          'spec': {'nodeAffinity': {'required': {'nodeSelectorTerms': [{'matchExpressions': [
-             {'key': 'kubernetes.io/hostname', 'operator': 'In', 'values': ['jithendar-worker-2']}]}]}}}},
+             {'key': 'kubernetes.io/hostname', 'operator': 'In', 'values': ['worker-2']}]}]}}}},
     ]}
     s = F.node_summary(node(MemoryPressure='False', DiskPressure='True'), pods, pvs)
     assert s['ready'] and s['pressure'] == ['DiskPressure']
@@ -187,11 +187,11 @@ def test_reservation_replacing_the_one_in_force_is_not_counted_twice():
 def test_playbook_targets_worker_3_alone():
     plays = yaml.safe_load((ANSIBLE / 'desktop.yml').read_text())
     assert plays[0]['hosts'] == 'localhost'
-    assert plays[0]['vars']['desktop_host'] == 'jithendar-worker-3'
-    assert plays[1]['hosts'] == 'agent:&jithendar-worker-3'
+    assert plays[0]['vars']['desktop_host'] == 'worker-3'
+    assert plays[1]['hosts'] == 'agent:&worker-3'
     assert plays[1]['roles'] == ['linux_desktop']
     guard = plays[1]['pre_tasks'][0]['ansible.builtin.assert']['that']
-    assert guard == "ansible_play_hosts_all == ['jithendar-worker-3']"
+    assert guard == "ansible_play_hosts_all == ['worker-3']"
 
 
 def test_rdp_is_private_by_default():
@@ -303,7 +303,7 @@ def test_workflow_inputs_have_safe_defaults_and_one_target():
     inputs = WORKFLOW[True]['workflow_dispatch']['inputs']
     assert inputs['action']['default'] == 'preflight'
     assert inputs['action']['options'] == DEFAULTS['linux_desktop_actions']
-    assert inputs['target']['options'] == ['jithendar-worker-3']
+    assert inputs['target']['options'] == ['worker-3']
     assert inputs['check_mode']['default'] is True
     assert inputs['install_developer_tools']['default'] is False
     assert inputs['allow_k3s_agent_restart']['default'] is False
@@ -350,3 +350,9 @@ def test_workflow_filters_every_playbook_output_and_cleans_up():
 def test_check_mode_adds_check_and_diff():
     run = next(s for s in JOB['steps'] if s.get('name', '').startswith('${{ inputs.action }}'))['run']
     assert 'if [[ "$CHECK_MODE" == true ]]; then args+=(--check --diff); fi' in run
+
+
+def test_summary_skips_missing_reports():
+    """A run that stops early has no reports: the summary must not fail on a missing file."""
+    steps = {step['name']: step for step in WORKFLOW['jobs']['desktop']['steps'] if 'name' in step}
+    assert '[[ -f "$report" ]] || continue' in steps['Summary']['run']

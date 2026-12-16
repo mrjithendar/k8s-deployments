@@ -1,6 +1,7 @@
 # GNOME desktop on Contabo K3s worker 3
 
-A private Ubuntu GNOME desktop on `jithendar-worker-3` (Contabo Cloud VPS 6 NVMe: 6 vCPU, 12 GB, Ubuntu 24.04), which
+A private Ubuntu GNOME desktop on worker 3, node name `worker-3` (`jithendar-worker-3` in the Contabo control panel,
+which shows `<cluster>-<node name>`; Contabo Cloud VPS 6 NVMe: 6 vCPU, 12 GB, Ubuntu 24.04), which
 stays a production k3s worker. The desktop is reached with RDP through an SSH tunnel; nothing new listens on the
 internet and the firewall is not changed.
 
@@ -14,7 +15,7 @@ internet and the firewall is not changed.
 ## Architecture
 
 ```
- Mac / iPhone (Windows App)                      jithendar-worker-3
+ Mac / iPhone (Windows App)                      worker-3
  ─────────────────────────                       ─────────────────────────────────────────────────────────
  RDP to localhost:13389 ──► ssh -L 13389:127.0.0.1:3389 ──► sshd :22 (key only, forward to 127.0.0.1:3389 only)
                                                                │
@@ -26,7 +27,7 @@ internet and the firewall is not changed.
 ```
 
 - Only the workflow runs the playbook. It reads the cluster's Terraform state for the inventory (read only: no plan,
-  no apply, no reconcile) and stops unless the inventory has `jithendar-worker-3` as exactly one k3s agent that is
+  no apply, no reconcile) and stops unless the inventory has `worker-3` as exactly one k3s agent that is
   not a server or the load balancer. The playbook checks the same again.
 - It shares the queue `terraform-contabo-k3s` with the cluster workflow, so it never runs while the cluster is
   reconciled.
@@ -96,7 +97,7 @@ Run from Actions → "Contabo K3s - Worker Desktop Management" → Run workflow.
 | `restart-rdp` | Yes | Restarts xrdp; connected clients drop and can reconnect. |
 | `apply-resource-reservations` | Yes | Needs `allow_k3s_agent_restart`. See Resources. |
 | `rotate-password` | Yes | Sets the password from `DESKTOP_PASSWORD_HASH`. |
-| `uninstall` | Yes | Needs `confirm_uninstall` set to `uninstall jithendar-worker-3`. See Rollback. |
+| `uninstall` | Yes | Needs `confirm_uninstall` set to `uninstall worker-3`. See Rollback. |
 
 `check_mode` (ticked by default) runs any action with `--check --diff`: nothing changes. Untick it to act. The
 summary of every run holds the reports; node addresses are masked because the repository's logs are public.
@@ -198,7 +199,7 @@ The hash never appears in logs (`no_log`), and only the actions that need it rec
 
 ## Rollback and uninstall
 
-Run `uninstall` with `confirm_uninstall` = `uninstall jithendar-worker-3` (dry run first with `check_mode`). If the
+Run `uninstall` with `confirm_uninstall` = `uninstall worker-3` (dry run first with `check_mode`). If the
 kubelet reservation is in place, also tick `allow_k3s_agent_restart`; without it the uninstall stops and changes
 nothing.
 
@@ -224,7 +225,7 @@ MOKS Lab automation. It gets no Kubernetes access.
 Nothing is added to the monitoring stack. Suggestions, using the Prometheus and Grafana already in the cluster:
 
 - A Grafana panel of
-  `container_memory_working_set_bytes{job="kubernetes-cadvisor",node="jithendar-worker-3",id=~"/user.slice/user-.*"}`
+  `container_memory_working_set_bytes{job="kubernetes-cadvisor",node="worker-3",id=~"/user.slice/user-.*"}`
   (the series the preflight reads, for the desktop's slice) next to the pods' memory on the node, to see how close
   the desktop runs to its 5G cap.
 - An alert when the node reports MemoryPressure (for example `kube_node_status_condition` where kube-state-metrics

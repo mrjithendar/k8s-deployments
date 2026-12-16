@@ -6,7 +6,7 @@
   hosts: localhost
   gather_facts: false
   vars:
-    desktop_host: jithendar-worker-3
+    desktop_host: worker-3  # its node name; the Contabo panel shows it as jithendar-worker-3
   tasks:
     - name: Exactly one k3s agent with this name, and not a server or load balancer
       ansible.builtin.assert:
@@ -22,15 +22,15 @@
         quiet: true
 
 - name: Worker desktop
-  hosts: "agent:&jithendar-worker-3"
+  hosts: "agent:&worker-3"
   become: true
   gather_facts: false
   any_errors_fatal: true
   pre_tasks:
     - name: Run on this one host only
       ansible.builtin.assert:
-        that: ansible_play_hosts_all == ['jithendar-worker-3']
-        fail_msg: "This play must run on jithendar-worker-3 alone, not {{ ansible_play_hosts_all | length }} host(s)."
+        that: ansible_play_hosts_all == ['worker-3']
+        fail_msg: "This play must run on worker-3 alone, not {{ ansible_play_hosts_all | length }} host(s)."
         quiet: true
       run_once: true  # noqa: run-once[task]
   roles:

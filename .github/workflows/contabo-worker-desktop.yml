@@ -1,12 +1,13 @@
 name: Contabo K3s - Worker Desktop Management
 
-# Ubuntu GNOME over private RDP on jithendar-worker-3, which stays a k3s worker: contabo-k3s/ansible/desktop.yml and
+# Ubuntu GNOME over private RDP on worker-3 ("jithendar-worker-3" in the Contabo panel: the panel shows
+# <cluster>-<node name>; the inventory and Kubernetes use the node name), which stays a k3s worker: contabo-k3s/ansible/desktop.yml and
 # its role roles/linux_desktop. Started by hand only. docs/contabo-worker-desktop.md says what each action does and how
 # to connect. It never provisions, reconciles or applies Terraform: the cluster's state is only read, for the inventory.
 #
 # Actions: preflight (read only, the default) | install | configure | status (read only) | verify | restart-rdp |
 # apply-resource-reservations (restarts k3s-agent: needs allow_k3s_agent_restart) | rotate-password |
-# uninstall (needs confirm_uninstall = "uninstall jithendar-worker-3"). check_mode (on by default) runs the playbook
+# uninstall (needs confirm_uninstall = "uninstall worker-3"). check_mode (on by default) runs the playbook
 # with --check: nothing on the node changes.
 #
 # From the GitHub environment "contabo-k3s" (master only), as create-contabo-k3s.yml has it: SSH_PRIVATE_KEY and the
@@ -34,11 +35,11 @@ on:
           - rotate-password
           - uninstall
       target:
-        description: The worker (the only one this workflow manages)
+        description: The worker by its node name (jithendar-worker-3 in the Contabo panel), the only one this workflow manages
         type: choice
-        default: jithendar-worker-3
+        default: worker-3
         options:
-          - jithendar-worker-3
+          - worker-3
       check_mode:
         description: Check mode (--check --diff), no change on the node
         type: boolean
@@ -52,7 +53,7 @@ on:
         type: boolean
         default: false
       confirm_uninstall:
-        description: For uninstall, type "uninstall jithendar-worker-3"
+        description: For uninstall, type "uninstall worker-3"
         type: string
         default: ''
 
@@ -93,7 +94,7 @@ jobs:
       - name: Check the inputs
         run: |
           set -euo pipefail
-          [[ "$TARGET" == jithendar-worker-3 ]] || { echo "::error::This workflow only manages jithendar-worker-3."; exit 1; }
+          [[ "$TARGET" == worker-3 ]] || { echo "::error::This workflow only manages worker-3."; exit 1; }
           if [[ "$ACTION" == uninstall && "$CONFIRM_UNINSTALL" != "uninstall $TARGET" && "$CHECK_MODE" != true ]]; then
             echo "::error::uninstall needs confirm_uninstall set to: uninstall $TARGET"; exit 1
           fi
@@ -127,7 +128,8 @@ jobs:
           elsewhere="$(jq -r --arg t "$TARGET" '[(.server.hosts // []), (.lb.hosts // []) | .[] | select(. == $t)] | length' <<<"$inventory")"
           servers="$(jq -r '.server.hosts // [] | length' <<<"$inventory")"
           [[ "$agents" == 1 && "$elsewhere" == 0 && "$servers" -ge 1 ]] || {
-            echo "::error::The inventory must have $TARGET as exactly one k3s agent, and a control-plane node (agents: $agents, other groups: $elsewhere, servers: $servers)."
+            names="$(jq -r '[.agent.hosts // [] | .[]] | join(", ")' <<<"$inventory")"
+            echo "::error::The inventory must have $TARGET as exactly one k3s agent, and a control-plane node (agents named $TARGET: $agents, other groups: $elsewhere, servers: $servers; agents in the inventory: ${names:-none})."
             exit 1
           }
           ansible-playbook -i terraform_provider.yml desktop.yml --limit "$TARGET" --list-hosts 2>&1 | sed -u -E "$REDACT"
@@ -179,6 +181,7 @@ jobs:
           {
             echo "## $ACTION on $TARGET$([[ "$CHECK_MODE" == true ]] && echo ' (check mode)')"
             for report in "$DESKTOP_REPORT_DIR"/{preflight,status,reservations,uninstall,health}.md; do
+              [[ -f "$report" ]] || continue  # brace expansion names files that may not exist
               sed -E "$REDACT" "$report"; echo
             done
             if [[ -s "$DESKTOP_REPORT_DIR/session.md" ]]; then

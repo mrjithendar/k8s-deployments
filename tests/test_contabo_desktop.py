@@ -783,9 +783,21 @@ def test_rdp_role_leaves_ufw_and_other_rules_alone():
 def test_rdp_action_gets_only_the_allow_list_and_no_diff():
     step = rdp_step()
     assert step['env'] == {'LINUX_LAB_HOST': '${{ secrets.LINUX_LAB_HOST }}',
-                           'LINUX_LAB_RDP_ALLOWED_FROM': '${{ vars.LINUX_LAB_RDP_ALLOWED_FROM }}'}
+                           'LINUX_LAB_RDP_ALLOWED_FROM': '${{ secrets.LINUX_LAB_RDP_ALLOWED_FROM }}'}
     assert 'linux-lab-rdp.yml --limit "$TARGET"' in step['run'] and '--diff' not in step['run']
     assert 'sed -u -E "$REDACT"' in step['run']
+
+
+def test_rdp_allow_list_is_a_secret_never_a_variable_value():
+    # A variable's value is printed in each step's env block of the public log; a secret's is masked.
+    workflow = (Path(__file__).parents[1] / '.github/workflows/linux-lab-desktop.yml').read_text()
+    assert '${{ vars.LINUX_LAB_RDP_ALLOWED_FROM }}' not in workflow
+    assert workflow.count('${{ secrets.LINUX_LAB_RDP_ALLOWED_FROM }}') == 2
+    steps = yaml.safe_load(workflow)['jobs']['desktop']['steps']
+    check = next(s for s in steps if s.get('name') == 'Check the inputs')
+    assert check['env'] == {'RDP_LIST_SECRET_SET': "${{ secrets.LINUX_LAB_RDP_ALLOWED_FROM != '' }}",
+                            'RDP_LIST_VARIABLE_SET': "${{ vars.LINUX_LAB_RDP_ALLOWED_FROM != '' }}"}
+    assert '"$RDP_LIST_VARIABLE_SET" == true && "$RDP_LIST_SECRET_SET" != true' in check['run']
 
 
 def test_desktop_checks_accept_the_allow_list_socket_only_on_linux_lab():

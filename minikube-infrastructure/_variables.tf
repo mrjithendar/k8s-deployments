@@ -107,6 +107,12 @@ variable "ubuntu_desktop_rdp_allowed_cidrs" {
   nullable    = false
 }
 
+variable "ubuntu_desktop_image_digest" {
+  description = "Tests only. null: the digest in deploy/minikube/ubuntu-desktop/values.yaml decides whether the desktop is installed (ubuntu-desktop.tf)."
+  type        = string
+  default     = null
+}
+
 variable "helm_timeout" {
   description = "Seconds Helm waits for each release to become ready."
   type        = number

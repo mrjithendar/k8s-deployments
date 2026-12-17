@@ -28,6 +28,7 @@ variables {
   github_runners_app_installation_id = "2"
   github_runners_app_private_key     = "-----BEGIN RSA PRIVATE KEY-----"
   ubuntu_desktop_rdp_allowed_cidrs   = ["192.0.2.10", "198.51.100.0/24"]
+  ubuntu_desktop_image_digest        = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 }
 
 run "ubuntu_desktop_off_by_default" {
@@ -91,6 +92,18 @@ run "ubuntu_desktop_with_the_owners_numbers" {
   assert {
     condition     = can(yamldecode(helm_release.ubuntu_desktop[0].values[0]).chartChecksum)
     error_message = "A template edit re-plans the release (chart_checksum)."
+  }
+}
+
+run "ubuntu_desktop_waits_for_its_image" {
+  command = plan
+  variables {
+    ubuntu_desktop              = { cpu_request = "1", memory_request = "1Gi", cpu_limit = "2", memory_limit = "2Gi", priority = 100, node = "worker-4" }
+    ubuntu_desktop_image_digest = ""
+  }
+  assert {
+    condition     = length(helm_release.ubuntu_desktop) == 0 && length(kubernetes_namespace_v1.ubuntu_desktop) == 1
+    error_message = "Without an image digest the release must wait (the chart refuses to render) while the namespace exists for the password."
   }
 }
 

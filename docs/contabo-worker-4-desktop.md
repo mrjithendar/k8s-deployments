@@ -16,7 +16,7 @@ and administration). Follow-ups that are not in this chart yet are recorded ther
 | Image, built, tested and scanned in CI, pushed to `ghcr.io/mrjithendar/ubuntu-desktop` | `deploy/minikube/ubuntu-desktop/image`, `.github/workflows/build-ubuntu-desktop-image.yml` |
 | Image tests (FreeRDP under Xvfb) | `deploy/minikube/ubuntu-desktop/tests/image-test.sh` |
 | Release, namespace, sizes, node, allow-list | `minikube-infrastructure/ubuntu-desktop.tf`, `var.ubuntu_desktop` in `minikube-infrastructure/vars/contabo-k3s.tfvars` |
-| Who may connect directly | GitHub secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` (environment `contabo-k3s`), never in Git |
+| Who may connect directly | GitHub secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` (environment `contabo-k3s`), else the IPv4 entries of `ADMIN_CIDRS`; never in Git |
 | Password | Contabo secret, copied into Secret `ubuntu-desktop/ubuntu-desktop-password` by **Ubuntu Desktop - Management** |
 | Operations | `.github/workflows/ubuntu-desktop-management.yml`, which runs `deploy/minikube/ubuntu-desktop/desktop-ctl.sh` |
 | Alerts | group `ubuntu-desktop` in `deploy/minikube/observability/prometheus/files/alerts.yml` |
@@ -91,12 +91,14 @@ kept on its volume. Clients that require Network Level Authentication (CredSSP) 
 - **Port-forward (the default, from anywhere with kubectl access):**
   `kubectl -n ubuntu-desktop port-forward pod/ubuntu-desktop-0 3389:3389`, then RDP to `localhost:3389`. User
   `desktop`, with the password from the Contabo secret.
-- **Direct RDP at `rdp.jithendar.com:3389` (off by default):** set GitHub secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS`
-  in environment `contabo-k3s` to a JSON list of IPv4 addresses or networks, /16 or narrower (for example
-  `["203.0.113.4", "198.51.100.0/24"]`), and run **Create Contabo k3s** with scope cluster and infrastructure (the DNS
+- **Direct RDP at `rdp.jithendar.com:3389`:** open to the IPv4 entries of `ADMIN_CIDRS` (the addresses allowed to
+  the Kubernetes API, /16 or narrower), or, when it is set, to GitHub secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` in
+  environment `contabo-k3s` instead: a JSON list of IPv4 addresses or networks, /16 or narrower (for example
+  `["203.0.113.4", "198.51.100.0/24"]`). Run **Create Contabo k3s** with scope cluster and infrastructure (the DNS
   record and the firewall are in the cluster stage, the route in the infrastructure stage). Then point the RDP client
-  at `rdp.jithendar.com` (port 3389, the default). An empty or unset secret removes the gateway's listener, route
-  and Service.
+  at `rdp.jithendar.com` (port 3389, the default). The run's Check settings step says how many entries it used and
+  from where. With none, the gateway has no listener, route or Service, and the client's session ends at once
+  (Windows App: error 0x4).
 
 The allow-list is personal, so it lives only in the secret, Terraform's state and a Helm release Secret. The Terraform
 variable is sensitive, so plans and logs show it as hidden, and Terraform's checks name the secret without printing its
@@ -205,8 +207,8 @@ desktop raises no alert: status says why it is not running.
 3. Make the package public once: GitHub, your profile, Packages, `ubuntu-desktop`, Package settings, Change
    visibility. worker-4 pulls it without credentials, like the other `ghcr.io/mrjithendar` images.
 4. Merge the digest pull request.
-5. Optional, for RDP at `rdp.jithendar.com`: set secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` (above). Without it, use
-   port-forward.
+5. Optional, for RDP at `rdp.jithendar.com` from addresses other than those in `ADMIN_CIDRS`: set secret
+   `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` (above).
 6. Run **Create Contabo k3s** with scope "infrastructure only". It makes namespace `ubuntu-desktop` and the release.
    The check after it reports "installed, not running" until step 7.
 7. Run **Ubuntu Desktop - Management** with `set-password`, then with `verify`.
@@ -225,8 +227,9 @@ ubuntu-desktop`, `kubectl delete pv <name>`, then remove the folder under `/var/
 - **CreateContainerConfigError:** no password Secret. Run `set-password`.
 - **Memory alerts:** close browser tabs or apps. At 4Gi the kernel kills the largest program, and unsaved work in it is
   lost.
-- **RDP refused:** use a TLS client (FreeRDP `/sec:tls`), and check that your address is in the allow-list, or use
-  port-forward.
+- **RDP refused, or the session ends at once (Windows App error 0x4):** check that your address is in the allow-list
+  (the infrastructure run's Check settings step prints how many entries it used), and use a TLS client (FreeRDP
+  `/sec:tls`), or use port-forward.
 - **A drain or a new image:** the pod gets SIGTERM. The session's programs get 10 seconds to save, then open sessions
   end. It starts again on worker-4.
 

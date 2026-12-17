@@ -64,7 +64,7 @@ redis_replicas = 3
 # The Ubuntu desktop over RDP on worker-4 (ubuntu-desktop.tf, docs/contabo-worker-4-desktop.md). The owner's numbers
 # (Dec 17): idles near its requests, bursts to its limits. Priority 0 like every other pod here, and it never preempts
 # (its PriorityClass has preemptionPolicy Never). shm_size is part of memory_limit. Who may connect directly is not
-# here: GitHub secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS.
+# here: GitHub secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS, else the IPv4 entries of ADMIN_CIDRS.
 ubuntu_desktop = {
   cpu_request    = "500m"
   memory_request = "1Gi"

@@ -100,7 +100,7 @@ variable "ubuntu_desktop" {
 }
 
 variable "ubuntu_desktop_rdp_allowed_cidrs" {
-  description = "IPv4 addresses or networks (/16 or narrower) allowed to the desktop's RDP port directly (ubuntu-desktop.tf). Personal, so never in Git: create-contabo-k3s.yml passes GitHub secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS (a JSON list). Empty: no direct RDP, kubectl port-forward only."
+  description = "IPv4 addresses or networks (/16 or narrower) allowed to the desktop's RDP port directly (ubuntu-desktop.tf). Personal, so never in Git: create-contabo-k3s.yml passes GitHub secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS (a JSON list), else the IPv4 entries of ADMIN_CIDRS. Empty: no direct RDP, kubectl port-forward only."
   type        = list(string)
   default     = []
   sensitive   = true

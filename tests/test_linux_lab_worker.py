@@ -385,3 +385,13 @@ def test_restart_restarts_once_and_changes_nothing_else():
     for name in ('Join or upgrade the k3s agent', 'Private network card and address (network)'):
         task = next(t for t in all_tasks() if t.get('name') == name)
         assert "'restart'" not in str(task['when'])
+
+
+def test_network_reads_the_card_from_the_look_that_ran():
+    # A skipped task overwrites its register: the network action failed on 2026-12-17 when the card already had its
+    # address and the restart block (with its second look) was skipped.
+    play = (ANSIBLE / 'linux-lab-worker.yml').read_text()
+    assert play.count('register: lab_card\n') == 1
+    assert 'register: lab_card_again' in play
+    assert '(lab_card.stdout | from_json).has_ip' not in play
+    assert 'lab_card_now.nic' in play

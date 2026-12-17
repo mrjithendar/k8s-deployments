@@ -485,11 +485,18 @@
               failed_when: lab_boot_after.stdout == lab_boot_before.stdout
             - name: Look for the card again
               ansible.builtin.shell: "{{ lab_find_card }}"
-              register: lab_card
+              register: lab_card_again
               changed_when: false
-              until: (lab_card.stdout | from_json).nic != '' or (lab_card.stdout | from_json).has_ip == 'yes'
+              until: >-
+                (lab_card_again.stdout | from_json).nic != '' or (lab_card_again.stdout | from_json).has_ip == 'yes'
               retries: 6
               delay: 10
+
+        # A skipped task still overwrites its register, so the card is read from whichever look ran last.
+        - name: The card as it is now
+          ansible.builtin.set_fact:
+            lab_card_now: >-
+              {{ (lab_card_again.stdout | from_json) if (lab_card_again.stdout | default('')) else lab_card_info }}
 
         - name: Give the card its address
           ansible.builtin.copy:
@@ -500,10 +507,10 @@
               network:
                 version: 2
                 ethernets:
-                  {{ (lab_card.stdout | from_json).nic }}:
+                  {{ lab_card_now.nic }}:
                     dhcp4: false
                     addresses: [{{ lab_private_ip }}/{{ lab_private_prefix }}]
-          when: (lab_card.stdout | from_json).has_ip == 'no' and (lab_card.stdout | from_json).nic != ''
+          when: lab_card_now.has_ip == 'no' and lab_card_now.nic != ''
           register: lab_netplan_write
 
         - name: Apply the network configuration

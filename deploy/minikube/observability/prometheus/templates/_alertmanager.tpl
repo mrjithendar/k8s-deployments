@@ -10,6 +10,10 @@ route:
     # Informational rules stay in Prometheus → Alerts only.
     - receiver: discard
       matchers: ['severity="info"']
+    # Agent SLO alerts (moks-cms D-412, KAN-207): one notification per SLO and state change, plus the recovery notice.
+    - receiver: site
+      matchers: ['slo=~".+"']
+      group_by: [alertname, slo]
     # Events the site's web worker already emails itself (moks-cms D-357, D-396): no second email.
     - receiver: discard
       matchers: ['delivered_by="web-worker"']

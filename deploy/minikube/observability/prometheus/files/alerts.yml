@@ -795,3 +795,275 @@ groups:
         description: Check Admin → System status (Cache bus), the site logs (event cache_bus_subscriber), Secret jithendar/redis-site-cachebus-credentials, NetworkPolicy jithendar-com-cache-bus (pod port
           6380) and the Valkey pods in namespace redis.
         runbook_url: https://github.com/moks-tech/moks-cms/blob/master/docs/redis-site-cachebus.md#troubleshooting
+  - name: jithendar-com-agent-slo-records
+    rules:
+    - record: slo:sli_error:ratio_rate1h
+      expr: 1 - ((sum(increase(seo_flow_runs_total{job="seo-agent", flow=~"find_content_topics_flow|validate_calendar_topic_flow|schedule_topic_flow|draft_topic_flow|new_article_flow|optimize_article_flow|add_images_to_draft_flow|publish_flow",
+        status="succeeded"}[1h])) or vector(0)) / (sum(increase(seo_flow_runs_total{job="seo-agent", flow=~"find_content_topics_flow|validate_calendar_topic_flow|schedule_topic_flow|draft_topic_flow|new_article_flow|optimize_article_flow|add_images_to_draft_flow|publish_flow",
+        status=~"succeeded|failed|timed_out"}[1h])) > 0))
+      labels:
+        slo: flow_success
+        sli_version: '1'
+    - record: slo:sli_samples:count1h
+      expr: sum(increase(seo_flow_runs_total{job="seo-agent", flow=~"find_content_topics_flow|validate_calendar_topic_flow|schedule_topic_flow|draft_topic_flow|new_article_flow|optimize_article_flow|add_images_to_draft_flow|publish_flow",
+        status=~"succeeded|failed|timed_out"}[1h])) or vector(0)
+      labels:
+        slo: flow_success
+        sli_version: '1'
+    - record: slo:sli_error:ratio_rate6h
+      expr: 1 - ((sum(increase(seo_flow_runs_total{job="seo-agent", flow=~"find_content_topics_flow|validate_calendar_topic_flow|schedule_topic_flow|draft_topic_flow|new_article_flow|optimize_article_flow|add_images_to_draft_flow|publish_flow",
+        status="succeeded"}[6h])) or vector(0)) / (sum(increase(seo_flow_runs_total{job="seo-agent", flow=~"find_content_topics_flow|validate_calendar_topic_flow|schedule_topic_flow|draft_topic_flow|new_article_flow|optimize_article_flow|add_images_to_draft_flow|publish_flow",
+        status=~"succeeded|failed|timed_out"}[6h])) > 0))
+      labels:
+        slo: flow_success
+        sli_version: '1'
+    - record: slo:sli_samples:count6h
+      expr: sum(increase(seo_flow_runs_total{job="seo-agent", flow=~"find_content_topics_flow|validate_calendar_topic_flow|schedule_topic_flow|draft_topic_flow|new_article_flow|optimize_article_flow|add_images_to_draft_flow|publish_flow",
+        status=~"succeeded|failed|timed_out"}[6h])) or vector(0)
+      labels:
+        slo: flow_success
+        sli_version: '1'
+    - record: slo:sli_error:ratio_rate3d
+      expr: 1 - ((sum(increase(seo_flow_runs_total{job="seo-agent", flow=~"find_content_topics_flow|validate_calendar_topic_flow|schedule_topic_flow|draft_topic_flow|new_article_flow|optimize_article_flow|add_images_to_draft_flow|publish_flow",
+        status="succeeded"}[3d])) or vector(0)) / (sum(increase(seo_flow_runs_total{job="seo-agent", flow=~"find_content_topics_flow|validate_calendar_topic_flow|schedule_topic_flow|draft_topic_flow|new_article_flow|optimize_article_flow|add_images_to_draft_flow|publish_flow",
+        status=~"succeeded|failed|timed_out"}[3d])) > 0))
+      labels:
+        slo: flow_success
+        sli_version: '1'
+    - record: slo:sli_samples:count3d
+      expr: sum(increase(seo_flow_runs_total{job="seo-agent", flow=~"find_content_topics_flow|validate_calendar_topic_flow|schedule_topic_flow|draft_topic_flow|new_article_flow|optimize_article_flow|add_images_to_draft_flow|publish_flow",
+        status=~"succeeded|failed|timed_out"}[3d])) or vector(0)
+      labels:
+        slo: flow_success
+        sli_version: '1'
+    - record: slo:sli_error:ratio_rate30d
+      expr: 1 - ((sum(increase(seo_flow_runs_total{job="seo-agent", flow=~"find_content_topics_flow|validate_calendar_topic_flow|schedule_topic_flow|draft_topic_flow|new_article_flow|optimize_article_flow|add_images_to_draft_flow|publish_flow",
+        status="succeeded"}[30d])) or vector(0)) / (sum(increase(seo_flow_runs_total{job="seo-agent", flow=~"find_content_topics_flow|validate_calendar_topic_flow|schedule_topic_flow|draft_topic_flow|new_article_flow|optimize_article_flow|add_images_to_draft_flow|publish_flow",
+        status=~"succeeded|failed|timed_out"}[30d])) > 0))
+      labels:
+        slo: flow_success
+        sli_version: '1'
+    - record: slo:sli_samples:count30d
+      expr: sum(increase(seo_flow_runs_total{job="seo-agent", flow=~"find_content_topics_flow|validate_calendar_topic_flow|schedule_topic_flow|draft_topic_flow|new_article_flow|optimize_article_flow|add_images_to_draft_flow|publish_flow",
+        status=~"succeeded|failed|timed_out"}[30d])) or vector(0)
+      labels:
+        slo: flow_success
+        sli_version: '1'
+    - record: slo:sli_value:5m
+      expr: max(max_over_time(moks_editorial_oldest_item_seconds{job="jithendar-com", state=~"article_research|article_drafted|images_generated"}[5m]))
+      labels:
+        slo: queue_age
+        sli_version: '1'
+    - record: slo:sli_samples:count5m
+      expr: count(max_over_time(moks_editorial_oldest_item_seconds{job="jithendar-com", state=~"article_research|article_drafted|images_generated"}[5m])) or vector(0)
+      labels:
+        slo: queue_age
+        sli_version: '1'
+    - record: slo:sli_value:1h
+      expr: histogram_quantile(0.95, sum by (le) (rate(seo_flow_step_duration_seconds_bucket{job="seo-agent", flow=~"draft_topic_flow|new_article_flow|optimize_article_flow|add_images_to_draft_flow"}[1h])))
+      labels:
+        slo: stage_latency_p95
+        sli_version: '1'
+    - record: slo:sli_samples:count1h
+      expr: sum(increase(seo_flow_step_duration_seconds_count{job="seo-agent", flow=~"draft_topic_flow|new_article_flow|optimize_article_flow|add_images_to_draft_flow"}[1h])) or vector(0)
+      labels:
+        slo: stage_latency_p95
+        sli_version: '1'
+    - record: slo:sli_value:7d
+      expr: sum(increase(seo_llm_cost_usd_total{job="seo-agent", purpose!~"ask_grade|ask_answer|report"}[7d])) / (sum(increase(moks_editorial_publications_total{job="jithendar-com", outcome="published"}[7d]))
+        > 0)
+      labels:
+        slo: cost_per_published_draft
+        sli_version: '1'
+    - record: slo:sli_samples:count7d
+      expr: sum(increase(moks_editorial_publications_total{job="jithendar-com", outcome="published"}[7d])) or vector(0)
+      labels:
+        slo: cost_per_published_draft
+        sli_version: '1'
+    - record: slo:sli_error:ratio_rate1h
+      expr: 1 - ((sum(increase(seo_lab_evidence_total{job="seo-agent", result="signed"}[1h])) or vector(0)) / (sum(increase(seo_lab_evidence_total{job="seo-agent", result=~"signed|rejected"}[1h])) > 0))
+      labels:
+        slo: evidence_coverage
+        sli_version: '1'
+    - record: slo:sli_samples:count1h
+      expr: sum(increase(seo_lab_evidence_total{job="seo-agent", result=~"signed|rejected"}[1h])) or vector(0)
+      labels:
+        slo: evidence_coverage
+        sli_version: '1'
+    - record: slo:sli_error:ratio_rate6h
+      expr: 1 - ((sum(increase(seo_lab_evidence_total{job="seo-agent", result="signed"}[6h])) or vector(0)) / (sum(increase(seo_lab_evidence_total{job="seo-agent", result=~"signed|rejected"}[6h])) > 0))
+      labels:
+        slo: evidence_coverage
+        sli_version: '1'
+    - record: slo:sli_samples:count6h
+      expr: sum(increase(seo_lab_evidence_total{job="seo-agent", result=~"signed|rejected"}[6h])) or vector(0)
+      labels:
+        slo: evidence_coverage
+        sli_version: '1'
+    - record: slo:sli_error:ratio_rate3d
+      expr: 1 - ((sum(increase(seo_lab_evidence_total{job="seo-agent", result="signed"}[3d])) or vector(0)) / (sum(increase(seo_lab_evidence_total{job="seo-agent", result=~"signed|rejected"}[3d])) > 0))
+      labels:
+        slo: evidence_coverage
+        sli_version: '1'
+    - record: slo:sli_samples:count3d
+      expr: sum(increase(seo_lab_evidence_total{job="seo-agent", result=~"signed|rejected"}[3d])) or vector(0)
+      labels:
+        slo: evidence_coverage
+        sli_version: '1'
+    - record: slo:sli_error:ratio_rate30d
+      expr: 1 - ((sum(increase(seo_lab_evidence_total{job="seo-agent", result="signed"}[30d])) or vector(0)) / (sum(increase(seo_lab_evidence_total{job="seo-agent", result=~"signed|rejected"}[30d])) > 0))
+      labels:
+        slo: evidence_coverage
+        sli_version: '1'
+    - record: slo:sli_samples:count30d
+      expr: sum(increase(seo_lab_evidence_total{job="seo-agent", result=~"signed|rejected"}[30d])) or vector(0)
+      labels:
+        slo: evidence_coverage
+        sli_version: '1'
+  - name: jithendar-com-agent-slo
+    rules:
+    - alert: AgentSloFlowSuccessFastBurn
+      expr: 'slo:sli_error:ratio_rate6h{slo="flow_success"} > 0.3
+
+        and slo:sli_error:ratio_rate1h{slo="flow_success"} > 0.3
+
+        and slo:sli_samples:count6h{slo="flow_success"} >= 3
+
+        '
+      for: 15m
+      labels:
+        severity: warning
+        slo: flow_success
+      annotations:
+        summary: 'Agent flow success rate: {{ $value | humanizePercentage }} of ended work failed over 6h, 6x the error budget (5%) the SLO allows'
+        description: 'Agent flow success rate (SLI flow_success v1, owner: site owner). Proposed SLO >= 95% over 30d. Formula, window and exclusions: docs/slo/agent-slos.yml (spec 2026-12-17.1).'
+        recovery: 'Resolved: over 1h the error ratio is back under 30% (or fewer than 3 ended in 6h). Check the runbook''s follow-up before closing.'
+        runbook_url: https://github.com/moks-tech/moks-cms/blob/master/docs/slo/RUNBOOK.md#flow-success
+    - alert: AgentSloFlowSuccessSlowBurn
+      expr: '(
+
+        slo:sli_error:ratio_rate3d{slo="flow_success"} > 0.05
+
+        and slo:sli_error:ratio_rate6h{slo="flow_success"} > 0.05
+
+        and slo:sli_samples:count3d{slo="flow_success"} >= 3
+
+        )
+
+        unless
+
+        (
+
+        slo:sli_error:ratio_rate6h{slo="flow_success"} > 0.3
+
+        and slo:sli_error:ratio_rate1h{slo="flow_success"} > 0.3
+
+        and slo:sli_samples:count6h{slo="flow_success"} >= 3
+
+        )
+
+        '
+      for: 1h
+      labels:
+        severity: info
+        slo: flow_success
+      annotations:
+        summary: 'Agent flow success rate: {{ $value | humanizePercentage }} of ended work failed over 3d, 1x the error budget (5%) the SLO allows'
+        description: 'Agent flow success rate (SLI flow_success v1, owner: site owner). Proposed SLO >= 95% over 30d. Formula, window and exclusions: docs/slo/agent-slos.yml (spec 2026-12-17.1).'
+        recovery: 'Resolved: over 6h the error ratio is back under 5% (or fewer than 3 ended in 3d). Check the runbook''s follow-up before closing.'
+        runbook_url: https://github.com/moks-tech/moks-cms/blob/master/docs/slo/RUNBOOK.md#flow-success
+    - alert: AgentSloQueueAgeHigh
+      expr: 'slo:sli_value:5m{slo="queue_age"} > 21600
+
+        and slo:sli_samples:count5m{slo="queue_age"} >= 1
+
+        '
+      for: 30m
+      labels:
+        severity: warning
+        slo: queue_age
+      annotations:
+        summary: Oldest item waiting in an agent stage is {{ $value | humanizeDuration }} over 5m, past the proposed SLO of 21600 s
+        description: 'Oldest item waiting in an agent stage (SLI queue_age v1, owner: site owner). Proposed SLO <= 21600 s over 5m. Formula, window and exclusions: docs/slo/agent-slos.yml (spec 2026-12-17.1).'
+        recovery: 'Resolved: Oldest item waiting in an agent stage is back within 21600 s (or there is no data in the window: unknown, not a pass).'
+        runbook_url: https://github.com/moks-tech/moks-cms/blob/master/docs/slo/RUNBOOK.md#queue-age
+    - alert: AgentSloStageLatencyP95High
+      expr: 'slo:sli_value:1h{slo="stage_latency_p95"} > 600
+
+        and slo:sli_samples:count1h{slo="stage_latency_p95"} >= 5
+
+        '
+      for: 30m
+      labels:
+        severity: warning
+        slo: stage_latency_p95
+      annotations:
+        summary: Drafting stage latency p95 is {{ $value | humanizeDuration }} over 1h, past the proposed SLO of 600 s
+        description: 'Drafting stage latency p95 (SLI stage_latency_p95 v1, owner: site owner). Proposed SLO <= 600 s over 1h. Formula, window and exclusions: docs/slo/agent-slos.yml (spec 2026-12-17.1).'
+        recovery: 'Resolved: Drafting stage latency p95 is back within 600 s (or there is no data in the window: unknown, not a pass).'
+        runbook_url: https://github.com/moks-tech/moks-cms/blob/master/docs/slo/RUNBOOK.md#stage-latency
+    - alert: AgentSloCostPerPublishedDraftHigh
+      expr: 'slo:sli_value:7d{slo="cost_per_published_draft"} > 1.5
+
+        and slo:sli_samples:count7d{slo="cost_per_published_draft"} >= 3
+
+        '
+      for: 1h
+      labels:
+        severity: info
+        slo: cost_per_published_draft
+      annotations:
+        summary: LLM cost per published draft is ${{ $value | printf "%.2f" }} over 7d, past the proposed SLO of $1.5
+        description: 'LLM cost per published draft (SLI cost_per_published_draft v1, owner: site owner). Proposed SLO <= $1.5 over 7d. Formula, window and exclusions: docs/slo/agent-slos.yml (spec 2026-12-17.1).'
+        recovery: 'Resolved: LLM cost per published draft is back within $1.5 (or there is no data in the window: unknown, not a pass).'
+        runbook_url: https://github.com/moks-tech/moks-cms/blob/master/docs/slo/RUNBOOK.md#cost-per-draft
+    - alert: AgentSloEvidenceCoverageFastBurn
+      expr: 'slo:sli_error:ratio_rate6h{slo="evidence_coverage"} > 0.4
+
+        and slo:sli_error:ratio_rate1h{slo="evidence_coverage"} > 0.4
+
+        and slo:sli_samples:count6h{slo="evidence_coverage"} >= 3
+
+        '
+      for: 15m
+      labels:
+        severity: warning
+        slo: evidence_coverage
+      annotations:
+        summary: 'Lab evidence coverage: {{ $value | humanizePercentage }} of ended work failed over 6h, 4x the error budget (10%) the SLO allows'
+        description: 'Lab evidence coverage (SLI evidence_coverage v1, owner: site owner). Proposed SLO >= 90% over 30d. Formula, window and exclusions: docs/slo/agent-slos.yml (spec 2026-12-17.1).'
+        recovery: 'Resolved: over 1h the error ratio is back under 40% (or fewer than 3 ended in 6h). Check the runbook''s follow-up before closing.'
+        runbook_url: https://github.com/moks-tech/moks-cms/blob/master/docs/slo/RUNBOOK.md#evidence-coverage
+    - alert: AgentSloEvidenceCoverageSlowBurn
+      expr: '(
+
+        slo:sli_error:ratio_rate3d{slo="evidence_coverage"} > 0.1
+
+        and slo:sli_error:ratio_rate6h{slo="evidence_coverage"} > 0.1
+
+        and slo:sli_samples:count3d{slo="evidence_coverage"} >= 3
+
+        )
+
+        unless
+
+        (
+
+        slo:sli_error:ratio_rate6h{slo="evidence_coverage"} > 0.4
+
+        and slo:sli_error:ratio_rate1h{slo="evidence_coverage"} > 0.4
+
+        and slo:sli_samples:count6h{slo="evidence_coverage"} >= 3
+
+        )
+
+        '
+      for: 1h
+      labels:
+        severity: info
+        slo: evidence_coverage
+      annotations:
+        summary: 'Lab evidence coverage: {{ $value | humanizePercentage }} of ended work failed over 3d, 1x the error budget (10%) the SLO allows'
+        description: 'Lab evidence coverage (SLI evidence_coverage v1, owner: site owner). Proposed SLO >= 90% over 30d. Formula, window and exclusions: docs/slo/agent-slos.yml (spec 2026-12-17.1).'
+        recovery: 'Resolved: over 6h the error ratio is back under 10% (or fewer than 3 ended in 3d). Check the runbook''s follow-up before closing.'
+        runbook_url: https://github.com/moks-tech/moks-cms/blob/master/docs/slo/RUNBOOK.md#evidence-coverage

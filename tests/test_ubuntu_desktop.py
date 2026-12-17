@@ -190,7 +190,11 @@ def test_the_rdp_allow_list_is_not_in_the_repository():
     block = variables[variables.index('variable "ubuntu_desktop_rdp_allowed_cidrs"'):]
     assert re.search(r'^\s+sensitive\s+= true$', block[:block.index('\n}')], re.M)
     create = (ROOT / '.github/workflows/create-contabo-k3s.yml').read_text()
-    assert 'TF_VAR_ubuntu_desktop_rdp_allowed_cidrs: ${{ secrets.UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS' in create
+    # The secret, or else ADMIN_CIDRS, reaches Terraform through GITHUB_ENV, each entry masked in the public logs.
+    assert 'RDP_ALLOWED_CIDRS: ${{ secrets.UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS }}' in create
+    assert 'TF_VAR_ubuntu_desktop_rdp_allowed_cidrs:' not in create
+    assert 'echo "TF_VAR_ubuntu_desktop_rdp_allowed_cidrs=$rdp" >> "$GITHUB_ENV"' in create
+    assert create.index('::add-mask::$entry') < create.index('TF_VAR_ubuntu_desktop_rdp_allowed_cidrs=$rdp')
 
 
 def test_the_owners_numbers():

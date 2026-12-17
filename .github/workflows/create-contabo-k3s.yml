@@ -28,6 +28,8 @@ name: Create Contabo k3s
 #   CERT_MANAGER_CLOUDFLARE_TOKEN   optional: a token with Zone DNS Edit and Zone Read on jithendar.com for
 #                     cert-manager's DNS-01 certificates; unset, CLOUDFLARE_API_TOKEN is used
 #   ADMIN_CIDRS       required here: also who may reach /postgres and /redis
+#   UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS   optional: who may reach the desktop at rdp.<domain>:3389 (a JSON list);
+#                     unset, the IPv4 entries of ADMIN_CIDRS
 #   MONITORING_AUTH_USERNAME, MONITORING_AUTH_PASSWORD   Grafana's admin login (and /prometheus's): Secret
 #                     monitoring/monitoring-auth, which Grafana needs to start. Optional once that Secret exists.
 #   Optional features, each on once all its values are set (contabo-k3s/infrastructure-features.sh):
@@ -376,9 +378,6 @@ jobs:
       TF_VAR_github_runners_app_id: ${{ secrets.RUNNERS_GITHUB_APP_ID }}
       TF_VAR_github_runners_app_installation_id: ${{ secrets.RUNNERS_GITHUB_APP_INSTALLATION_ID }}
       TF_VAR_github_runners_app_private_key: ${{ secrets.RUNNERS_GITHUB_APP_PRIVATE_KEY }}
-      # Who may reach the Ubuntu desktop's RDP at rdp.<domain>:3389 (a JSON list of IPv4 addresses or networks). Personal,
-      # so a secret and never in Git; Terraform's variable is sensitive. Unset: no direct RDP (port-forward only).
-      TF_VAR_ubuntu_desktop_rdp_allowed_cidrs: ${{ secrets.UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS || '[]' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -389,6 +388,7 @@ jobs:
           ADMIN_CIDRS: ${{ secrets.ADMIN_CIDRS }}
           CERT_MANAGER_CLOUDFLARE_TOKEN: ${{ secrets.CERT_MANAGER_CLOUDFLARE_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          RDP_ALLOWED_CIDRS: ${{ secrets.UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS }}
         run: |
           set -euo pipefail
           missing=()
@@ -405,6 +405,35 @@ jobs:
             echo "TF_VAR_postgres_allowed_ips=$cidrs"
             echo "TF_VAR_redis_allowed_ips=$cidrs"
           } >> "$GITHUB_ENV"
+          # Who may reach the Ubuntu desktop's RDP at rdp.<domain>:3389: secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS (a JSON
+          # list) when set, else the IPv4 entries of ADMIN_CIDRS (the owner's addresses) that ubuntu-desktop.tf accepts
+          # (/16 or narrower, written as their network). Each entry is masked: the list is personal and these logs public.
+          # Empty: the gateway has no RDP listener, so rdp.<domain> drops every connection (port-forward still works).
+          if [[ -n "$RDP_ALLOWED_CIDRS" ]]; then
+            rdp="$(jq -ce 'if type == "array" and all(.[]; type == "string") then . else error end' <<<"$RDP_ALLOWED_CIDRS" 2>/dev/null)" \
+              || { echo '::error::Secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS is not a JSON list of strings, like ["203.0.113.4"]'; exit 1; }
+            from="secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS"
+          else
+            rdp="$(python3 -I -c '
+          import ipaddress, json, sys
+          keep = []
+          for e in json.loads(sys.argv[1]):
+              try:
+                  n = ipaddress.ip_network(e, strict=True)
+              except ValueError:
+                  continue
+              if n.version == 4 and n.prefixlen >= 16:
+                  keep.append(str(n))
+          print(json.dumps(keep, separators=(",", ":")))' "$cidrs")"
+            from="ADMIN_CIDRS (secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS is not set)"
+          fi
+          while IFS= read -r entry; do echo "::add-mask::$entry"; done < <(jq -r '.[]' <<<"$rdp")
+          echo "TF_VAR_ubuntu_desktop_rdp_allowed_cidrs=$rdp" >> "$GITHUB_ENV"
+          if [[ "$(jq length <<<"$rdp")" -eq 0 ]]; then
+            echo "::warning::No RDP allow-list (neither secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS nor an IPv4 entry in ADMIN_CIDRS): rdp.<domain>:3389 will drop every connection; use kubectl port-forward"
+          else
+            echo "RDP allow-list: $(jq length <<<"$rdp") entries, from $from"
+          fi
 
       - uses: ./.github/actions/contabo-k3s-setup
         with:
@@ -708,6 +737,8 @@ jobs:
         run: |
           set -euo pipefail
           bash deploy/minikube/ubuntu-desktop/desktop-ctl.sh verify 2>&1 | sed -u -E "$REDACT"
+          [[ "$TF_VAR_ubuntu_desktop_rdp_allowed_cidrs" != "[]" ]] \
+            || echo "::warning::The desktop answers RDP inside the cluster only: with no allow-list, rdp.<domain>:3389 drops every connection"
 
       # The plan, the kubeconfig and the SSH tunnel hold credentials or access.
       - name: remove plan, kubeconfig, tunnel and key

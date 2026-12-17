@@ -54,7 +54,7 @@ rdp:
     namespace: istio-ingress
     selector:
       istio: ingressgateway
-  # From Terraform's var.ubuntu_desktop_rdp_allowed_cidrs (a GitHub secret, never in Git), IPv4 only. Empty: no
+  # From Terraform's var.ubuntu_desktop_rdp_allowed_cidrs (a GitHub secret or ADMIN_CIDRS, never in Git), IPv4 only. Empty: no
   # Service, gateway listener or route at all, and the NetworkPolicy admits nobody; kubectl port-forward still
   # reaches the desktop.
   allowedCidrs: []

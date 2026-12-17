@@ -16,3 +16,8 @@ output "boundary_policy_arn" {
 output "oidc_provider_arn" {
   value = aws_iam_openid_connect_provider.k3s.arn
 }
+
+output "state_bucket" {
+  description = "Remote state bucket for experiments (moks-cms D-418); moks-lab-tfstate-<account> is the CMS default, so LAB_TF_STATE_BUCKET is only needed if this differs."
+  value       = aws_s3_bucket.state.bucket
+}

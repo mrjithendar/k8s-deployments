@@ -51,3 +51,19 @@ variable "sweep_schedule" {
   type        = string
   default     = "rate(15 minutes)"
 }
+
+variable "state_kms_key_arn" {
+  description = "Optional KMS key for the experiments' Terraform state (moks-cms LAB_TF_STATE_KMS_KEY). Empty: SSE-S3. The broker needs kms:Encrypt/Decrypt on it, granted in the key policy by the owner."
+  type        = string
+  default     = null
+}
+
+variable "state_noncurrent_days" {
+  description = "Days an overwritten state version is kept before it expires. Current state is never expired."
+  type        = number
+  default     = 90
+  validation {
+    condition     = var.state_noncurrent_days >= 30
+    error_message = "Keep old state versions for at least 30 days."
+  }
+}

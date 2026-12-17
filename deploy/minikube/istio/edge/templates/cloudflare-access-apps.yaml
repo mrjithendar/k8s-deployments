@@ -1,0 +1,53 @@
+{{- with .Values.cloudflare.access }}{{ if .apps }}
+{{- $access := . }}
+# Path prefixes behind an Access application of their own (values cloudflare.access.apps). Cloudflare runs that
+# application's sign-in (for the MCP server: Managed OAuth, so Claude and ChatGPT sign in through it) and adds its
+# signed token; templates/cloudflare-access.yaml checks the signature. Here the gateway refuses the prefix unless the
+# token is that application's: no token, or one for the admin tools, gets a 403, so going around Cloudflare or using
+# another application's login does not open it.
+#
+# Fails closed: with Access off, or no AUD tag for the app yet (appAudiences), every request to the prefix is refused.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: cloudflare-access-apps
+  namespace: {{ $.Release.Namespace | quote }}
+spec:
+  selector:
+    matchLabels: {{ toYaml $.Values.selector | nindent 6 }}
+  action: DENY
+  rules:
+    {{- range .apps }}
+    {{- $paths := list .prefix (printf "%s/*" .prefix) }}
+    {{- $audience := index $access.appAudiences .name | default "" }}
+    {{- if and $access.enabled $audience }}
+    # {{ .name }}: no Access token at all.
+    - from:
+        - source:
+            notRequestPrincipals: [{{ printf "https://%s/*" $access.teamDomain | quote }}]
+      to:
+        - operation:
+            paths: {{ toJson $paths }}
+      when:
+        - key: connection.sni
+          notValues: {{ include "edge.tlsSnis" $ }}
+    # {{ .name }}: a valid token, but for another application.
+    - to:
+        - operation:
+            paths: {{ toJson $paths }}
+      when:
+        - key: request.auth.audiences
+          notValues: [{{ $audience | quote }}]
+        - key: connection.sni
+          notValues: {{ include "edge.tlsSnis" $ }}
+    {{- else }}
+    # {{ .name }}: closed (Cloudflare Access off, or no AUD tag in cloudflare.access.appAudiences).
+    - to:
+        - operation:
+            paths: {{ toJson $paths }}
+      when:
+        - key: connection.sni
+          notValues: {{ include "edge.tlsSnis" $ }}
+    {{- end }}
+    {{- end }}
+{{- end }}{{ end }}

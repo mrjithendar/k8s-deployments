@@ -80,7 +80,7 @@ def test_contabo_variables_turn_public_grafana_on_and_leave_the_rest_to_the_work
     text = (ROOT / 'minikube-infrastructure/vars/contabo-k3s.tfvars').read_text()
     assert re.search(r'^grafana_public = \{\n  org_id = 2\n\}', text, re.M)
     # A value in the file would override TF_VAR_* from the workflow.
-    for name in ('tempo', 'postgres_backups', 'cloudflare_access'):
+    for name in ('tempo', 'postgres_backups', 'cloudflare_access', 'k8s_mcp'):
         assert not re.search(rf'^{name}\s*=', text, re.M), name
 
 
@@ -268,3 +268,37 @@ def test_the_admin_login_goes_to_curl_on_stdin_not_its_command_line(grafana):
     assert run_public_org(grafana).returncode == 0
     assert (grafana / 'curl-config').read_text() == 'user = "admin:pa\\"ss\\\\word"\n'
     assert 'pa"ss' not in (grafana / 'curl.log').read_text()
+
+
+# The Kubernetes MCP server (docs/k8s-mcp.md): one variable, the AUD tag of its own Access application.
+MCP_AUD = '0123456789abcdef' * 4
+
+
+def test_the_mcp_server_is_on_with_its_aud_tag_and_cloudflare_access(fakes):
+    result, exported, summary = run_features(fakes, {**ALL, 'K8S_MCP_ACCESS_AUD': MCP_AUD})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(exported['TF_VAR_k8s_mcp']) == {'access_audience': MCP_AUD}
+    assert f'::add-mask::{MCP_AUD}' in result.stdout
+    assert '| Kubernetes MCP server | on: https://jithendar.com/k3s-mcp |' in summary
+
+
+def test_the_mcp_server_stays_off_without_its_aud_tag(fakes):
+    result, exported, summary = run_features(fakes, ALL)
+    assert result.returncode == 0, result.stderr
+    assert 'TF_VAR_k8s_mcp' not in exported
+    assert '| Kubernetes MCP server | off: set K8S_MCP_ACCESS_AUD' in summary
+
+
+@pytest.mark.parametrize('env, problem', [
+    ({'K8S_MCP_ACCESS_AUD': MCP_AUD}, 'needs Cloudflare Access too'),
+    ({**ALL, 'K8S_MCP_ACCESS_AUD': 'not-an-aud'}, 'is not an AUD tag'),
+])
+def test_the_mcp_server_stops_the_job_when_it_cannot_be_reached_safely(fakes, env, problem):
+    result, exported, _ = run_features(fakes, env)
+    assert result.returncode == 1 and problem in result.stdout
+    assert exported == {}
+
+
+def test_the_workflow_passes_the_mcp_aud_tag_as_a_variable():
+    features = JOB['steps'][step('Optional features')]
+    assert features['env']['K8S_MCP_ACCESS_AUD'] == '${{ vars.K8S_MCP_ACCESS_AUD }}'

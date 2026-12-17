@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: k8s-mcp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: k8s-mcp
+spec:
+  selector:
+    app: k8s-mcp
+  ports:
+    - name: http
+      port: {{ .Values.server.port }}
+      targetPort: http

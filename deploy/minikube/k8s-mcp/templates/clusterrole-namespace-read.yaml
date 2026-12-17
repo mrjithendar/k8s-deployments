@@ -1,0 +1,57 @@
+# Inside each namespace the server may read: a RoleBinding there (minikube-infrastructure/k8s-mcp.tf, from
+# var.k8s_mcp.namespaces), never a ClusterRoleBinding. Workloads, their logs, events, networking and the mesh, Argo
+# CD, CloudNativePG, cert-manager and KEDA objects; get, list and watch only, no Secrets or ConfigMaps, no exec,
+# attach, port-forward or proxy (tests/test_k8s_mcp.py).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: k8s-mcp-namespace-read
+  labels:
+    app: k8s-mcp
+rules:
+  - apiGroups: [""]
+    resources: [pods, pods/log, services, endpoints, events, persistentvolumeclaims, serviceaccounts,
+                replicationcontrollers, resourcequotas, limitranges]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets, replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, list, watch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list, watch]
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods]
+    verbs: [get, list]
+  - apiGroups: [networking.istio.io]
+    resources: [virtualservices, destinationrules, gateways, serviceentries]
+    verbs: [get, list, watch]
+  - apiGroups: [security.istio.io]
+    resources: [authorizationpolicies, peerauthentications, requestauthentications]
+    verbs: [get, list, watch]
+  - apiGroups: [argoproj.io]
+    resources: [applications]
+    verbs: [get, list, watch]
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [clusters, backups, scheduledbackups]
+    verbs: [get, list, watch]
+  - apiGroups: [cert-manager.io]
+    resources: [certificates, certificaterequests, issuers]
+    verbs: [get, list, watch]
+  - apiGroups: [keda.sh]
+    resources: [scaledobjects]
+    verbs: [get, list, watch]

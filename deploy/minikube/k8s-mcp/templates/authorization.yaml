@@ -1,0 +1,19 @@
+# Enforced, not a dry run: only the public gateway may call the server, and only on its HTTP port. Nothing else in the
+# cluster can reach it, so the Cloudflare Access check on the gateway cannot be skipped from inside either.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: k8s-mcp
+  namespace: {{ .Release.Namespace }}
+spec:
+  selector:
+    matchLabels:
+      app: k8s-mcp
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            namespaces: [{{ .Values.gatewayNamespace | quote }}]
+      to:
+        - operation:
+            ports: [{{ .Values.server.port | toString | quote }}]

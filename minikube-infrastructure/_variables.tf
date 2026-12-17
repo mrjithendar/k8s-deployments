@@ -6,7 +6,7 @@ locals {
   # version and values, so without it a template edit under an unchanged Chart.yaml version plans "No changes"
   # (the /prometheus and /loki VirtualServices never reached mk4, 2026-11-09). The charts ignore the value.
   local_charts = [
-    "binfmt", "cert-manager/issuers", "gatekeeper/constraints", "gatekeeper/library", "istio/edge", "istio/mesh", "observability/jaeger",
+    "binfmt", "cert-manager/issuers", "gatekeeper/constraints", "gatekeeper/library", "istio/edge", "istio/mesh", "k8s-mcp", "observability/jaeger",
     "observability/loki", "observability/otel-collector", "observability/prometheus", "postgres/access",
     "redis/access", "storage/local-path-provisioner", "ubuntu-desktop",
   ]
@@ -271,6 +271,24 @@ variable "cloudflare_access" {
   validation {
     condition     = var.cloudflare_access == null || (can(regex("^[a-z0-9-]+\\.cloudflareaccess\\.com$", var.cloudflare_access.team_domain)) && length(var.cloudflare_access.audiences) > 0)
     error_message = "team_domain is <team>.cloudflareaccess.com and audiences lists at least one AUD tag."
+  }
+}
+
+variable "k8s_mcp" {
+  description = "The read-only Kubernetes MCP server for Claude and ChatGPT at https://jithendar.com/k3s-mcp (k8s-mcp.tf, docs/k8s-mcp.md), behind a Cloudflare Access application of its own with Managed OAuth. null = not installed, and the gateway refuses /k3s-mcp. Requires cloudflare_access (the team domain) and cloudflare_proxied."
+  type = object({
+    access_audience = string                 # the MCP Access application's Application Audience (AUD) tag
+    namespaces      = optional(list(string)) # namespaces it may read; null = local.k8s_mcp_default_namespaces (k8s-mcp.tf)
+  })
+  default = null
+  validation {
+    condition     = var.k8s_mcp == null || can(regex("^[0-9a-f]{64}$", var.k8s_mcp.access_audience))
+    error_message = "access_audience is the Access application's AUD tag: 64 lowercase hex digits (Zero Trust > Access > Applications > the MCP application > Overview)."
+  }
+  validation {
+    # The control plane's namespaces hold the cluster's own credentials and node bootstrap tokens.
+    condition     = var.k8s_mcp == null || length(try(setintersection(var.k8s_mcp.namespaces, ["kube-system", "kube-public", "kube-node-lease", "k8s-mcp"]), [])) == 0
+    error_message = "namespaces must not include kube-system, kube-public, kube-node-lease or k8s-mcp."
   }
 }
 

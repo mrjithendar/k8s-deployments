@@ -909,3 +909,76 @@ run "binfmt_where_the_cluster_asks_for_it" {
     error_message = "Namespace binfmt allows its privileged installer (Pod Security)."
   }
 }
+
+# The Kubernetes MCP server (k8s-mcp.tf): nothing while var.k8s_mcp is unset.
+run "k8s_mcp_off_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(helm_release.k8s_mcp) == 0 && length(kubernetes_role_binding_v1.k8s_mcp) == 0
+    error_message = "Without var.k8s_mcp no MCP server, namespace or RoleBinding is planned."
+  }
+}
+
+run "k8s_mcp_reads_the_default_namespaces" {
+  command = plan
+
+  variables {
+    cloudflare_proxied = true
+    cloudflare_access  = { team_domain = "team.cloudflareaccess.com", audiences = ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] }
+    k8s_mcp            = { access_audience = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+  }
+
+  # A cluster with every default namespace, and kube-system, but without rag (made by mrjithendar/moks-rag).
+  override_data {
+    target = data.kubernetes_all_namespaces.k8s_mcp[0]
+    values = {
+      namespaces = [
+        "argocd", "cert-manager", "default", "istio-ingress", "istio-system", "jithendar", "k8s-mcp", "kube-system",
+        "moks-sre", "monitoring", "observability", "postgres-db", "redis",
+      ]
+    }
+  }
+
+  assert {
+    condition     = length(helm_release.k8s_mcp) == 1 && length(kubernetes_role_binding_v1.k8s_mcp) == 9
+    error_message = "With var.k8s_mcp: the chart, and a RoleBinding in each default namespace the cluster has."
+  }
+
+  assert {
+    condition     = !contains(keys(kubernetes_role_binding_v1.k8s_mcp), "rag")
+    error_message = "A namespace the cluster does not have yet gets no RoleBinding (the apply would fail)."
+  }
+
+  assert {
+    condition     = !contains(keys(kubernetes_role_binding_v1.k8s_mcp), "kube-system")
+    error_message = "The MCP server never reads kube-system."
+  }
+
+  assert {
+    condition     = strcontains(helm_release.k8s_mcp[0].values[2], "jithendar") && !strcontains(helm_release.k8s_mcp[0].values[2], "rag")
+    error_message = "The chart's readableNamespaces are the namespaces bound, so the server names only those."
+  }
+}
+
+run "k8s_mcp_never_reads_kube_system" {
+  command = plan
+
+  variables {
+    cloudflare_proxied = true
+    cloudflare_access  = { team_domain = "team.cloudflareaccess.com", audiences = ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] }
+    k8s_mcp            = { access_audience = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", namespaces = ["jithendar", "kube-system"] }
+  }
+
+  expect_failures = [var.k8s_mcp]
+}
+
+run "k8s_mcp_needs_cloudflare_access" {
+  command = plan
+
+  variables {
+    k8s_mcp = { access_audience = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+  }
+
+  expect_failures = [helm_release.k8s_mcp]
+}

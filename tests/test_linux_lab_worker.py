@@ -355,9 +355,9 @@ def test_terraform_never_takes_linux_lab_over():
         assert f'run "{run}"' in tests
 
 
-def test_linux_lab_stays_standalone_until_the_owner_says_so():
+def test_linux_lab_is_the_dedicated_worker_the_owner_approved():
     inventory = yaml.safe_load((ANSIBLE / 'inventory/linux-lab.yml').read_text())
-    assert inventory['all']['children']['linux_lab']['hosts']['linux-lab']['linux_lab_mode'] == 'standalone'
+    assert inventory['all']['children']['linux_lab']['hosts']['linux-lab']['linux_lab_mode'] == 'dedicated-worker'
     desktop = (ANSIBLE / 'linux-lab.yml').read_text()
     assert "linux_lab_mode | default('standalone') == 'dedicated-worker'" in desktop
     preflight = (ANSIBLE / 'roles/linux_desktop/tasks/preflight.yml').read_text()

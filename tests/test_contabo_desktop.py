@@ -1215,3 +1215,26 @@ def test_proxy_forwarder_listens_on_loopback_and_holds_the_only_copy_of_the_pass
     dconf = re.findall(r"host='([^']*)'", proxy)
     assert set(dconf) <= {'127.0.0.1'}
     assert 'linux_desktop_proxy_password' not in (ROLE / 'templates/startwm.sh.j2').read_text()
+
+
+def test_xrdp_swap_checks_apt_before_stopping_anything_and_restores_on_failure():
+    tasks = yaml.safe_load((ROLE / 'tasks/xrdp-source.yml').read_text())
+    build = next(t for t in tasks if str(t.get('name', '')).startswith('Build and install xrdp'))['block']
+    names = [t['name'] for t in build]
+    swap = next(t for t in build if t['name'].startswith('Swap xrdp'))
+    # apt's dry run and its check come before the block that ends sessions and stops xrdp.
+    assert names.index('Stop unless apt would remove exactly these') < names.index(swap['name'])
+    assert [t['name'] for t in swap['block']][:2] == ['End the running sessions (linux_desktop_end_sessions_for_xrdp)',
+                                                       'Stop xrdp']
+    assert all('Stop xrdp' != t['name'] for t in build)
+    # A failed swap puts Ubuntu's xrdp back and starts it.
+    rescue = yaml.safe_dump(swap['rescue'])
+    assert 'state: present' in rescue and 'state: started' in rescue and 'xrdp.service' in rescue
+    # Xorg's own input drivers may come in when xorgxrdp goes (it provided xorg-input-abi); nothing else may.
+    check = next(t for t in build if t['name'] == 'Stop unless apt would remove exactly these')
+    assert "reject('match', 'xserver-xorg-input-[a-z0-9.+-]+$')" in check['ansible.builtin.assert']['that'][1]
+    sim = ('Inst xserver-xorg-input-libinput (1.4.0 Ubuntu:24.04 [amd64])\nInst xserver-xorg-input-all (1:7.7 Ubuntu [amd64])\n'
+           'Remv xorgxrdp [1:0.9.19-1]\nRemv xrdp [0.9.24-4ubuntu0.1]\nInst xserver-xorg-input-wacom (1:1.2.0 Ubuntu [amd64])\n')
+    plan = F.apt_simulation(sim, [], [])
+    assert plan['removals'] == ['xorgxrdp', 'xrdp'] and plan['upgrades'] == []
+    assert all(re.match(r'xserver-xorg-input-[a-z0-9.+-]+$', n) for n in plan['installs'])

@@ -7,7 +7,8 @@
 #
 # It changes linux-lab and, on the server, the node object linux-lab only: every kubectl command names linux-lab, and
 # no play runs on the other workers. It never reinstalls linux-lab, changes its public address, or touches worker-3.
-# Read only: preflight, plan, status, verify. Everything else needs linux_lab_mode and a confirm (vars file).
+# Read only: preflight, plan, status, verify. restart (a confirm) restarts linux-lab once and changes nothing else.
+# Everything else needs linux_lab_mode and a confirm (vars file).
 - name: Check the target and the action
   hosts: localhost
   gather_facts: false
@@ -47,7 +48,7 @@
           Terraform's state has no lab worker named {{ lab_node }} (lab_worker in terraform/nodes.auto.tfvars, then a
           cluster apply). Nothing was changed.
         quiet: true
-      when: lab_action not in lab_read_only_actions
+      when: lab_action not in lab_read_only_actions + ['restart']
 
     - name: The confirm input, for an action that changes linux-lab or takes its work away
       ansible.builtin.assert:
@@ -359,6 +360,86 @@
       become: false
       check_mode: false
       when: lab_report_dir | length > 0
+
+    # ---- restart: one restart through Contabo, to see whether it adds the private network card (owner approved) ----
+    - name: Restart linux-lab once through Contabo (restart)
+      when: lab_action == 'restart'
+      block:
+        - name: Find linux-lab in the Contabo account (read only)
+          ansible.builtin.shell: >-
+            jq -cn --arg region {{ lab_contabo_region | quote }} --arg name {{ lab_contabo_display_name | quote }}
+            '{region: $region, display_name: $name}' | {{ playbook_dir }}/../discover-lab-worker.sh
+          register: lab_found
+          delegate_to: localhost
+          become: false
+          changed_when: false
+          no_log: true
+
+        - name: Exactly one running server is linux-lab
+          ansible.builtin.assert:
+            that:
+              - (lab_found.stdout | from_json).matches == '1'
+              - (lab_found.stdout | from_json).status == 'running'
+              - (lab_found.stdout | from_json).instance_id is match('^[0-9]+$')
+            fail_msg: >-
+              The Contabo account does not show exactly one running server named
+              {{ lab_contabo_display_name }} in {{ lab_contabo_region }}. Nothing was changed.
+            quiet: true
+
+        - name: Note the current boot
+          ansible.builtin.command: cat /proc/sys/kernel/random/boot_id
+          register: lab_restart_boot_before
+          changed_when: false
+
+        - name: Restart
+          ansible.builtin.command: >-
+            {{ playbook_dir }}/../restart-instance.sh {{ (lab_found.stdout | from_json).instance_id }}
+          delegate_to: localhost
+          become: false
+          changed_when: true
+          no_log: true
+
+        - name: Wait for the restart to begin (SSH goes away)
+          ansible.builtin.wait_for:
+            host: "{{ ansible_host }}"
+            port: 22
+            state: stopped
+            timeout: 900
+          delegate_to: localhost
+          become: false
+
+        - name: Wait for linux-lab
+          ansible.builtin.wait_for_connection:
+            delay: 10
+            timeout: 900
+
+        - name: It booted again
+          ansible.builtin.command: cat /proc/sys/kernel/random/boot_id
+          register: lab_restart_boot_after
+          changed_when: false
+          failed_when: lab_restart_boot_after.stdout == lab_restart_boot_before.stdout
+
+        - name: Look for the private network card
+          ansible.builtin.shell: "{{ lab_find_card }}"
+          register: lab_restart_card
+          changed_when: false
+          until: (lab_restart_card.stdout | from_json).nic != ''
+          retries: 6
+          delay: 10
+          failed_when: false
+
+        - name: The desktop came back
+          ansible.builtin.service_facts:
+
+        - name: After the restart
+          ansible.builtin.debug:
+            msg: >-
+              linux-lab restarted. Private network card:
+              {{ (lab_restart_card.stdout | from_json).nic | default('', true) or 'none' }}.
+              Desktop services down:
+              {{ lab_desktop_services | reject('in', ansible_facts.services | dict2items
+                 | selectattr('value.state', 'equalto', 'running') | map(attribute='key') | list) | list
+                 | join(', ') or 'none' }}.
 
     # ---- network: the private network card (restart through Contabo only when the card is missing) -------------
     - name: Private network card and address (network)

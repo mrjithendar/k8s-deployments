@@ -54,6 +54,7 @@ reads Terraform's state only, and filters addresses and ids out of its public lo
 | `plan` | | any | Read only. `preflight` plus what `join` would do (addresses masked). |
 | `status` | | any | Read only. The node as the cluster sees it. |
 | `verify` | | any | Read only. Fails unless the node is Ready with its labels and taint. |
+| `restart` | `restart linux-lab` | any | Restarts linux-lab once through the Contabo API, then reports whether the private network card appeared and the desktop's services came back. Changes nothing else. Ends RDP and SSH sessions, so pick a quiet time. |
 | `network` | `network linux-lab` | dedicated-worker | Brings up the private network card. If the card is missing, linux-lab is restarted through the Contabo API: this ends RDP and SSH sessions, so pick a quiet time. |
 | `join` | `join linux-lab` | dedicated-worker | Installs and joins the k3s agent. Does nothing if the node is already Ready. |
 | `configure` | | dedicated-worker | Puts the labels and taint back if they drifted. |
@@ -71,7 +72,7 @@ reads Terraform's state only, and filters addresses and ids out of its public lo
 | `LINUX_LAB_SSH_HOST_KEY` | variable, optional | every action; pins linux-lab's host key |
 | `SSH_PRIVATE_KEY`, `MK4_TERRAFORM_ROLE_ARN` | secret, variable | every action; the cluster's key and read-only state |
 | `K3S_TOKEN` | secret | `join` and `upgrade` only |
-| `CONTABO_*` | secrets | `network` only |
+| `CONTABO_*` | secrets | `restart` and `network` only |
 
 ## Order, the first time
 

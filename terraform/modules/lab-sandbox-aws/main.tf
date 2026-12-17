@@ -1,0 +1,337 @@
+# The sandbox account's side of Lab cloud experiments (moks-cms D-413, D-415):
+# - the k3s issuer as an OIDC identity provider;
+# - moks-lab-broker, assumable only by the broker's service account, through which the CMS issues one-hour sessions
+#   (the session policy in moks-cms src/lib/lab-cloud/broker.ts narrows it further per experiment);
+# - moks-lab-boundary, the permissions boundary every role an experiment creates must carry;
+# - moks-lab-cleanup, a separate role for the CMS reconciler that can only list and delete Lab-owned resources;
+# - moks-lab-sweeper, a Lambda on a schedule that deletes expired Lab resources even when K3s and the CMS are down.
+# Nothing here grants access to anything outside the moks:owner=moks-lab tag or the moks-lab-* names.
+
+data "aws_caller_identity" "this" {}
+data "aws_partition" "this" {}
+
+locals {
+  account    = data.aws_caller_identity.this.account_id
+  partition  = data.aws_partition.this.partition
+  issuer     = trimprefix(var.oidc_issuer_url, "https://")
+  owner_tag  = { key = "moks:owner", value = "moks-lab" }
+  lab_roles  = "arn:${local.partition}:iam::${local.account}:role/moks-lab-*"
+  boundary   = "arn:${local.partition}:iam::${local.account}:policy/moks-lab-boundary"
+  basic_exec = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+  # Never allowed to the broker, whatever its session policy says (mirrors NeverEscalate in broker.ts).
+  never = [
+    "iam:CreateUser", "iam:CreateAccessKey", "iam:CreateLoginProfile", "iam:UpdateAssumeRolePolicy",
+    "iam:AttachUserPolicy", "iam:PutUserPolicy", "iam:PutRolePolicy", "iam:PutRolePermissionsBoundary",
+    "iam:DeleteRolePermissionsBoundary", "iam:CreatePolicy", "iam:CreatePolicyVersion", "iam:CreateOpenIDConnectProvider",
+    "iam:CreateSAMLProvider", "organizations:*", "account:*", "sts:AssumeRole",
+  ]
+  tags = { "moks:managed-by" = "k8s-deployments/terraform/modules/lab-sandbox-aws" }
+}
+
+resource "aws_iam_openid_connect_provider" "k3s" {
+  url             = var.oidc_issuer_url
+  client_id_list  = [var.oidc_audience]
+  thumbprint_list = var.oidc_thumbprints
+  tags            = local.tags
+}
+
+data "aws_iam_policy_document" "broker_trust" {
+  statement {
+    effect  = "Allow"
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+    principals {
+      type        = "Federated"
+      identifiers = [aws_iam_openid_connect_provider.k3s.arn]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "${local.issuer}:aud"
+      values   = [var.oidc_audience]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "${local.issuer}:sub"
+      values   = [var.broker_subject]
+    }
+  }
+}
+
+resource "aws_iam_role" "broker" {
+  name                 = "moks-lab-broker"
+  description          = "MOKS-CMS Lab broker: one-hour experiment sessions (D-413)."
+  assume_role_policy   = data.aws_iam_policy_document.broker_trust.json
+  max_session_duration = 3600
+  tags                 = local.tags
+}
+
+data "aws_iam_policy_document" "broker" {
+  statement {
+    sid       = "ExperimentInRegion"
+    effect    = "Allow"
+    actions   = ["lambda:*", "logs:*", "tag:GetResources", "sts:GetCallerIdentity"]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestedRegion"
+      values   = var.regions
+    }
+  }
+  statement {
+    sid       = "LabRolesOnly"
+    effect    = "Allow"
+    actions   = ["iam:GetRole", "iam:TagRole", "iam:DeleteRole", "iam:DetachRolePolicy", "iam:ListAttachedRolePolicies"]
+    resources = [local.lab_roles]
+  }
+  statement {
+    sid       = "LabRolesWithBoundary"
+    effect    = "Allow"
+    actions   = ["iam:CreateRole"]
+    resources = [local.lab_roles]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PermissionsBoundary"
+      values   = [local.boundary]
+    }
+  }
+  statement {
+    sid       = "LambdaBasicExecutionOnly"
+    effect    = "Allow"
+    actions   = ["iam:AttachRolePolicy"]
+    resources = [local.lab_roles]
+    condition {
+      test     = "ArnEquals"
+      variable = "iam:PolicyARN"
+      values   = [local.basic_exec]
+    }
+  }
+  statement {
+    sid       = "PassToLambdaOnly"
+    effect    = "Allow"
+    actions   = ["iam:PassRole"]
+    resources = [local.lab_roles]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["lambda.amazonaws.com"]
+    }
+  }
+  statement {
+    sid       = "NoPublicFunctionUrl"
+    effect    = "Deny"
+    actions   = ["lambda:CreateFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig"]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "lambda:FunctionUrlAuthType"
+      values   = ["NONE"]
+    }
+  }
+  statement {
+    sid       = "NoPublicInvoke"
+    effect    = "Deny"
+    actions   = ["lambda:AddPermission"]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "lambda:Principal"
+      values   = ["*"]
+    }
+  }
+  statement {
+    sid       = "NeverEscalate"
+    effect    = "Deny"
+    actions   = local.never
+    resources = ["*"]
+  }
+  statement {
+    sid     = "NeverTouchThisModule"
+    effect  = "Deny"
+    actions = ["iam:*", "lambda:*", "scheduler:*"]
+    resources = [
+      aws_iam_role.broker.arn, aws_iam_role.cleanup.arn, aws_iam_role.sweeper.arn, aws_iam_role.scheduler.arn,
+      aws_iam_policy.boundary.arn, aws_lambda_function.sweeper.arn, aws_iam_openid_connect_provider.k3s.arn,
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "broker" {
+  name   = "moks-lab-broker"
+  role   = aws_iam_role.broker.id
+  policy = data.aws_iam_policy_document.broker.json
+}
+
+# What an experiment's own Lambda role can ever do: write its logs. Nothing else, whatever is attached to it.
+data "aws_iam_policy_document" "boundary" {
+  statement {
+    sid       = "LogsOnly"
+    effect    = "Allow"
+    actions   = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["arn:${local.partition}:logs:*:${local.account}:log-group:/aws/lambda/moks-lab-*"]
+  }
+}
+
+resource "aws_iam_policy" "boundary" {
+  name        = "moks-lab-boundary"
+  description = "Permissions boundary for roles created by Lab experiments (D-413): logs only."
+  policy      = data.aws_iam_policy_document.boundary.json
+  tags        = local.tags
+}
+
+# Cleanup: separate from the broker, so cleanup keeps working while provisioning is off or the broker is revoked.
+data "aws_iam_policy_document" "cleanup_trust" {
+  statement {
+    effect  = "Allow"
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+    principals {
+      type        = "Federated"
+      identifiers = [aws_iam_openid_connect_provider.k3s.arn]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "${local.issuer}:aud"
+      values   = [var.oidc_audience]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "${local.issuer}:sub"
+      values   = [var.cleanup_subject]
+    }
+  }
+}
+
+resource "aws_iam_role" "cleanup" {
+  name                 = "moks-lab-cleanup"
+  description          = "MOKS-CMS Lab reconciler: list and delete Lab-owned resources only (D-415)."
+  assume_role_policy   = data.aws_iam_policy_document.cleanup_trust.json
+  max_session_duration = 3600
+  tags                 = local.tags
+}
+
+# Shared by the reconciler and the sweeper: list everything, delete only what carries moks:owner=moks-lab.
+data "aws_iam_policy_document" "delete_lab_owned" {
+  statement {
+    sid       = "List"
+    effect    = "Allow"
+    actions   = ["tag:GetResources", "iam:ListAttachedRolePolicies", "lambda:ListFunctionUrlConfigs"]
+    resources = ["*"]
+  }
+  statement {
+    sid       = "DeleteLabOwnedOnly"
+    effect    = "Allow"
+    actions   = ["lambda:DeleteFunction", "lambda:DeleteFunctionUrlConfig", "logs:DeleteLogGroup", "iam:DetachRolePolicy", "iam:DeleteRole"]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/${local.owner_tag.key}"
+      values   = [local.owner_tag.value]
+    }
+  }
+  statement {
+    sid       = "NeverEscalate"
+    effect    = "Deny"
+    actions   = concat(local.never, ["iam:Create*", "iam:Put*", "iam:Attach*", "iam:PassRole", "lambda:Create*", "lambda:Update*", "lambda:AddPermission", "lambda:InvokeFunction"])
+    resources = ["*"]
+  }
+}
+
+resource "aws_iam_role_policy" "cleanup" {
+  name   = "moks-lab-cleanup"
+  role   = aws_iam_role.cleanup.id
+  policy = data.aws_iam_policy_document.delete_lab_owned.json
+}
+
+# The cloud-side sweeper (D-415): runs in the account itself, needs nothing from K3s or the CMS. Its own resources
+# carry no moks:owner tag, so it can never delete itself.
+data "aws_iam_policy_document" "lambda_trust" {
+  statement {
+    effect  = "Allow"
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["lambda.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "sweeper" {
+  name               = "moks-lab-sweeper"
+  assume_role_policy = data.aws_iam_policy_document.lambda_trust.json
+  tags               = local.tags
+}
+
+resource "aws_iam_role_policy" "sweeper" {
+  name   = "moks-lab-sweeper"
+  role   = aws_iam_role.sweeper.id
+  policy = data.aws_iam_policy_document.delete_lab_owned.json
+}
+
+resource "aws_iam_role_policy_attachment" "sweeper_logs" {
+  role       = aws_iam_role.sweeper.name
+  policy_arn = local.basic_exec
+}
+
+data "archive_file" "sweeper" {
+  type        = "zip"
+  source_file = "${path.module}/sweeper/sweeper.py"
+  output_path = "${path.module}/.build/sweeper.zip"
+}
+
+resource "aws_lambda_function" "sweeper" {
+  function_name                  = "moks-lab-sweeper"
+  description                    = "Deletes expired, fully tagged Lab resources (moks-cms D-415). Mirrors cloudSideSweep()."
+  role                           = aws_iam_role.sweeper.arn
+  runtime                        = "python3.13"
+  handler                        = "sweeper.handler"
+  filename                       = data.archive_file.sweeper.output_path
+  source_code_hash               = data.archive_file.sweeper.output_base64sha256
+  timeout                        = 300
+  memory_size                    = 128
+  reserved_concurrent_executions = 1
+  environment {
+    variables = { REGIONS = join(",", var.regions) }
+  }
+  tags = local.tags
+}
+
+data "aws_iam_policy_document" "scheduler_trust" {
+  statement {
+    effect  = "Allow"
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["scheduler.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [local.account]
+    }
+  }
+}
+
+resource "aws_iam_role" "scheduler" {
+  name               = "moks-lab-sweeper-scheduler"
+  assume_role_policy = data.aws_iam_policy_document.scheduler_trust.json
+  tags               = local.tags
+}
+
+resource "aws_iam_role_policy" "scheduler" {
+  name = "invoke-sweeper"
+  role = aws_iam_role.scheduler.id
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.sweeper.arn }]
+  })
+}
+
+resource "aws_scheduler_schedule" "sweeper" {
+  name                = "moks-lab-sweeper"
+  schedule_expression = var.sweep_schedule
+  flexible_time_window {
+    mode = "OFF"
+  }
+  target {
+    arn      = aws_lambda_function.sweeper.arn
+    role_arn = aws_iam_role.scheduler.arn
+  }
+}

@@ -86,7 +86,10 @@ def test_image_is_ghcr_pinned_by_digest_and_its_tag_is_the_hash_of_image_dir():
     want = 'noble-' + hashlib.sha256(listing.encode()).hexdigest()[:12]
     assert yaml.safe_load((CHART / 'values.yaml').read_text())['image']['tag'] == want
     dockerfile = (CHART / 'image/Dockerfile').read_text()
-    assert re.search(r'^FROM --platform=linux/amd64 ghcr\.io/\S+@sha256:[0-9a-f]{64}$', dockerfile, re.M)
+    assert re.search(r'^FROM --platform=linux/amd64 ghcr\.io/\S+@sha256:[0-9a-f]{64}( AS \S+)?$', dockerfile, re.M)
+    # Every stage comes from ghcr.io, pinned by digest.
+    froms = re.findall(r'^FROM (?:--platform=\S+ )?(\S+)', dockerfile, re.M)
+    assert froms and all(f == 'desktop' or re.fullmatch(r'ghcr\.io/\S+@sha256:[0-9a-f]{64}', f) for f in froms), froms
 
 
 def test_rdp_only_from_the_allow_list_with_the_clients_own_address():

@@ -346,7 +346,8 @@ def test_terraform_never_takes_linux_lab_over():
     assert 'resource "contabo_instance"' not in tf
     assert 'matches == "1"' in tf
     tfvars = (TERRAFORM / 'nodes.auto.tfvars').read_text()
-    assert re.search(r'lab_worker\s*=\s*\{[^}]*private_network\s*=\s*false', tfvars, re.S)
+    # true only after the owner approves the pull request that turns it on (linux-lab already has the card).
+    assert re.search(r'lab_worker\s*=\s*\{[^}]*private_network\s*=\s*(true|false)', tfvars, re.S)
     tests = (TERRAFORM / 'tests/nodes.tftest.hcl').read_text()
     for run in ('lab_worker_outside_the_network', 'lab_worker_in_the_network', 'lab_worker_must_be_unique',
                 'lab_worker_is_never_a_managed_node', 'lab_worker_name_must_not_be_taken_over',

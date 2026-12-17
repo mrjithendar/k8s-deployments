@@ -44,5 +44,5 @@ image_id = "d64d5c6c-9dda-4e38-8174-0ee282474d8a"
 lab_worker = {
   node_name       = "linux-lab"
   display_name    = "linux-lab"
-  private_network = false
+  private_network = true
 }

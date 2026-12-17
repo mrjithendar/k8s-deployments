@@ -221,8 +221,11 @@ linux_desktop_xorgxrdp_sha256: a5d03435f0ef48bf3d5010e63d9264f2334e7063cba3ecd8d
 # each tarball's .asc against it before the sha256 above is trusted.
 linux_desktop_xrdp_signer: metalefty
 # What the build needs, installed through apt-install.yml (guarded, and recorded for uninstall).
+# xserver-xorg-input-all: Xorg's input drivers. Ubuntu's xorgxrdp stands in for them (xserver-xorg-core needs one or
+# the other), so without them apt would install them while taking xorgxrdp off, and the removal check stops.
 linux_desktop_xrdp_build_packages: [gcc, make, pkg-config, nasm, libssl-dev, libpam0g-dev, libx11-dev, libxfixes-dev,
-                                    libxrandr-dev, libfreetype-dev, libx264-dev, libpixman-1-dev, xserver-xorg-dev]
+                                    libxrandr-dev, libfreetype-dev, libx264-dev, libpixman-1-dev, xserver-xorg-dev,
+                                    xserver-xorg-input-all]
 linux_desktop_xrdp_build_dir: /var/tmp/linux-desktop-xrdp
 # true: a switch or version change ends the running RDP sessions (unsaved work in them is lost) instead of waiting.
 linux_desktop_end_sessions_for_xrdp: false

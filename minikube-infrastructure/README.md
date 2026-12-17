@@ -34,7 +34,7 @@ load balancer), `runners_scale_set` is `contabo-k3s`, and `metrics_server` is fa
 | `postgres.tf` | `cnpg` | cnpg `cloudnative-pg` 0.29.1 (operator 1.30.1) | `cnpg-system` | `deploy/minikube/postgres/operator.yaml` |
 | `postgres.tf` | `postgres-cluster`, `postgres-access` | cnpg `cluster` 0.9.0; local `deploy/minikube/postgres/access` | `postgres-db` | `deploy/minikube/postgres/cluster.yaml` + per-application databases/roles/Secrets from `postgres_databases`; pgAdmin 4 (+ admin Secret `postgres-ui-admin`), TCP route, gateway allowlists (`postgres_allowed_ips`), NetworkPolicies, metrics Service |
 | `argocd.tf` | `argocd` | argo `argo-cd` 10.10.5 (Argo CD v3.5.5) | `argocd` | `deploy/minikube/argocd/values.yaml`: https://jithendar.com/argocd (VirtualService delegate of the edge routing table, sidecar NetworkPolicy); no Redis of its own, its cache is Valkey tenant `argocd` (database 7, Secret `argocd-redis-valkey`) |
-| `redis.tf` | `valkey`, `redis-access` | cloudpirates `valkey` 0.25.16 (Valkey 9.1, OCI); local `deploy/minikube/redis/access` | `redis` | `deploy/minikube/redis/values.yaml` + post-renderer `postrender-haproxy.sh`; per-application ACL users and Secrets from `redis_tenants`; STRICT mTLS + enforced AuthorizationPolicy, RedisInsight (gateway login `redis-ui-auth`), TCP route, gateway allowlists (`redis_allowed_ips`), NetworkPolicies, metrics Service |
+| `redis.tf` | `valkey`, `redis-access` | cloudpirates `valkey` 0.25.16 (Valkey 9.1, OCI); local `deploy/minikube/redis/access` | `redis` | `deploy/minikube/redis/values.yaml` + post-renderer `postrender.sh`; per-application ACL users and Secrets from `redis_tenants`; STRICT mTLS + enforced AuthorizationPolicy, RedisInsight (gateway login `redis-ui-auth`), TCP route, gateway allowlists (`redis_allowed_ips`), NetworkPolicies, metrics Service |
 | `gatekeeper.tf` | `gatekeeper`, `gatekeeper-library`, `gatekeeper-constraints` | open-policy-agent `gatekeeper` 3.23.1; local `deploy/minikube/gatekeeper/library` and `constraints` | `gatekeeper-system` | `deploy/minikube/gatekeeper/values.yaml`: validating webhook (fails open) and audit; ConstraintTemplates vendored from gatekeeper-library; deny privileged, host namespaces, host network/ports, hostPath; warn on `:latest` and missing memory limits ([README](../deploy/minikube/gatekeeper/README.md)) |
 | `runners.tf` | `arc`, `arc-runners` | actions `gha-runner-scale-set-controller`, `gha-runner-scale-set` 0.15.1 (OCI, ghcr.io) | `runners-system`, `runners` | GitHub Actions runners for the organization mrjithendar (`github_runners_config_url`): controller and listener in `runners-system`; scale set `mk4` (`runs-on: mk4`) in `runners`, one ephemeral pod per job, internet-only NetworkPolicy, a privileged Docker daemon per runner pod (dind sidecar; Gatekeeper and Pod Security allow privileged in `runners` only); `deploy/minikube/runners/controller.yaml`, `values.yaml`; Secret `runners/github-app` from the GitHub App in CI secrets `RUNNERS_GITHUB_APP_*` of environment `mk4` ([README](../deploy/minikube/runners/README.md)) |
 | `keda.tf` | `keda` | kedacore `keda` 2.21.1 (KEDA v2.21.1) | `keda` | `deploy/minikube/keda/values.yaml`: ScaledObjects and ScaledJobs (CRDs from the chart), APIService `v1beta1.external.metrics.k8s.io` for KEDA's HPAs, validating webhook (fails open); namespace (in the mesh) is Terraform's, the operator has a sidecar, the metrics API server and the webhook do not, port 9666 PERMISSIVE for the metrics API server ([README](../deploy/minikube/keda/README.md)) |
@@ -237,9 +237,15 @@ python3 scripts/istio/gateway-basic-auth.py --context mk4
 terraform -chdir=minikube-infrastructure apply -var-file=vars/mk4.tfvars   # edge route + TLS host, access chart, Prometheus job
 ```
 
-**HAProxy post-renderer.** The chart's HAProxy closes connections idle for 30 s (idle Pub/Sub subscribers, blocking
-`BRPOP`). `deploy/minikube/redis/postrender-haproxy.sh` adds `timeout tunnel 1h` (Envoy's TCP idle timeout) and fails
-the apply if a chart upgrade removes the line it expects: check the new chart's HAProxy config, then adjust the script.
+**Post-renderer.** `deploy/minikube/redis/postrender.sh` fixes two things in the chart and fails the apply if a chart
+upgrade removes a line it expects: check the new chart, then adjust the script.
+
+- The chart's HAProxy closes connections idle for 30 s (idle Pub/Sub subscribers, blocking `BRPOP`): it adds
+  `timeout tunnel 1h` (Envoy's TCP idle timeout).
+- The chart's `valkey-init` builds `/tmp/valkey/valkey.conf` with `touch` and `>>` on an emptyDir that survives a pod
+  sandbox restart (k3s or containerd restarting on the node). The init container then runs again and appends a second
+  copy, ACL `user` lines included, and Valkey 9 crash-loops on "Duplicate user found". It truncates the file instead.
+  A pod already in that loop needs deleting once (its emptyDir is new): an apply's rolling update does that.
 
 ### Moving an application (once each)
 

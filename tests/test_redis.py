@@ -14,7 +14,7 @@ VALUES = yaml.safe_load((ROOT / 'deploy/minikube/redis/values.yaml').read_text()
 ALERTS = yaml.safe_load((ROOT / 'deploy/minikube/observability/prometheus/files/alerts.yml').read_text())
 EDGE = yaml.safe_load((ROOT / 'deploy/minikube/istio/edge/values.yaml').read_text())
 PROMETHEUS = yaml.safe_load((ROOT / 'deploy/minikube/observability/prometheus/values.yaml').read_text())
-POSTRENDER = ROOT / 'deploy/minikube/redis/postrender-haproxy.sh'
+POSTRENDER = ROOT / 'deploy/minikube/redis/postrender.sh'
 IPS = ['192.0.2.1/32', '198.51.100.0/24']
 CLIENTS = ['jithendar', 'roboshop-ai']
 
@@ -84,12 +84,25 @@ def test_tenants_are_terraform_variables_not_chart_values():
         assert f'{name}' in tfvars and f'namespace = "{namespace}"' in tfvars
 
 
+INIT = '              set -e\n              touch /tmp/valkey/valkey.conf\n              echo "" >> /tmp/valkey/valkey.conf\n'
+HAPROXY = '              defaults\n                  timeout client 30s\n                  timeout server 30s\n'
+
+
 def test_postrender_adds_a_tunnel_timeout_and_fails_when_the_chart_changes():
-    rendered = '              defaults\n                  timeout client 30s\n                  timeout server 30s\n'
-    out = subprocess.run([str(POSTRENDER)], input=rendered, capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([str(POSTRENDER)], input=INIT + HAPROXY, capture_output=True, text=True, check=True).stdout
     assert out.splitlines()[-1] == '                  timeout tunnel 1h'
-    failed = subprocess.run([str(POSTRENDER)], input='kind: Service\n', capture_output=True, text=True)
-    assert failed.returncode != 0 and 'not found' in failed.stderr
+    failed = subprocess.run([str(POSTRENDER)], input=INIT, capture_output=True, text=True)
+    assert failed.returncode != 0 and '"timeout server 30s" not found' in failed.stderr
+
+
+def test_postrender_makes_the_init_container_write_valkey_conf_once():
+    # The emptyDir outlives a sandbox restart (k3s restarting on the node): an appending init container ran twice and
+    # declared every ACL user twice, which Valkey 9 refuses to start with (Dec 17).
+    out = subprocess.run([str(POSTRENDER)], input=INIT + HAPROXY, capture_output=True, text=True, check=True).stdout
+    assert 'touch /tmp/valkey/valkey.conf' not in out
+    assert '              : > /tmp/valkey/valkey.conf\n              echo "" >> /tmp/valkey/valkey.conf' in out
+    failed = subprocess.run([str(POSTRENDER)], input=HAPROXY, capture_output=True, text=True)
+    assert failed.returncode != 0 and '"touch /tmp/valkey/valkey.conf" not found' in failed.stderr
 
 
 def test_no_allowlist_no_render():

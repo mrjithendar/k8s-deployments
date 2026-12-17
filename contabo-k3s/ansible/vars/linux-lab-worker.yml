@@ -3,15 +3,17 @@
 # (Phase 20, KAN-193): every Lab Job selects all three labels and tolerates the taint, and nothing else tolerates it.
 lab_node: linux-lab
 
-# preflight (read only, the default) | plan (read only) | network | join | configure | status (read only) | verify
-# (read only) | cordon | uncordon | drain | upgrade | rollback | remove.
+# preflight (read only, the default) | plan (read only) | restart | network | join | configure | status (read only) |
+# verify (read only) | cordon | uncordon | drain | upgrade | rollback | remove. restart restarts linux-lab once through
+# Contabo and looks for the private network card afterwards; it changes nothing else and works in either mode.
 lab_action: preflight
-lab_actions: [preflight, plan, network, join, configure, status, verify, cordon, uncordon, drain, upgrade, rollback,
+lab_actions: [preflight, plan, restart, network, join, configure, status, verify, cordon, uncordon, drain, upgrade, rollback,
               remove]
 lab_read_only_actions: [preflight, plan, status, verify]
 # Actions that change linux-lab itself or take its work away need the run's confirm input to be exactly this.
 lab_confirm: ""
 lab_confirmations:
+  restart: restart linux-lab
   network: network linux-lab
   join: join linux-lab
   drain: drain linux-lab
@@ -20,6 +22,10 @@ lab_confirmations:
   remove: remove linux-lab
 # Only with inventory/linux-lab.yml's linux_lab_mode at dedicated-worker (an owner-approved pull request).
 lab_dedicated_actions: [network, join, configure, upgrade]
+# How restart finds linux-lab in the Contabo account (../discover-lab-worker.sh, read only): the region and the exact
+# display name, as in terraform/nodes.auto.tfvars.
+lab_contabo_region: EU
+lab_contabo_display_name: linux-lab
 
 lab_labels:
   moks.io/workload: lab

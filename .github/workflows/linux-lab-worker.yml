@@ -6,6 +6,7 @@ name: Contabo K3s - Linux Lab Worker Management
 # Started by hand only. Desktop management stays in "Linux Lab - Desktop Management" (linux-lab-desktop.yml).
 #
 # Actions: preflight (read only, the default) | plan (read only) | status (read only) | verify (read only) |
+#   restart (confirm "restart linux-lab": one restart through Contabo, then a look for the private network card) |
 #   network (confirm "network linux-lab": the private network card; restarts linux-lab through Contabo when the card
 #   is missing) | join (confirm "join linux-lab") | configure | cordon | uncordon | drain (confirm "drain linux-lab") |
 #   upgrade (confirm "upgrade linux-lab") | rollback (confirm "rollback linux-lab") | remove (confirm "remove linux-lab").
@@ -18,7 +19,7 @@ name: Contabo K3s - Linux Lab Worker Management
 #   LINUX_LAB_SSH_PRIVATE_KEY, LINUX_LAB_HOST (secrets), LINUX_LAB_SSH_HOST_KEY (variable, optional): linux-lab's own
 #     SSH access, as in the desktop workflow.
 #   K3S_TOKEN (secret): the cluster's join token. It reaches the run for join and upgrade only.
-#   CONTABO_* (secrets): the Contabo API, for network only (restart-instance.sh).
+#   CONTABO_* (secrets): the Contabo API, for restart and network only (restart-instance.sh).
 # This repository is public, and so are its run logs: every output is filtered (env REDACT).
 on:
   workflow_dispatch:
@@ -30,6 +31,7 @@ on:
         options:
           - preflight
           - plan
+          - restart
           - status
           - verify
           - network
@@ -42,7 +44,7 @@ on:
           - rollback
           - remove
       confirm:
-        description: For network, join, drain, upgrade, rollback and remove, type "<action> linux-lab"
+        description: For restart, network, join, drain, upgrade, rollback and remove, type "<action> linux-lab"
         type: string
         default: ''
 
@@ -81,7 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$ACTION" in
-            network|join|drain|upgrade|rollback|remove)
+            restart|network|join|drain|upgrade|rollback|remove)
               [[ "$CONFIRM" == "$ACTION linux-lab" ]] \
                 || { echo "::error::$ACTION needs confirm set to: $ACTION linux-lab"; exit 1; } ;;
           esac
@@ -143,16 +145,16 @@ jobs:
           ansible-playbook -i terraform_provider.yml -i inventory/linux-lab.yml --syntax-check linux-lab-worker.yml 2>&1 | sed -u -E "$REDACT"
           ansible-playbook -i terraform_provider.yml -i inventory/linux-lab.yml linux-lab-worker.yml --list-hosts 2>&1 | sed -u -E "$REDACT"
 
-      # The join token reaches this step for join and upgrade only, the Contabo API for network only.
+      # The join token reaches this step for join and upgrade only, the Contabo API for restart and network only.
       - name: ${{ inputs.action }}
         working-directory: contabo-k3s/ansible
         env:
           LINUX_LAB_HOST: ${{ secrets.LINUX_LAB_HOST }}
           K3S_TOKEN: ${{ (inputs.action == 'join' || inputs.action == 'upgrade') && secrets.K3S_TOKEN || '' }}
-          CNTB_OAUTH2_CLIENT_ID: ${{ inputs.action == 'network' && secrets.CONTABO_CLIENT_ID || '' }}
-          CNTB_OAUTH2_CLIENT_SECRET: ${{ inputs.action == 'network' && secrets.CONTABO_CLIENT_SECRET || '' }}
-          CNTB_OAUTH2_USER: ${{ inputs.action == 'network' && secrets.CONTABO_API_USER || '' }}
-          CNTB_OAUTH2_PASS: ${{ inputs.action == 'network' && secrets.CONTABO_API_PASSWORD || '' }}
+          CNTB_OAUTH2_CLIENT_ID: ${{ (inputs.action == 'restart' || inputs.action == 'network') && secrets.CONTABO_CLIENT_ID || '' }}
+          CNTB_OAUTH2_CLIENT_SECRET: ${{ (inputs.action == 'restart' || inputs.action == 'network') && secrets.CONTABO_CLIENT_SECRET || '' }}
+          CNTB_OAUTH2_USER: ${{ (inputs.action == 'restart' || inputs.action == 'network') && secrets.CONTABO_API_USER || '' }}
+          CNTB_OAUTH2_PASS: ${{ (inputs.action == 'restart' || inputs.action == 'network') && secrets.CONTABO_API_PASSWORD || '' }}
         run: |
           set -euo pipefail
           extra="$(jq -cn --arg action "$ACTION" --arg confirm "$CONFIRM" '{lab_action: $action, lab_confirm: $confirm}')"

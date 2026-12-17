@@ -24,10 +24,10 @@ WORKFLOW = yaml.safe_load(WORKFLOW_TEXT)
 JOB = WORKFLOW['jobs']['worker']
 STEPS = JOB['steps']
 
-ACTIONS = ['preflight', 'plan', 'network', 'join', 'configure', 'status', 'verify', 'cordon', 'uncordon', 'drain',
+ACTIONS = ['preflight', 'plan', 'restart', 'network', 'join', 'configure', 'status', 'verify', 'cordon', 'uncordon', 'drain',
            'upgrade', 'rollback', 'remove']
 READ_ONLY = ['preflight', 'plan', 'status', 'verify']
-CONFIRMED = ['network', 'join', 'drain', 'upgrade', 'rollback', 'remove']
+CONFIRMED = ['restart', 'network', 'join', 'drain', 'upgrade', 'rollback', 'remove']
 
 
 def walk(tasks):
@@ -165,8 +165,8 @@ def test_the_desktop_stays_up_and_is_never_touched():
         for module in ('ansible.builtin.service', 'ansible.builtin.systemd', 'ansible.builtin.systemd_service'):
             assert module not in task, task.get('name')
     assert not re.search(r'ansible\.builtin\.reboot|shutdown -r', PLAYBOOK_TEXT)
-    # The only restart is the Contabo one for the private network card, behind the network confirm.
-    assert PLAYBOOK_TEXT.count('restart-instance.sh') == 1
+    # The only restarts are Contabo's, for the private network card, behind the restart and network confirms.
+    assert PLAYBOOK_TEXT.count('restart-instance.sh') == 2
     network = next(t for t in all_tasks() if t.get('name') == 'Private network card and address (network)')
     assert network['when'] == "lab_action == 'network'"
 
@@ -224,6 +224,8 @@ needs_ansible = pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason='ansible-pla
     ('remove', 'remove linux-lab', 'standalone', '', True),
     ('cordon', '', 'standalone', '', True),
     ('drain', 'drain linux', 'dedicated-worker', '', False),
+    ('restart', '', 'standalone', '', False),                   # no confirm
+    ('restart', 'restart linux-lab', 'standalone', '', True),   # either mode
 ])
 def test_guards(tmp_path, action, confirm, mode, token, ok):
     result = run_guards(tmp_path, action, confirm, mode, token=token)
@@ -245,6 +247,7 @@ def test_guards_refuse_linux_lab_as_a_managed_node(tmp_path):
     ('plan', '', 'standalone', True),
     ('cordon', '', 'standalone', False),
     ('network', 'network linux-lab', 'dedicated-worker', False),
+    ('restart', 'restart linux-lab', 'standalone', True),    # finds linux-lab in Contabo itself
 ])
 def test_guards_before_terraform_knows_linux_lab(tmp_path, action, confirm, mode, ok):
     result = run_guards(tmp_path, action, confirm, mode, known=False)
@@ -292,7 +295,7 @@ def test_workflow_secrets_reach_only_the_actions_that_need_them():
     env = run['env']
     assert env['K3S_TOKEN'] == "${{ (inputs.action == 'join' || inputs.action == 'upgrade') && secrets.K3S_TOKEN || '' }}"
     for name in ('CNTB_OAUTH2_CLIENT_ID', 'CNTB_OAUTH2_CLIENT_SECRET', 'CNTB_OAUTH2_USER', 'CNTB_OAUTH2_PASS'):
-        assert env[name].startswith("${{ inputs.action == 'network' && secrets.")
+        assert env[name].startswith("${{ (inputs.action == 'restart' || inputs.action == 'network') && secrets.")
     assert WORKFLOW_TEXT.count('secrets.K3S_TOKEN') == 1
     assert 'sed -u -E "$REDACT"' in run['run']
     assert '--arg confirm "$CONFIRM"' in run['run']
@@ -365,3 +368,19 @@ def test_the_lab_worker_is_documented():
     for action in ACTIONS:
         assert f'`{action}`' in doc
     assert 'linux-lab-worker.md' in (ROOT / 'docs/linux-lab-runner.md').read_text()
+
+
+def test_restart_restarts_once_and_changes_nothing_else():
+    block = next(t for t in all_tasks() if t.get('name') == 'Restart linux-lab once through Contabo (restart)')
+    assert block['when'] == "lab_action == 'restart'"
+    names = [t['name'] for t in block['block']]
+    assert names.index('Exactly one running server is linux-lab') < names.index('Restart')
+    modules = {m for t in block['block'] for m in t if m.startswith('ansible.builtin.')}
+    assert not modules & {'ansible.builtin.copy', 'ansible.builtin.file', 'ansible.builtin.template',
+                          'ansible.builtin.apt', 'ansible.builtin.systemd', 'ansible.builtin.lineinfile'}
+    restart = next(t for t in block['block'] if t['name'] == 'Restart')
+    assert 'restart-instance.sh' in restart['ansible.builtin.command'] and restart['no_log'] is True
+    # The changing blocks never run for restart.
+    for name in ('Join or upgrade the k3s agent', 'Private network card and address (network)'):
+        task = next(t for t in all_tasks() if t.get('name') == name)
+        assert "'restart'" not in str(task['when'])

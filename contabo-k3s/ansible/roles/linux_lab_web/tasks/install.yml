@@ -16,8 +16,9 @@
       - linux_lab_web_tunnel_token is match('^[A-Za-z0-9+/=_-]+$')
       - linux_lab_web_password_sha256 is match('^[0-9A-Fa-f]{64}$')
     fail_msg: >-
-      Secret LINUX_LAB_TUNNEL_TOKEN (the Cloudflare Tunnel token) or DESKTOP_WEB_PASSWORD_SHA256 (64 hex characters)
-      is missing or not in its expected form. Nothing was changed.
+      Secret LINUX_LAB_TUNNEL_TOKEN (the Cloudflare Tunnel token) or the login's password (the Contabo secret
+      linux-lab-desktop: run rotate-password once if it is not there yet) is missing or not in its expected form.
+      Nothing was changed.
     quiet: true
   no_log: true
 

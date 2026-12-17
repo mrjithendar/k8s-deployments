@@ -483,7 +483,7 @@ WEB_DEFAULTS = yaml.safe_load((WEB / 'defaults/main.yml').read_text())
 
 
 def web_step():
-    return next(s for s in LAB_JOB['steps'] if s.get('if') == "startsWith(inputs.action, 'web-')")
+    return next(s for s in LAB_JOB['steps'] if 'linux-lab-web.yml --limit' in s.get('run', ''))
 
 
 def test_web_playbook_targets_the_one_standalone_host():
@@ -542,10 +542,13 @@ def test_web_actions_run_only_the_web_playbook():
     assert desktop['if'] == ("inputs.action != 'preflight' && inputs.action != 'rdp-allow' &&"
                              " !startsWith(inputs.action, 'web-') && !startsWith(inputs.action, 'moks-lab-')")
     step = web_step()
+    # rotate-password runs it too, as web-password: only the browser login's password changes.
+    assert step['if'] == "startsWith(inputs.action, 'web-') || inputs.action == 'rotate-password'"
+    assert '[[ "$action" == rotate-password ]] && action=web-password' in step['run']
     assert 'linux-lab-web.yml --limit "$TARGET"' in step['run'] and ' linux-lab.yml' not in step['run']
     assert 'args+=(--check --diff)' in step['run']
     main = yaml.safe_load((WEB / 'tasks/main.yml').read_text())
-    assert main[0]['ansible.builtin.assert']['that'][0] == "linux_lab_web_action in " + str(WEB_ACTIONS)
+    assert main[0]['ansible.builtin.assert']['that'][0] == "linux_lab_web_action in " + str(WEB_ACTIONS + ['web-password'])
     assert WEB_DEFAULTS['linux_lab_web_action'] == 'web-status'
 
 
@@ -953,3 +956,70 @@ def test_session_test_cannot_pass_without_a_tunnel_or_a_display():
     assert '[[ "$first_displays" != 1 ]]' in script
     assert '[[ "$(displays)" != 1 ]]' in script
     assert 'MaxSessions' in script
+
+
+# The desktop password (one password for the desktop user and the browser login): made by the workflow and kept only
+# in the Contabo secret linux-lab-desktop (type password); the workflow passes on hashes, never the password.
+LAB_PASSWORD = ROOT / 'contabo-k3s/lab-password.sh'
+
+
+def password_step():
+    return next(s for s in LAB_JOB['steps'] if s.get('name') == 'Password (Contabo secret)')
+
+
+def test_password_step_reads_the_contabo_secret_and_passes_on_only_masked_hashes():
+    step = password_step()
+    names = [s.get('name') for s in LAB_JOB['steps']]
+    assert names.index('Password (Contabo secret)') < names.index('Preflight (read only)')
+    assert step['if'] == ("contains(fromJSON('[\"install\",\"configure\",\"rotate-password\",\"web-install\"]'),"
+                          " inputs.action)")
+    assert step['env'] == {'CNTB_OAUTH2_CLIENT_ID': '${{ secrets.CONTABO_CLIENT_ID }}',
+                           'CNTB_OAUTH2_CLIENT_SECRET': '${{ secrets.CONTABO_CLIENT_SECRET }}',
+                           'CNTB_OAUTH2_USER': '${{ secrets.CONTABO_API_USER }}',
+                           'CNTB_OAUTH2_PASS': '${{ secrets.CONTABO_API_PASSWORD }}',
+                           'HASH_SECRET_SET': "${{ secrets.DESKTOP_PASSWORD_HASH != '' }}"}
+    run = step['run']
+    # Only a real rotate-password saves a new password; check mode saves nothing.
+    assert 'if [[ "$ACTION" == rotate-password && "$CHECK_MODE" != true ]]; then mode="rotate"; fi' in run
+    assert 'lab-password.sh new "$pw"), not saved (check mode)' in run
+    # The password, and each hash made from it, is masked before anything else can print it, then deleted.
+    for value in ('$(cat "$pw")', '$(cat "$dir/desktop.hash")', '$(cat "$dir/web.sha256")'):
+        assert f'echo "::add-mask::{value}"' in run
+    assert run.index('::add-mask::$(cat "$pw")') < run.index('openssl passwd -6 -stdin < "$pw"')
+    assert 'rm -f "$pw"' in run and 'install -d -m 700 "$dir"' in run
+    desktop = next(s for s in LAB_JOB['steps'] if 'linux_desktop_action: $action' in s.get('run', ''))
+    assert 'lab-passwords/desktop.hash' in desktop['run']
+    assert desktop['env']['DESKTOP_PASSWORD_HASH'] == (
+        "${{ contains(fromJSON('[\"install\",\"configure\"]'), inputs.action) && secrets.DESKTOP_PASSWORD_HASH || '' }}")
+    assert 'lab-passwords/web.sha256' in web_step()['run']
+    assert '"$RUNNER_TEMP/lab-passwords"' in LAB_JOB['steps'][-1]['run']
+
+
+def test_lab_password_script_writes_the_value_only_to_a_private_file(tmp_path):
+    script = LAB_PASSWORD.read_text()
+    assert 'umask 077' in script or 'chmod 600' in script or 'install -m 600' in script
+    assert '"type":"password"' in script.replace(' ', '') or 'type: "password"' in script
+    # A new password meets Contabo's policy and is never printed.
+    import subprocess
+    for _ in range(50):
+        out = tmp_path / 'pw'
+        res = subprocess.run(['bash', str(LAB_PASSWORD), 'new', str(out)], capture_output=True, text=True, check=True)
+        value = out.read_text()
+        assert res.stdout.strip() == 'generated' and value not in res.stdout + res.stderr
+        assert oct(out.stat().st_mode & 0o777) == '0o600'
+        assert len(value) == 24 and re.fullmatch(r'[A-Za-z0-9!@#$^&*?_~]+', value)
+        assert re.search('[A-Z]', value) and re.search('[a-z]', value)
+        assert len(re.findall('[0-9]', value)) >= 3 and len(re.findall('[!@#$^&*?_~]', value)) >= 1
+    bad = subprocess.run(['bash', str(LAB_PASSWORD), 'get', 'Bad Name', str(tmp_path / 'x')], capture_output=True)
+    assert bad.returncode == 2 and not (tmp_path / 'x').exists()
+
+
+def test_rotate_password_changes_only_the_browser_login_on_the_web_side():
+    task = yaml.safe_load((WEB / 'tasks/password.yml').read_text())
+    text = yaml.safe_dump(task)
+    for t in task:
+        if 'block' in t:
+            for inner in t['block']:
+                if 'password_sha256' in yaml.safe_dump(inner) or 'user-mapping' in yaml.safe_dump(inner):
+                    assert inner.get('no_log') is True, inner['name']
+    assert 'restart guacamole' in text and 'cloudflared' not in text and 'compose up' not in text

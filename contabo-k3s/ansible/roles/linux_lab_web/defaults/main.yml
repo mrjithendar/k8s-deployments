@@ -11,7 +11,8 @@ linux_lab_web_confirm_remove: ""
 # From the workflow's environment, never written anywhere else.
 # The tunnel token of the Cloudflare Tunnel (Zero Trust > Networks > Tunnels), secret LINUX_LAB_TUNNEL_TOKEN.
 linux_lab_web_tunnel_token: "{{ lookup('ansible.builtin.env', 'LINUX_LAB_TUNNEL_TOKEN') }}"
-# SHA-256 (hex) of the Guacamole login password, secret DESKTOP_WEB_PASSWORD_SHA256. With the desktop password, one
+# SHA-256 (hex) of the Guacamole login password: the desktop password, from the Contabo secret linux-lab-desktop
+# (the workflow's password step), or else GitHub secret DESKTOP_WEB_PASSWORD_SHA256. With the desktop password, one
 # sign-in in the browser also signs in to the desktop (the RDP connection passes the Guacamole login on).
 linux_lab_web_password_sha256: "{{ lookup('ansible.builtin.env', 'DESKTOP_WEB_PASSWORD_SHA256') }}"
 

@@ -215,7 +215,8 @@ linux_desktop_ssh_tunnel_only: true
 # --- Users ---------------------------------------------------------------------------------------------------------
 linux_desktop_user: jithendar
 linux_desktop_user_comment: Jithendar (desktop)
-# A crypt(3) hash (yescrypt "$y$..." or SHA-512 "$6$..."), from secret DESKTOP_PASSWORD_HASH. Set when the account is
+# A crypt(3) hash (yescrypt "$y$..." or SHA-512 "$6$..."): on linux-lab, made by the workflow from the Contabo secret
+# linux-lab-desktop; else (and on worker-3) from secret DESKTOP_PASSWORD_HASH. Set when the account is
 # created, and afterwards only by the rotate-password action.
 linux_desktop_password_hash: "{{ lookup('ansible.builtin.env', 'DESKTOP_PASSWORD_HASH') }}"
 linux_desktop_rotate_password: false

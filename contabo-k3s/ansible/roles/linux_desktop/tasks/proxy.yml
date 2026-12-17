@@ -49,7 +49,7 @@
 - name: Squid reads only the forwarder's settings
   ansible.builtin.copy:
     content: |
-      # {{ ansible_managed }}: linux_desktop role (linux_desktop_proxy). Squid is only the desktop's forwarder here;
+      # Ansible managed: linux_desktop role (linux_desktop_proxy). Squid is only the desktop's forwarder here;
       # uninstall purges it together with this file.
       include /etc/squid/conf.d/linux-desktop-forwarder.conf
     dest: /etc/squid/squid.conf
@@ -89,7 +89,7 @@
 - name: The desktop session uses the forwarder
   ansible.builtin.copy:
     content: |
-      # {{ ansible_managed }}: linux_desktop role (linux_desktop_proxy). Websites through the lab proxy.
+      # Ansible managed: linux_desktop role (linux_desktop_proxy). Websites through the lab proxy.
       [system/proxy]
       mode='manual'
       ignore-hosts={{ linux_desktop_proxy_ignore_hosts | to_json | replace('"', "'") }}

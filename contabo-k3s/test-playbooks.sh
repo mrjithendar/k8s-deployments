@@ -137,7 +137,8 @@ gateway=$!
 inventory agent 192.0.2.2
 play edge.yml -e private_ip=127.0.0.1
 systemctl is-active --quiet haproxy || { echo "HAProxy (edge) is not running." >&2; exit 1; }
-for want in 'bind :80' 'bind :443' 'server gateway 127.0.0.1:31080 send-proxy-v2' 'server gateway 127.0.0.1:31443 send-proxy-v2'; do
+for want in 'bind :80' 'bind :443' 'bind :3389' 'server gateway 127.0.0.1:31080 send-proxy-v2' \
+  'server gateway 127.0.0.1:31443 send-proxy-v2' 'server gateway 127.0.0.1:31390 send-proxy-v2'; do
   grep -q -- "$want" /etc/haproxy/haproxy.cfg || { echo "edge haproxy.cfg lacks: $want" >&2; exit 1; }
 done
 # The handler's reload only signals HAProxy and returns: for a moment the old process, still running

@@ -91,10 +91,12 @@ kept on its volume. Clients that require Network Level Authentication (CredSSP) 
 - **Port-forward (the default, from anywhere with kubectl access):**
   `kubectl -n ubuntu-desktop port-forward pod/ubuntu-desktop-0 3389:3389`, then RDP to `localhost:3389`. User
   `desktop`, with the password from the Contabo secret.
-- **Direct RDP (off by default):** set GitHub secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` in environment `contabo-k3s`
-  to a JSON list of IPv4 addresses or networks, /16 or narrower (for example `["203.0.113.4", "198.51.100.0/24"]`), and
-  run **Create Contabo k3s**, infrastructure only. A NodePort Service (31389, `rdp.nodePort`) then answers on worker-4
-  for those addresses only. An empty or unset secret removes the Service.
+- **Direct RDP at `rdp.jithendar.com:3389` (off by default):** set GitHub secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS`
+  in environment `contabo-k3s` to a JSON list of IPv4 addresses or networks, /16 or narrower (for example
+  `["203.0.113.4", "198.51.100.0/24"]`), and run **Create Contabo k3s** with scope cluster and infrastructure (the DNS
+  record and the firewall are in the cluster stage, the route in the infrastructure stage). Then point the RDP client
+  at `rdp.jithendar.com` (port 3389, the default). An empty or unset secret removes the gateway's listener, route
+  and Service.
 
 The allow-list is personal, so it lives only in the secret, Terraform's state and a Helm release Secret. The Terraform
 variable is sensitive, so plans and logs show it as hidden, and Terraform's checks name the secret without printing its
@@ -103,20 +105,27 @@ entries.
 The first time you connect, compare the certificate fingerprint your client shows with the one in the pod's log
 (`kubectl -n ubuntu-desktop logs ubuntu-desktop-0 | grep 'RDP certificate'`).
 
-### Why only the listed addresses get in
+### How a connection gets in, and why only the listed addresses do
 
-worker-4's firewall (ufw) does not filter this port, and cannot: kube-proxy rewrites a NodePort connection to the
-pod's address in the `nat` table, and from there it is a forwarded packet, which ufw's INPUT rules never see.
-
-The filter is the chart's NetworkPolicy, enforced by k3s's own network policy controller (kube-router, whose chain
-`KUBE-ROUTER-FORWARD` is the first rule of the node's FORWARD chain). It admits port 3389 only from the allow-list's
-`ipBlock`s. The Service has `externalTrafficPolicy: Local`, so the source address stays the client's, and the other
-nodes, which have no desktop pod, drop the port instead of forwarding it. The Service is IPv4 only.
+1. `rdp.jithendar.com` is a DNS-only (grey cloud) A record for worker-4's public address, made by
+   `contabo-k3s/terraform/cloudflare.tf` from Terraform's state (`cloudflare.rdp_hostname` in `nodes.auto.tfvars`):
+   Cloudflare's proxy carries web traffic only, so `jithendar.com` itself cannot carry RDP.
+2. ufw on the workers allows 3389 (`contabo-k3s/ansible/prepare.yml`), and HAProxy there (`edge.yml`) sends it to the
+   Istio ingress gateway's NodePort 31390 with a PROXY protocol v2 header that carries the client's address, as it
+   does for 80 and 443.
+3. The gateway (port 3389, `deploy/minikube/istio/ingressgateway-nodeport.yaml`) reads that header, which it requires
+   on this port, and its AuthorizationPolicy `ubuntu-desktop-rdp-allowlist` closes every connection whose client
+   address is not in the allow-list (IPv4 only), before a byte reaches the desktop. TLS is xrdp's own, end to end.
+4. The desktop's NetworkPolicy admits port 3389 only from the gateway's pods.
 
 Test it from outside, which is the real proof: from an allowed address the RDP client gets a login screen; from
-another address (a phone's mobile data) the connection times out; the same port on another worker times out too. If a
-blocked address connects, delete the Service at once (`kubectl -n ubuntu-desktop delete svc ubuntu-desktop`;
-port-forward keeps working).
+another address (a phone's mobile data) the connection is closed at once. If a blocked address gets a login screen,
+delete the RDP Gateway at once (`kubectl -n istio-ingress delete gateway ubuntu-desktop-rdp`; port-forward keeps
+working).
+
+The gateway's NodePorts (31080, 31443 and 31390) also answer on the workers' public addresses, which ufw does not
+filter, and a client there could send its own PROXY header with an address of its choosing. That is true of the 443
+TCP hosts' allow-lists too; limiting the NodePorts to the private network closes it for all of them.
 
 ## Persistence
 
@@ -196,7 +205,8 @@ desktop raises no alert: status says why it is not running.
 3. Make the package public once: GitHub, your profile, Packages, `ubuntu-desktop`, Package settings, Change
    visibility. worker-4 pulls it without credentials, like the other `ghcr.io/mrjithendar` images.
 4. Merge the digest pull request.
-5. Optional, for direct RDP: set secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` (above). Without it, use port-forward.
+5. Optional, for RDP at `rdp.jithendar.com`: set secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` (above). Without it, use
+   port-forward.
 6. Run **Create Contabo k3s** with scope "infrastructure only". It makes namespace `ubuntu-desktop` and the release.
    The check after it reports "installed, not running" until step 7.
 7. Run **Ubuntu Desktop - Management** with `set-password`, then with `verify`.

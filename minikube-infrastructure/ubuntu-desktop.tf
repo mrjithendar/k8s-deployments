@@ -73,5 +73,6 @@ resource "helm_release" "ubuntu_desktop" {
     }
   }
 
-  depends_on = [helm_release.gatekeeper_constraints, helm_release.local_path_provisioner]
+  # istio_edge: the gateway (its port 3389) and the Istio kinds that gateway.yaml uses.
+  depends_on = [helm_release.gatekeeper_constraints, helm_release.local_path_provisioner, helm_release.istio_edge]
 }

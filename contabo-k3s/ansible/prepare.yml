@@ -21,6 +21,10 @@
     web_cidrs: >-
       {{ ['0.0.0.0/0'] if inventory_hostname in groups['agent'] | default([])
          else (lb_allowed_cidrs if inventory_hostname in groups['lb'] | default([]) else []) }}
+    # Who may reach 3389 (RDP to the Ubuntu desktop, edge.yml): anyone on a worker. The Istio gateway lets only the
+    # desktop's allow-list through (deploy/minikube/ubuntu-desktop, authorizationpolicy.yaml), as it does for 443's
+    # TCP hosts. The HAProxy server (role lb) does not carry RDP.
+    rdp_cidrs: "{{ ['0.0.0.0/0'] if inventory_hostname in groups['agent'] | default([]) else [] }}"
   handlers:
     - name: Reload SSH
       ansible.builtin.service:
@@ -268,6 +272,18 @@
       retries: 5
       delay: 5
 
+    - name: Allow RDP to the Ubuntu desktop
+      community.general.ufw:
+        rule: allow
+        port: "3389"
+        proto: tcp
+        from_ip: "{{ item }}"
+      loop: "{{ rdp_cidrs }}"
+      register: ufw_run
+      until: ufw_run is succeeded
+      retries: 5
+      delay: 5
+
     # community.general.ufw's state: enabled runs ufw enable every time, which reloads an enabled firewall and opens
     # the window above on every run. ufw-guarded enable changes only what differs, so a firewall that is already on
     # with incoming denied is not reloaded at all.
@@ -295,8 +311,8 @@
       ansible.builtin.command: "ufw delete {{ item }}"
       loop: >-
         {{ added.stdout_lines | map('regex_replace', '^ufw ', '')
-           | select('match', '^allow (from \S+|from \S+ to any port (22|80|443|6443) proto tcp|(22|80|443|6443)/tcp)$')
-           | reject('in', wanted_nodes + wanted_ssh + wanted_api + wanted_web) | list }}
+           | select('match', '^allow (from \S+|from \S+ to any port (22|80|443|3389|6443) proto tcp|(22|80|443|3389|6443)/tcp)$')
+           | reject('in', wanted_nodes + wanted_ssh + wanted_api + wanted_web + wanted_rdp) | list }}
       changed_when: true
       register: ufw_run
       until: ufw_run is succeeded
@@ -318,6 +334,10 @@
           {{ ((web_ranges | map('regex_replace', '^(.*)$', 'allow from \1 to any port 80 proto tcp') | list)
               + (web_ranges | map('regex_replace', '^(.*)$', 'allow from \1 to any port 443 proto tcp') | list))
              | map('regex_replace', '^allow from 0\.0\.0\.0/0 to any port (80|443) proto tcp$', 'allow \1/tcp') | list }}
+        wanted_rdp: >-
+          {{ rdp_cidrs | map('ansible.utils.ipaddr', 'network/prefix') | map('regex_replace', '/32$', '')
+             | map('regex_replace', '^(.*)$', 'allow from \1 to any port 3389 proto tcp')
+             | map('replace', 'allow from 0.0.0.0/0 to any port 3389 proto tcp', 'allow 3389/tcp') | list }}
 
     # Each ufw allow or delete above reloads ufw's own rules on an enabled firewall, in the same window as a reload.
     - name: Check that ufw's rules stayed loaded

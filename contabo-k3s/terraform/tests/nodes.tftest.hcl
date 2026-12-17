@@ -131,6 +131,31 @@ run "haproxy_with_cloudflare_dns" {
     && length(cloudflare_load_balancer.web) == 0)
     error_message = "haproxy: the hostname is one proxied record for the HAProxy server, and no Cloudflare load balancer."
   }
+  assert {
+    condition     = length(cloudflare_dns_record.rdp) == 0
+    error_message = "Without cloudflare.rdp_hostname there is no RDP record."
+  }
+}
+
+run "rdp_record_for_the_gui_worker" {
+  command = apply
+  variables {
+    cloudflare  = { account_id = "acc", zone_id = "zone", hostname = "apps.example.com", rdp_hostname = "rdp.example.com" }
+    node_labels = { worker-2 = { "moks.io/gui" = "true" }, master-1 = { "moks.io/gui" = "true" } }
+  }
+
+  assert {
+    condition = (keys(cloudflare_dns_record.rdp) == ["worker-2"]
+      && cloudflare_dns_record.rdp["worker-2"].name == "rdp.example.com"
+      && cloudflare_dns_record.rdp["worker-2"].type == "A"
+      && cloudflare_dns_record.rdp["worker-2"].content == "192.0.2.10"
+    && !cloudflare_dns_record.rdp["worker-2"].proxied)
+    error_message = "rdp_hostname: one DNS-only A record per GUI worker, from the server's own address (a GUI label on a server is not a worker)."
+  }
+  assert {
+    condition     = keys(cloudflare_dns_record.web) == ["lb-1"] && cloudflare_dns_record.web["lb-1"].proxied
+    error_message = "The web hostname's record is unchanged by the RDP record."
+  }
 }
 
 run "private_network" {

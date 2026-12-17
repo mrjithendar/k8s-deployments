@@ -98,7 +98,7 @@ kept on its volume. Clients that require Network Level Authentication (CredSSP) 
   record and the firewall are in the cluster stage, the route in the infrastructure stage). Then point the RDP client
   at `rdp.jithendar.com` (port 3389, the default). The run's Check settings step says how many entries it used and
   from where. After that, a changed list needs only **Update IP allow-list** (about a minute). With none, the gateway has no listener, route or Service, and the client's session ends at once
-  (Windows App: error 0x4).
+  (Windows App: error 0x4). Example addresses (192.0.2.x, 198.51.100.x, 203.0.113.x) in the secret fail the run.
 
 The allow-list is personal, so it lives only in the secret, Terraform's state and a Helm release Secret. The Terraform
 variable is sensitive, so plans and logs show it as hidden, and Terraform's checks name the secret without printing its

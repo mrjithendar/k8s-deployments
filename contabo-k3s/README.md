@@ -37,6 +37,8 @@ There must be exactly one `server`; the plan stops otherwise and says how many i
 - **Add a node:** buy a server with one of those plans in the control panel, at the same location as the others (a
   private network spans one data center), wait until it runs, and run the workflow with `allow_new_servers`. Terraform
   takes it over, which **reinstalls** it, and writes its node name into its display name (`jithendar-worker-4`).
+  Per-node labels go in `node_labels` in `nodes.auto.tfvars`; worker 4 (the former linux-lab VPS) is the example:
+  [docs/contabo-worker-4.md](../docs/contabo-worker-4.md).
 - **Node names** come from that display name, so a node keeps its name. A new server gets the lowest free number for
   its role (`master-N`, `worker-N`, `lb-N`) that no server in the account carries, cancelled ones included.
 - **Remove a node:** give it a display name that does not start with `jithendar-` and run the workflow with

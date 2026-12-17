@@ -12,6 +12,12 @@ plans = {
   V166 = "agent"  # Cloud VPS 6 NVMe: the workers
 }
 
+# Kubernetes labels per node, set by k3s when the node first registers (see node_labels in _variables.tf). worker-4 is
+# the Cloud VPS 6 that was linux-lab: the Ubuntu desktop chart runs there only (docs/contabo-worker-4.md).
+node_labels = {
+  worker-4 = { "moks.io/gui" = "true" }
+}
+
 # The k3s nodes' own traffic runs over a Contabo private network that Terraform creates and keeps every node in.
 private_network = true
 

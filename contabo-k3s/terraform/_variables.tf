@@ -93,3 +93,16 @@ variable "cluster_name" {
     error_message = "cluster_name is lowercase letters, digits and hyphens."
   }
 }
+
+variable "node_labels" {
+  description = "Kubernetes labels per node name (worker-4 = { \"moks.io/gui\" = \"true\" }), given to k3s with --node-label. k3s sets them only when the node first registers: a label added for a node that is already in the cluster needs kubectl label as well."
+  type        = map(map(string))
+  default     = {}
+
+  validation {
+    condition = alltrue(flatten([for node, labels in var.node_labels : [for key, value in labels :
+      can(regex("^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$", key))
+    && can(regex("^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$", value))]]))
+    error_message = "node_labels keys and values must be valid Kubernetes label keys and values (no spaces, quotes or '=')."
+  }
+}

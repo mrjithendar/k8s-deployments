@@ -78,6 +78,25 @@ want='{"master-2":{"instance_id":"205","role":"server"},"worker-1":{"instance_id
 ! env -u CNTB_OAUTH2_PASS bash "$here/discover-nodes.sh" <<<"$query" 2>"$work/err" >/dev/null || fail "ran without credentials"
 grep -q CNTB_OAUTH2_PASS "$work/err" || fail "no word on the missing credential"
 
+# worker-4: the Cloud VPS 6 that was linux-lab joins once its display name is cleared in the panel, and takes the next
+# free worker name; while it is still called linux-lab it stays out.
+w4() {  # $1: linux-lab's display name; prints the answer
+  mkdir -p "$work/w4"
+  {
+    printf '{"_pagination":{"page":1,"size":100,"totalPages":1},"data":['
+    printf '{"name":"vmi0000301","instanceId":301,"displayName":"jithendar-master-1","productId":"V153","region":"EU","status":"running"},'
+    for n in 1 2 3; do
+      printf '{"name":"vmi000031%s","instanceId":31%s,"displayName":"jithendar-worker-%s","productId":"V166","region":"EU","status":"running"},' "$n" "$n" "$n"
+    done
+    printf '{"name":"vmi0000320","instanceId":320,"displayName":"%s","productId":"V166","region":"EU","status":"running"}]}' "$1"
+  } > "$work/w4/page1.json"
+  FAKE_DIR="$work/w4" bash "$here/discover-nodes.sh" <<<"$query" | jq -cS 'map_values(fromjson | .instance_id)'
+}
+[[ "$(w4 '')" == '{"master-1":"301","worker-1":"311","worker-2":"312","worker-3":"313","worker-4":"320"}' ]] \
+  || fail "the cleared linux-lab server is not worker-4: $(w4 '')"
+[[ "$(w4 linux-lab)" == '{"master-1":"301","worker-1":"311","worker-2":"312","worker-3":"313"}' ]] \
+  || fail "a server still called linux-lab joined: $(w4 linux-lab)"
+
 restart="$here/restart-instance.sh"
 bash "$restart" 201111111 202222222 >/dev/null || fail "restart-instance.sh"
 [[ "$(tr '\n' ' ' < "$work/restarts.log")" == "201111111 202222222 " ]] || fail "restarts reached the wrong instances"

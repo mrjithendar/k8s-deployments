@@ -14,12 +14,13 @@ set -euo pipefail
 # shellcheck source-path=SCRIPTDIR source=contabo-api.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/contabo-api.sh"
 
-# 24 characters: letters, at least three digits and two of !@#$^&*?_~ (what Contabo asks of a password secret),
-# shuffled with the system's secure random source.
+# 24 characters: letters, at least three digits and two of !@#$^&*?~ (what Contabo asks of a password secret),
+# shuffled with the system's secure random source. No "_": Contabo's check counts only non-word characters as
+# special, so a password whose specials were both "_" would be refused.
 new_password() {
   python3 -I -c '
 import secrets, string
-special = "!@#$^&*?_~"
+special = "!@#$^&*?~"
 picks = [secrets.choice(string.ascii_uppercase) for _ in range(2)] \
     + [secrets.choice(string.ascii_lowercase) for _ in range(2)] \
     + [secrets.choice(string.digits) for _ in range(3)] \
@@ -78,6 +79,10 @@ if [[ -z "$id" && "$mode" == get ]]; then
 fi
 
 new_password | write_value "$file"
+# In a GitHub Actions job, hide the value from the log before it goes to Contabo, in case an error answer repeats it.
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  echo "::add-mask::$(cat "$file")" >&2
+fi
 if [[ -n "$id" ]]; then
   jq -n --rawfile value "$file" '{value: $value}' | contabo_send "$token" PATCH "/v1/secrets/$id" > /dev/null
   echo updated

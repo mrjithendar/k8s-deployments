@@ -43,9 +43,20 @@ contabo_post() {
 }
 
 # contabo_send <token> <method> <path>: a request with a JSON body read from stdin (so a secret's value is never on a
-# command line); prints the JSON answer.
+# command line); prints the JSON answer. When Contabo refuses the request, its reason goes to stderr (status code,
+# error and message, never the request body) and it returns 22, as curl -f would.
 contabo_send() {
-  local token="$1" method="$2" path="$3"
-  curl -fsS -X "$method" "${CNTB_API:-https://api.contabo.com}$path" -H 'Content-Type: application/json' --data @- \
-    -H @<(printf 'Authorization: Bearer %s\nx-request-id: %s\n' "$token" "$(uuidgen)")
+  local token="$1" method="$2" path="$3" answer code
+  answer="$(mktemp)"
+  code="$(curl -sS -o "$answer" -w '%{http_code}' -X "$method" "${CNTB_API:-https://api.contabo.com}$path" \
+    -H 'Content-Type: application/json' --data @- \
+    -H @<(printf 'Authorization: Bearer %s\nx-request-id: %s\n' "$token" "$(uuidgen)"))" || { rm -f "$answer"; return 1; }
+  if [[ "$code" != 2?? ]]; then
+    echo "Contabo refused $method $path: HTTP $code: $(jq -c '{statusCode, error, message}' "$answer" 2>/dev/null \
+      || echo 'no JSON answer')" >&2
+    rm -f "$answer"
+    return 22
+  fi
+  cat "$answer"
+  rm -f "$answer"
 }

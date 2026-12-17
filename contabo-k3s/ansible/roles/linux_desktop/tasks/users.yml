@@ -135,7 +135,7 @@
         modules: "{{ (linux_desktop_cloud_cfg.content | b64decode | from_yaml).cloud_init_modules | default([]) }}"
       ansible.builtin.copy:
         content: |
-          # {{ ansible_managed }}: linux_desktop role (linux_desktop_keep_passwords_on_boot).
+          # Ansible managed: linux_desktop role (linux_desktop_keep_passwords_on_boot).
           # cloud-init's init modules from /etc/cloud/cloud.cfg without set_passwords: the passwords the role sets
           # (rotate-password) stay when the provider's seed changes the instance id.
           {{ {'cloud_init_modules': modules | ld_without_module('set_passwords')} | to_nice_yaml(indent=2) }}

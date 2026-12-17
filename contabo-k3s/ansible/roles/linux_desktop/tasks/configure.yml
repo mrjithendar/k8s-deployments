@@ -93,7 +93,7 @@
 - name: Background programs a remote session does without
   ansible.builtin.copy:
     content: |
-      # {{ ansible_managed }}: linux_desktop role (linux_desktop_hidden_autostart).
+      # Ansible managed: linux_desktop role (linux_desktop_hidden_autostart).
       [Desktop Entry]
       Type=Application
       Name={{ item }}
@@ -121,7 +121,7 @@
 
 - name: BBR's module at boot
   ansible.builtin.copy:
-    content: "# {{ ansible_managed }}: linux_desktop role (linux_desktop_network_tuning)\ntcp_bbr\n"
+    content: "# Ansible managed: linux_desktop role (linux_desktop_network_tuning)\ntcp_bbr\n"
     dest: /etc/modules-load.d/linux-desktop-bbr.conf
     mode: "0644"
   when: linux_desktop_network_tuning | bool

@@ -14,11 +14,5 @@ export XDG_SESSION_TYPE=x11
 export XDG_DATA_DIRS=/usr/share/ubuntu:/usr/local/share:/usr/share:/var/lib/snapd/desktop
 # /etc/xdg/linux-desktop first: the role's autostart overrides (linux_desktop_hidden_autostart) win over the packages'.
 export XDG_CONFIG_DIRS=/etc/xdg/linux-desktop:/etc/xdg/xdg-ubuntu:/etc/xdg
-{% if linux_desktop_proxy | bool %}
-# Websites through the lab proxy (linux_desktop_proxy): the loopback forwarder adds the proxy's password.
-export http_proxy=http://127.0.0.1:{{ linux_desktop_proxy_port }}/ https_proxy=http://127.0.0.1:{{ linux_desktop_proxy_port }}/
-export HTTP_PROXY="$http_proxy" HTTPS_PROXY="$https_proxy"
-export no_proxy={{ linux_desktop_proxy_ignore_hosts | map('regex_replace', '^\\*', '') | join(',') }} NO_PROXY={{ linux_desktop_proxy_ignore_hosts | map('regex_replace', '^\\*', '') | join(',') }}
-{% endif %}
 # Xsession takes the whole command as its one argument.
 exec /etc/X11/Xsession "/usr/bin/gnome-session --session=ubuntu"

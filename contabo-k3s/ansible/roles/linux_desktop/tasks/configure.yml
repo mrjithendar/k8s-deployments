@@ -10,11 +10,6 @@
   loop: [xrdp.ini, sesman.ini, startwm.sh]
   when: not ansible_check_mode
 
-# Ubuntu's packages, or xrdp built from its release with H.264 (linux_desktop_xrdp_source), before the settings below
-# are written for whichever is installed.
-- name: Xrdp from its release, or from Ubuntu's packages
-  ansible.builtin.include_tasks: xrdp-source.yml
-
 # Ubuntu's xrdp uses the ssl-cert snakeoil key, readable by group ssl-cert only. Without the group xrdp falls back to
 # plain RDP security, which Windows App refuses or warns about.
 - name: Let xrdp read its TLS key
@@ -42,7 +37,7 @@
     mode: "0644"
   notify: Restart xrdp-sesman
 
-# The role's own units (both xrdp versions): xrdp-sesman no longer stops whenever xrdp restarts.
+# The role's own units: xrdp-sesman no longer stops whenever xrdp restarts.
 - name: Xrdp's systemd units
   ansible.builtin.template:
     src: "{{ item }}.j2"
@@ -182,17 +177,6 @@
     src: dconf-defaults.j2
     dest: /etc/dconf/db/local.d/00-linux-desktop
     mode: "0644"
-  notify: Update dconf
-
-- name: Websites through the lab proxy (linux_desktop_proxy)
-  ansible.builtin.include_tasks: proxy.yml
-  when: linux_desktop_proxy | bool
-
-- name: The desktop goes out directly while the switch is off
-  ansible.builtin.file:
-    path: /etc/dconf/db/local.d/10-linux-desktop-proxy
-    state: absent
-  when: not linux_desktop_proxy | bool
   notify: Update dconf
 
 # What `systemctl --global mask` does: a link to /dev/null in the user units of every user.

@@ -10,14 +10,6 @@ Wants=xrdp-sesman.service
 After=network-online.target xrdp-sesman.service
 
 [Service]
-{% if linux_desktop_xrdp_source | bool %}
-# xrdp {{ linux_desktop_xrdp_version }} (built by the role): starts as root, then runs as runtime_user (xrdp.ini).
-Type=exec
-EnvironmentFile=-/etc/default/xrdp
-ExecStart=/usr/local/sbin/xrdp $XRDP_OPTIONS --nodaemon
-SystemCallArchitectures=native
-SystemCallFilter=@system-service
-{% else %}
 # Ubuntu's xrdp package.
 Type=forking
 PIDFile=/run/xrdp/xrdp.pid
@@ -32,7 +24,6 @@ PermissionsStartOnly=true
 ExecStartPre=/bin/sh /usr/share/xrdp/socksetup
 ExecStart=/usr/sbin/xrdp $XRDP_OPTIONS
 ExecStop=/usr/sbin/xrdp $XRDP_OPTIONS --kill
-{% endif %}
 
 [Install]
 WantedBy=multi-user.target

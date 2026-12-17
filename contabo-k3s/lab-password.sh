@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The linux-lab passwords live in Contabo's secrets management (Customer Control Panel > Secrets), as secrets of
+# Desktop passwords live in Contabo's secrets management (Customer Control Panel > Secrets), as secrets of
 # type "password": the workflow makes them and keeps them there, and nobody has to make a hash by hand.
 #
 #   lab-password.sh get <name> <file>     the secret's value, or nothing (exit 3) if there is no such secret

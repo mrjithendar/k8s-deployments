@@ -36,13 +36,3 @@ region = "EU"
 # Ubuntu 24.04, Contabo's standard image "ubuntu-24.04" (listed by `cntb get images`). A server is reinstalled with it
 # when it is taken over.
 image_id = "d64d5c6c-9dda-4e38-8174-0ee282474d8a"
-
-# The linux-lab worker (lab_worker.tf, decision D-405 in moks-cms): the personal desktop VPS, which joins k3s as a
-# dedicated, tainted worker for Lab Jobs only. Terraform only finds it and, with private_network = true, keeps it in the
-# k3s private network; it never takes it over or reinstalls it. Turning private_network on means Contabo adds the server
-# to the network and it needs a restart for the card: its owner approves that first, in a pull request of its own.
-lab_worker = {
-  node_name       = "linux-lab"
-  display_name    = "linux-lab"
-  private_network = true
-}

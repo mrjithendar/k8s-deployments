@@ -1,16 +1,6 @@
-# linux_desktop: Ubuntu GNOME over RDP (xrdp + xorgxrdp) on one k3s worker that stays a worker, or on a machine of its
-# own outside the cluster (linux_desktop_kubernetes_node: false). Every value can be overridden with -e;
-# ../../desktop.yml (worker-3) and ../../linux-lab.yml (the linux-lab VPS) say which host. README.md beside this
-# directory explains the choices.
-
-# true: the host is a k3s agent; the role asks the Kubernetes API about it and checks its pods and k3s-agent.
-# false: a standalone machine (linux-lab.yml). Everything about Kubernetes is left out, apply-resource-reservations is
-# refused, and the preflight stops if k3s runs there after all.
-linux_desktop_kubernetes_node: true
-# true: a machine outside the cluster's managed nodes that joined k3s on purpose as a dedicated, tainted worker (the
-# linux-lab worker, linux-lab-worker.yml, decision D-405 in moks-cms). With linux_desktop_kubernetes_node false the
-# preflight then accepts a running k3s-agent instead of stopping. The desktop still never manages the agent.
-linux_desktop_dedicated_lab_worker: false
+# linux_desktop: Ubuntu GNOME over RDP (xrdp + xorgxrdp) on one k3s worker that stays a worker. Every value can be
+# overridden with -e; ../../desktop.yml says which host (worker-3). README.md beside this directory explains the
+# choices.
 
 # What to do: preflight | install | configure | status | verify | restart-rdp | apply-resource-reservations |
 # rotate-password | uninstall. preflight and status change nothing.
@@ -202,55 +192,12 @@ linux_desktop_drive_redirection: false
 linux_desktop_max_bpp: 32
 # negotiate lets the client choose (TLS or classic RDP encryption); tls refuses anything but TLS.
 linux_desktop_rdp_security_layer: negotiate
-# linux-lab only (linux-lab.yml): roles/linux_lab_rdp puts an allow-listed public socket in front of xrdp on loopback.
-# The health checks then accept that one public listener on the RDP port; xrdp itself still listens on loopback.
-linux_desktop_rdp_allowlist_proxy: false
-
-# xrdp and xorgxrdp from their upstream releases instead of Ubuntu's packages (0.9.24 and 0.9.19 on 24.04: no H.264,
-# and none of 2026's security fixes). Built on the node with x264, so Windows App gets the screen as H.264 video
-# through the graphics pipeline (GFX) instead of bitmaps: far less to send over a long link. files/xrdp-build.sh
-# builds it; .github/workflows/xrdp-build-check.yml builds the same versions on a fresh Ubuntu 24.04 runner first.
-# The switch (and every version change) waits while an RDP session runs, unless linux_desktop_end_sessions_for_xrdp.
-# Back to false: the built files go and Ubuntu's packages come back.
-linux_desktop_xrdp_source: false
-linux_desktop_xrdp_version: 0.10.7
-linux_desktop_xrdp_sha256: 0db1c3a492f4533708202b20232521e8d5654738afe4656d63a4da70c75cc896
-linux_desktop_xorgxrdp_version: 0.10.5
-linux_desktop_xorgxrdp_sha256: a5d03435f0ef48bf3d5010e63d9264f2334e7063cba3ecd8d4c0a15616a4f712
-# GitHub account whose public PGP key signs the release tarballs (github.com/<name>.gpg); the build check verifies
-# each tarball's .asc against it before the sha256 above is trusted.
-linux_desktop_xrdp_signer: metalefty
-# What the build needs, installed through apt-install.yml (guarded, and recorded for uninstall).
-# xserver-xorg-input-all: Xorg's input drivers. Ubuntu's xorgxrdp stands in for them (xserver-xorg-core needs one or
-# the other), so without them apt would install them while taking xorgxrdp off, and the removal check stops.
-linux_desktop_xrdp_build_packages: [gcc, make, pkg-config, nasm, libssl-dev, libpam0g-dev, libx11-dev, libxfixes-dev,
-                                    libxrandr-dev, libfreetype-dev, libx264-dev, libpixman-1-dev, xserver-xorg-dev,
-                                    xserver-xorg-input-all]
-linux_desktop_xrdp_build_dir: /var/tmp/linux-desktop-xrdp
-# true: a switch or version change ends the running RDP sessions (unsaved work in them is lost) instead of waiting.
-linux_desktop_end_sessions_for_xrdp: false
 
 # Network settings for a desktop used from far away: BBR congestion control (with the fq queue), and no fall back to
 # a slow start after the link was idle (a screen update after a pause then goes out at full speed). sysctl only:
 # interfaces, routes and the firewall are not touched. Off: the file goes and the kernel's defaults are back at the
 # next boot.
 linux_desktop_network_tuning: false
-
-# The desktop's web traffic through the lab proxy (lab-us-proxy/: Squid on Oracle Cloud, KAN-114), so websites see the
-# proxy's address and not the node's German one. A Squid on the node's loopback forwards every request to it with its
-# password; the desktop session (GNOME's proxy setting, which Firefox follows, and http_proxy for the terminal) uses
-# 127.0.0.1 without a password, so the password stays in one root-only file. The node's own traffic (apt, k3s, SSH)
-# goes out directly as before. The address and password come from the proxy's Terraform state (the workflow reads
-# them; LAB_PROXY_SERVER, LAB_PROXY_USER, LAB_PROXY_PASSWORD): a run without them leaves the forwarder as it is.
-# The proxy lets only listed addresses in: its workflow adds linux-lab's (lab-us-proxy.yml, apply).
-linux_desktop_proxy: false
-linux_desktop_proxy_server: "{{ lookup('ansible.builtin.env', 'LAB_PROXY_SERVER') }}"
-linux_desktop_proxy_user: "{{ lookup('ansible.builtin.env', 'LAB_PROXY_USER') }}"
-linux_desktop_proxy_password: "{{ lookup('ansible.builtin.env', 'LAB_PROXY_PASSWORD') }}"
-linux_desktop_proxy_port: 3128
-# Never through the proxy: this machine, its private networks and the cluster's own names.
-linux_desktop_proxy_ignore_hosts: [localhost, 127.0.0.0/8, '::1', 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
-                                   '*.local', '*.svc', '*.cluster.local']
 
 # SSH key of the desktop user, for the tunnel (variable DESKTOP_SSH_PUBLIC_KEY of environment contabo-k3s). It sits
 # in a root-owned file, so the desktop user cannot add keys. With linux_desktop_ssh_tunnel_only the key may only
@@ -261,8 +208,7 @@ linux_desktop_ssh_tunnel_only: true
 # --- Users ---------------------------------------------------------------------------------------------------------
 linux_desktop_user: jithendar
 linux_desktop_user_comment: Jithendar (desktop)
-# A crypt(3) hash (yescrypt "$y$..." or SHA-512 "$6$..."): on linux-lab, made by the workflow from the Contabo secret
-# linux-lab-desktop; else (and on worker-3) from secret DESKTOP_PASSWORD_HASH. Set when the account is
+# A crypt(3) hash (yescrypt "$y$..." or SHA-512 "$6$..."), from secret DESKTOP_PASSWORD_HASH. Set when the account is
 # created, and afterwards only by the rotate-password action.
 linux_desktop_password_hash: "{{ lookup('ansible.builtin.env', 'DESKTOP_PASSWORD_HASH') }}"
 linux_desktop_rotate_password: false
@@ -278,7 +224,7 @@ linux_desktop_user_admin_groups: [sudo]
 # With linux_desktop_user_admin: sudo without asking for the password.
 linux_desktop_user_sudo_nopasswd: false
 # The machine's own administrator account (cloud-init's default user). Its password is set from this crypt(3) hash on
-# rotate-password when the hash is given (on linux-lab: from the Contabo secret linux-lab-ubuntu); never created here.
+# rotate-password when the hash is given (environment variable UBUNTU_PASSWORD_HASH); never created here.
 linux_desktop_system_user: ubuntu
 linux_desktop_system_user_password_hash: "{{ lookup('ansible.builtin.env', 'UBUNTU_PASSWORD_HASH') }}"
 # cloud-init's set_passwords module sets the passwords from the provider's user-data again whenever the instance id
@@ -301,9 +247,6 @@ linux_desktop_protected_paths:
 # A second account for future MOKS Lab automation: not created while false; locked (password and SSH) if it exists.
 linux_desktop_moks_lab_enabled: false
 linux_desktop_moks_lab_user: moks-lab
-# True where another role (moks_lab, on linux-lab) owns that account: this role then leaves it out of its SSH settings
-# and never creates or locks it.
-linux_desktop_moks_lab_external: false
 
 # --- Resources -----------------------------------------------------------------------------------------------------
 # systemd limits on the desktop user's slice (user-<uid>.slice): every process of the RDP session, Xorg included.

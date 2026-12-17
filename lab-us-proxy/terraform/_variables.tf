@@ -93,14 +93,3 @@ variable "ssh_from_master" {
   type        = bool
   default     = false
 }
-
-variable "extra_client_ips" {
-  description = "Public IPv4 addresses outside the cluster's nodes that may use the proxy: the linux-lab desktop (the workflow resolves LINUX_LAB_HOST), whose GNOME session sends its websites through it."
-  type        = list(string)
-  default     = []
-
-  validation {
-    condition     = alltrue([for ip in var.extra_client_ips : can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}$", ip))])
-    error_message = "extra_client_ips must be single IPv4 addresses (no ranges)."
-  }
-}

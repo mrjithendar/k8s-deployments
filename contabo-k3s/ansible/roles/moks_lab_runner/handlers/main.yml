@@ -1,9 +1,0 @@
-# Units changed: systemd reads them again. The runner restarts only where it runs already (registered and active);
-# a runner without a credential stays stopped (ConditionPathExists).
-- name: Reload systemd
-  ansible.builtin.systemd_service:
-    daemon_reload: true
-
-- name: Restart the runner if it runs
-  ansible.builtin.command: systemctl try-restart {{ runner_service }}
-  changed_when: true

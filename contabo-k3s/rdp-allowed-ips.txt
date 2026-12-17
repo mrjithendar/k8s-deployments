@@ -1,11 +1,10 @@
-# Addresses that may connect to the linux-lab desktop with RDP directly (port 3389), without a tunnel.
+# Addresses that may connect with RDP directly, without a tunnel, to the Ubuntu desktop on worker-4 (its Helm chart
+# reads this file; until that chart is installed, nothing reads it).
 #
 # One IPv4 address or network per line, such as 203.0.113.7 or 198.51.100.0/24. Nothing wider than a /16, no IPv6,
 # at most 200 entries. Text after # is a comment, so you can note whose address it is.
 #
-# When this file changes on master, the workflow "Linux Lab - RDP allow-list" applies it on linux-lab within a few
-# minutes. Nothing else runs: no image is built and no other machine is touched. Everyone not listed here is dropped.
-# Remove every address to close port 3389 again.
+# Everyone not listed here is dropped. Remove every address to close direct RDP again.
 #
 # This repository is public, so every address here is public too.
 

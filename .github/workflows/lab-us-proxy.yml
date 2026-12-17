@@ -8,8 +8,7 @@ name: Lab US proxy (Oracle Cloud)
 #   LAB_BROWSER_PROXY_USERNAME  lab-browser
 #   LAB_BROWSER_PROXY_PASSWORD  random, kept in the Terraform state
 # jithendar.com's lab-pool-browser reads it (optional until it exists). "destroy" deletes the Secret first, then the VM.
-# Run "apply" again after the cluster's nodes change: the firewall lets in the addresses in the cluster's state, and
-# linux-lab's (secret LINUX_LAB_HOST), whose desktop sends its websites through the proxy (linux-lab-desktop.yml).
+# Run "apply" again after the cluster's nodes change: the firewall lets in the addresses in the cluster's state only.
 #
 # The address is reserved (oci_core_public_ip.proxy): every new VM takes it over, so the Secret keeps one address.
 # Every 30 minutes the scheduled "check" runs the same check from the cluster; if the proxy does not answer, it makes
@@ -119,27 +118,6 @@ jobs:
         with:
           terraform_version: 1.16.6
           terraform_wrapper: false
-
-      # The linux-lab desktop sends its websites through the proxy too (its role's linux_desktop_proxy): its public
-      # IPv4, from LINUX_LAB_HOST, joins the firewall's allowed clients. Not set or not resolvable: nodes only.
-      - name: The linux-lab desktop's address
-        env:
-          LINUX_LAB_HOST: ${{ secrets.LINUX_LAB_HOST }}
-        run: |
-          set -euo pipefail
-          ips='[]'
-          if [[ -n "$LINUX_LAB_HOST" ]]; then
-            echo "::add-mask::$LINUX_LAB_HOST"
-            ip="$(getent ahostsv4 "$LINUX_LAB_HOST" | awk 'NR == 1 { print $1 }' || true)"
-            if [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
-              echo "::add-mask::$ip"
-              ips="$(jq -cn --arg ip "$ip" '[$ip]')"
-              echo "linux-lab may use the proxy." >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "::warning::LINUX_LAB_HOST does not resolve to an IPv4 address: linux-lab is not let in."
-            fi
-          fi
-          echo "TF_VAR_extra_client_ips=$ips" >> "$GITHUB_ENV"
 
       - name: SSH key
         env:

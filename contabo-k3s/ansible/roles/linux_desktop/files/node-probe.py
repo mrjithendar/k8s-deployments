@@ -200,19 +200,13 @@ def packages(names):
 
 
 def xrdp_build():
-    """The xrdp that systemd starts: the role's build in /usr/local (linux_desktop_xrdp_source) or Ubuntu's package."""
-    for path in ('/usr/local/sbin/xrdp', '/usr/sbin/xrdp'):
-        if os.path.exists(path):
-            code, text, err = run(path, '--version')
-            match = re.search(r'xrdp\s+v?([0-9][0-9.]*)', text + err)
-            return {'path': path, 'version': match.group(1) if match else ''}
+    """The xrdp that systemd starts: Ubuntu's package."""
+    path = '/usr/sbin/xrdp'
+    if os.path.exists(path):
+        code, text, err = run(path, '--version')
+        match = re.search(r'xrdp\s+v?([0-9][0-9.]*)', text + err)
+        return {'path': path, 'version': match.group(1) if match else ''}
     return {}
-
-
-def xrdp_sessions():
-    """Running xrdp desktops, of any user: an Xorg started by xrdp-sesman with xrdp's xorg.conf."""
-    code, text, _ = run('pgrep', '-f', r'Xorg :[0-9]+ .*xrdp/xorg\.conf')
-    return len(text.split()) if code == 0 else 0
 
 
 def apt_lists_age():
@@ -274,7 +268,6 @@ def main():
         'kubepods_memory': kubepods_memory(),
         'user': user_slice(),
         'xrdp': xrdp_build(),
-        'xrdp_sessions': xrdp_sessions(),
         'apt_lists_age_seconds': apt_lists_age(),
         'cgroup_v2': os.path.exists('/sys/fs/cgroup/cgroup.controllers'),
         'sleep_targets': {t: unit_state(t).get('LoadState') for t in ('sleep.target', 'suspend.target',

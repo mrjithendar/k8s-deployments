@@ -86,36 +86,6 @@ bash "$restart" 201111111 202222222 >/dev/null || fail "restart-instance.sh"
 ! grep -q -E 's3cr|p@ss|tok-123' "$work/argv.log" || fail "a credential was on curl's command line"
 echo "discover-nodes.sh and restart-instance.sh OK."
 
-# discover-lab-worker.sh: the one server whose display name is exactly linux-lab, over two pages. It reads only, and
-# prints no server name and no address.
-lab() {  # $1: the servers of page 2 (page 1 stays as above); prints the answer
-  mkdir -p "$work/lab"
-  cp "$work/page1.json" "$work/lab/page1.json"
-  printf '{"_pagination":{"page":2,"size":100,"totalPages":2},"data":[%s]}' "$1" > "$work/lab/page2.json"
-  FAKE_DIR="$work/lab" bash "$here/discover-lab-worker.sh" <<<'{"region":"EU","display_name":"linux-lab"}'
-}
-labsrv() {  # $1 id, $2 region, $3 cancelDate
-  printf '{"name":"vmi%s","instanceId":%s,"displayName":"linux-lab","productId":"V170","region":"%s","status":"running","cancelDate":"%s","ipConfig":{"v4":{"ip":"203.0.113.%s"}}}' \
-    "$1" "$1" "$2" "$3" "${1: -2}"
-}
-out="$(lab "$(labsrv 301 EU '')")" || fail "discover-lab-worker.sh failed"
-[[ "$out" == '{"matches":"1","instance_id":"301","status":"running","data_center":"","cancelled":"false"}' ]] \
-  || fail "lab worker, one match: $out"
-! grep -q -E 'vmi|203\.0\.113' <<<"$out" || fail "the lab worker's answer shows a server name or address"
-out="$(lab '{"name":"vmi0000310","instanceId":310,"displayName":"linux-lab-old","region":"EU","status":"running"}')"
-[[ "$out" == '{"matches":"0","instance_id":"","status":"","data_center":"","cancelled":"false"}' ]] \
-  || fail "lab worker, no match: $out"
-out="$(lab "$(labsrv 301 EU ''),$(labsrv 302 EU '')")"
-[[ "$(jq -r '.matches + "|" + .instance_id' <<<"$out")" == "2|" ]] || fail "lab worker, two matches: $out"
-out="$(lab "$(labsrv 301 IND '')")"
-[[ "$(jq -r .matches <<<"$out")" == 0 ]] || fail "lab worker in another region: $out"
-out="$(lab "$(labsrv 301 EU 2027-01-31)")"
-[[ "$(jq -r '.matches + "|" + .cancelled' <<<"$out")" == "1|true" ]] || fail "lab worker, cancelled: $out"
-! env -u CNTB_OAUTH2_PASS bash "$here/discover-lab-worker.sh" <<<'{}' 2>/dev/null >/dev/null \
-  || fail "discover-lab-worker.sh ran without credentials"
-! grep -q -E 's3cr|p@ss|tok-123' "$work/lab/argv.log" || fail "a credential was on curl's command line"
-echo "discover-lab-worker.sh OK."
-
 # download-kubeconfig.sh, with stand-ins for ssh (the server's k3s.yaml), aws (the state) and kubectl's "get nodes". The
 # merge into ~/.kube/config uses the real kubectl when there is one.
 real_kubectl="$(command -v kubectl || true)"

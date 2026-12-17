@@ -2,9 +2,7 @@
 
 Ubuntu GNOME, reached over private RDP, on one k3s worker that stays a production worker. Run only by
 `../../desktop.yml`, which pins the host to `worker-3`, and that only by the manual workflow
-`.github/workflows/contabo-worker-desktop.yml`. The same role also serves a standalone machine outside the cluster
-(`linux_desktop_kubernetes_node: false`): `../../linux-lab.yml`, run only by `.github/workflows/linux-lab-desktop.yml`,
-leaves out the Kubernetes API, the pod and k3s-agent checks and the kubelet reservation, and stops if k3s runs there. How to use it, connect and recover: [docs/contabo-worker-desktop.md](../../../../docs/contabo-worker-desktop.md).
+`.github/workflows/contabo-worker-desktop.yml`. How to use it, connect and recover: [docs/contabo-worker-desktop.md](../../../../docs/contabo-worker-desktop.md).
 
 ## Design
 

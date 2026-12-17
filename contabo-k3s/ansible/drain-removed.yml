@@ -6,10 +6,8 @@
 # current_addresses (reconcile.sh, optional): node name -> public address as Contabo reports it now (the plan's
 # refreshed state). The inventory has the addresses of the last apply, and this runs before the apply that updates
 # them.
-# The linux-lab worker (Terraform's lab_worker, decision D-405 in moks-cms) is never in desired_nodes, because it is not
-# a node Terraform manages: it is left out twice, by its label moks.io/workload=lab and by its node name
-# (lab_worker_node_name), so a cluster apply never drains, uninstalls or deletes the personal desktop's agent.
-# linux-lab-worker.yml is the only way to drain or remove it.
+# Every worker in the cluster that is not in desired_nodes is drained and deleted, a node that joined by hand included:
+# delete such a node yourself first (kubectl delete node <name>) if it is NotReady, or its drain can stop the run at its timeout.
 - name: Drain workers that left the cluster
   hosts: server
   become: true
@@ -27,7 +25,7 @@
 
     - name: List the cluster's workers
       ansible.builtin.command: >-
-        k3s kubectl get nodes -l '!node-role.kubernetes.io/control-plane,moks.io/workload!=lab'
+        k3s kubectl get nodes -l '!node-role.kubernetes.io/control-plane'
         -o jsonpath='{.items[*].metadata.name}'
       register: workers
       changed_when: false
@@ -35,9 +33,7 @@
 
     - name: Work out which workers were removed
       ansible.builtin.set_fact:
-        removed: >-
-          {{ workers.stdout.split() | difference(desired_nodes)
-             | difference([lab_worker_node_name | default('linux-lab')]) }}
+        removed: "{{ workers.stdout.split() | difference(desired_nodes) }}"
 
     - name: Drain the removed workers
       ansible.builtin.command: >-

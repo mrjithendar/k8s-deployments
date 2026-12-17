@@ -124,6 +124,36 @@ def test_sweeper_deletes_only_verified_expired_resources_and_keeps_going_after_a
     assert len(out['skipped']) == 3
 
 
+def test_state_bucket_is_private_encrypted_versioned_and_tls_only():
+    assert 'moks-lab-tfstate-${local.account}' in MAIN
+    assert 'force_destroy = false' in block('aws_s3_bucket', 'state')
+    pab = block('aws_s3_bucket_public_access_block', 'state')
+    for flag in ('block_public_acls', 'block_public_policy', 'ignore_public_acls', 'restrict_public_buckets'):
+        assert re.search(flag + r'\s*=\s*true', pab), flag
+    assert '"BucketOwnerEnforced"' in block('aws_s3_bucket_ownership_controls', 'state')
+    assert 'status = "Enabled"' in block('aws_s3_bucket_versioning', 'state')
+    sse = block('aws_s3_bucket_server_side_encryption_configuration', 'state')
+    assert '"AES256"' in sse and '"aws:kms"' in sse and 'var.state_kms_key_arn' in sse
+    tls = block('aws_iam_policy_document', 'state')
+    assert 'aws:SecureTransport' in tls and '"false"' in tls and 'effect    = "Deny"' in tls
+    life = block('aws_s3_bucket_lifecycle_configuration', 'state')
+    assert 'noncurrent_version_expiration' in life and 'expiration {' not in life.replace('noncurrent_version_expiration {', '')
+
+
+def test_broker_reaches_only_experiment_state_and_never_the_bucket_itself():
+    objects = statement('ExperimentStateObjects')
+    assert '[local.state_objects]' in objects and '/experiments/*' in MAIN
+    assert '"s3:GetObject", "s3:PutObject", "s3:DeleteObject"' in objects
+    listing = statement('ExperimentStateList')
+    assert '"s3:prefix"' in listing and '["experiments/*"]' in listing and 'StringLike' in listing
+    deny = statement('NeverTouchStateBucket')
+    assert 'effect    = "Deny"' in deny
+    for action in ('s3:DeleteBucket', 's3:PutBucket*', 's3:DeleteObjectVersion', 's3:PutEncryptionConfiguration'):
+        assert f'"{action}"' in deny
+    # Cleanup and the sweeper never touch state.
+    assert 's3:' not in block('aws_iam_policy_document', 'delete_lab_owned')
+
+
 def test_nothing_applies_the_module():
     for wf in (ROOT / '.github/workflows').glob('*.yml'):
         assert 'lab-sandbox-aws' not in wf.read_text(), wf.name

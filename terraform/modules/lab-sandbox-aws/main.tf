@@ -4,7 +4,8 @@
 #   (the session policy in moks-cms src/lib/lab-cloud/broker.ts narrows it further per experiment);
 # - moks-lab-boundary, the permissions boundary every role an experiment creates must carry;
 # - moks-lab-cleanup, a separate role for the CMS reconciler that can only list and delete Lab-owned resources;
-# - moks-lab-sweeper, a Lambda on a schedule that deletes expired Lab resources even when K3s and the CMS are down.
+# - moks-lab-sweeper, a Lambda on a schedule that deletes expired Lab resources even when K3s and the CMS are down;
+# - moks-lab-tfstate-<account>, the encrypted, versioned Terraform state bucket, one key per experiment (D-418).
 # Nothing here grants access to anything outside the moks:owner=moks-lab tag or the moks-lab-* names.
 
 data "aws_caller_identity" "this" {}
@@ -26,6 +27,9 @@ locals {
     "iam:CreateSAMLProvider", "organizations:*", "account:*", "sts:AssumeRole",
   ]
   tags = { "moks:managed-by" = "k8s-deployments/terraform/modules/lab-sandbox-aws" }
+  # Remote state (moks-cms D-418, stateBackend()): key experiments/<id>/terraform.tfstate, S3 native lock file beside it.
+  state_bucket  = "moks-lab-tfstate-${local.account}"
+  state_objects = "arn:${local.partition}:s3:::${local.state_bucket}/experiments/*"
 }
 
 resource "aws_iam_openid_connect_provider" "k3s" {
@@ -137,11 +141,35 @@ data "aws_iam_policy_document" "broker" {
       values   = ["*"]
     }
   }
+  # Terraform state of experiments only; the CMS session policy narrows it to experiments/<one id>/*.
+  statement {
+    sid       = "ExperimentStateObjects"
+    effect    = "Allow"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = [local.state_objects]
+  }
+  statement {
+    sid       = "ExperimentStateList"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.state.arn]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["experiments/*"]
+    }
+  }
   statement {
     sid       = "NeverEscalate"
     effect    = "Deny"
     actions   = local.never
     resources = ["*"]
+  }
+  statement {
+    sid       = "NeverTouchStateBucket"
+    effect    = "Deny"
+    actions   = ["s3:DeleteBucket", "s3:PutBucket*", "s3:DeleteBucketPolicy", "s3:PutEncryptionConfiguration", "s3:PutLifecycleConfiguration", "s3:PutReplicationConfiguration", "s3:DeleteObjectVersion"]
+    resources = [aws_s3_bucket.state.arn, "${aws_s3_bucket.state.arn}/*"]
   }
   statement {
     sid     = "NeverTouchThisModule"
@@ -334,4 +362,87 @@ resource "aws_scheduler_schedule" "sweeper" {
     arn      = aws_lambda_function.sweeper.arn
     role_arn = aws_iam_role.scheduler.arn
   }
+}
+
+# Terraform state of Lab experiments (moks-cms D-418). Encrypted, versioned, private, TLS only. Never force-destroyed:
+# rollback keeps state and locks until the CMS has verified every experiment's cleanup.
+resource "aws_s3_bucket" "state" {
+  bucket        = local.state_bucket
+  force_destroy = false
+  tags          = local.tags
+}
+
+resource "aws_s3_bucket_ownership_controls" "state" {
+  bucket = aws_s3_bucket.state.id
+  rule {
+    object_ownership = "BucketOwnerEnforced"
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "state" {
+  bucket                  = aws_s3_bucket.state.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_versioning" "state" {
+  bucket = aws_s3_bucket.state.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "state" {
+  bucket = aws_s3_bucket.state.id
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm     = var.state_kms_key_arn == null ? "AES256" : "aws:kms"
+      kms_master_key_id = var.state_kms_key_arn
+    }
+    bucket_key_enabled = var.state_kms_key_arn != null
+  }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "state" {
+  bucket     = aws_s3_bucket.state.id
+  depends_on = [aws_s3_bucket_versioning.state]
+  rule {
+    id     = "old-state-versions"
+    status = "Enabled"
+    filter {
+      prefix = "experiments/"
+    }
+    noncurrent_version_expiration {
+      noncurrent_days = var.state_noncurrent_days
+    }
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 1
+    }
+  }
+}
+
+data "aws_iam_policy_document" "state" {
+  statement {
+    sid       = "TlsOnly"
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = [aws_s3_bucket.state.arn, "${aws_s3_bucket.state.arn}/*"]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "state" {
+  bucket     = aws_s3_bucket.state.id
+  policy     = data.aws_iam_policy_document.state.json
+  depends_on = [aws_s3_bucket_public_access_block.state]
 }

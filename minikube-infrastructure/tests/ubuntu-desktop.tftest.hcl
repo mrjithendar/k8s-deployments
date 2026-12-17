@@ -27,7 +27,7 @@ variables {
   github_runners_app_id              = "1"
   github_runners_app_installation_id = "2"
   github_runners_app_private_key     = "-----BEGIN RSA PRIVATE KEY-----"
-  rdp_allowlist_file                 = "tests/fixtures/rdp-allowed-ips.txt"
+  ubuntu_desktop_rdp_allowed_cidrs   = ["192.0.2.10", "198.51.100.0/24"]
 }
 
 run "ubuntu_desktop_off_by_default" {
@@ -48,6 +48,7 @@ run "ubuntu_desktop_with_the_owners_numbers" {
       cpu_limit      = "2"
       memory_limit   = "2Gi"
       priority       = 100
+      node           = "worker-4"
     }
   }
 
@@ -72,9 +73,19 @@ run "ubuntu_desktop_with_the_owners_numbers" {
       }
       priorityClass = { value = 100 }
       shmSize       = null
-      rdp           = { allowedCidrs = ["192.0.2.10/32", "198.51.100.0/24"] }
+      node          = "worker-4"
     }
-    error_message = "The chart gets the owner's numbers and the allow-list, comments dropped and bare addresses as /32."
+    error_message = "The chart gets the owner's numbers and the node."
+  }
+
+  assert {
+    condition     = nonsensitive(yamldecode(helm_release.ubuntu_desktop[0].values[2])) == { rdp = { allowedCidrs = ["192.0.2.10/32", "198.51.100.0/24"] } }
+    error_message = "The allow-list is its own values document, with bare addresses as /32."
+  }
+
+  assert {
+    condition     = issensitive(helm_release.ubuntu_desktop[0].values[2]) && !issensitive(helm_release.ubuntu_desktop[0].values[1])
+    error_message = "Only the allow-list is hidden in plans; the owner's numbers stay readable."
   }
 
   assert {
@@ -83,24 +94,24 @@ run "ubuntu_desktop_with_the_owners_numbers" {
   }
 }
 
-run "ubuntu_desktop_without_an_allowlist_file" {
+run "ubuntu_desktop_without_an_allowlist" {
   command = plan
   variables {
-    rdp_allowlist_file = "tests/fixtures/no-such-file.txt"
-    ubuntu_desktop     = { cpu_request = "1", memory_request = "1Gi", cpu_limit = "2", memory_limit = "2Gi", priority = 100 }
+    ubuntu_desktop_rdp_allowed_cidrs = []
+    ubuntu_desktop                   = { cpu_request = "1", memory_request = "1Gi", cpu_limit = "2", memory_limit = "2Gi", priority = 100, node = "worker-4" }
   }
 
   assert {
-    condition     = yamldecode(helm_release.ubuntu_desktop[0].values[1]).rdp.allowedCidrs == []
-    error_message = "No allow-list file: nobody reaches RDP directly."
+    condition     = nonsensitive(yamldecode(helm_release.ubuntu_desktop[0].values[2])).rdp.allowedCidrs == []
+    error_message = "No allow-list: nobody reaches RDP directly."
   }
 }
 
 run "ubuntu_desktop_refuses_a_network_with_host_bits" {
   command = plan
   variables {
-    rdp_allowlist_file = "tests/fixtures/rdp-allowed-ips-host-bits.txt"
-    ubuntu_desktop     = { cpu_request = "1", memory_request = "1Gi", cpu_limit = "2", memory_limit = "2Gi", priority = 100 }
+    ubuntu_desktop_rdp_allowed_cidrs = ["198.51.100.7/24"]
+    ubuntu_desktop                   = { cpu_request = "1", memory_request = "1Gi", cpu_limit = "2", memory_limit = "2Gi", priority = 100, node = "worker-4" }
   }
   expect_failures = [helm_release.ubuntu_desktop]
 }
@@ -108,8 +119,8 @@ run "ubuntu_desktop_refuses_a_network_with_host_bits" {
 run "ubuntu_desktop_refuses_a_network_wider_than_16" {
   command = plan
   variables {
-    rdp_allowlist_file = "tests/fixtures/rdp-allowed-ips-too-wide.txt"
-    ubuntu_desktop     = { cpu_request = "1", memory_request = "1Gi", cpu_limit = "2", memory_limit = "2Gi", priority = 100 }
+    ubuntu_desktop_rdp_allowed_cidrs = ["10.0.0.0/8"]
+    ubuntu_desktop                   = { cpu_request = "1", memory_request = "1Gi", cpu_limit = "2", memory_limit = "2Gi", priority = 100, node = "worker-4" }
   }
   expect_failures = [helm_release.ubuntu_desktop]
 }
@@ -117,7 +128,7 @@ run "ubuntu_desktop_refuses_a_network_wider_than_16" {
 run "ubuntu_desktop_refuses_a_bad_quantity" {
   command = plan
   variables {
-    ubuntu_desktop = { cpu_request = "1", memory_request = "1GB", cpu_limit = "2", memory_limit = "2Gi", priority = 100 }
+    ubuntu_desktop = { cpu_request = "1", memory_request = "1GB", cpu_limit = "2", memory_limit = "2Gi", priority = 100, node = "worker-4" }
   }
   expect_failures = [var.ubuntu_desktop]
 }
@@ -125,7 +136,35 @@ run "ubuntu_desktop_refuses_a_bad_quantity" {
 run "ubuntu_desktop_refuses_a_system_priority" {
   command = plan
   variables {
-    ubuntu_desktop = { cpu_request = "1", memory_request = "1Gi", cpu_limit = "2", memory_limit = "2Gi", priority = 2000000000 }
+    ubuntu_desktop = { cpu_request = "1", memory_request = "1Gi", cpu_limit = "2", memory_limit = "2Gi", priority = 2000000000, node = "worker-4" }
   }
   expect_failures = [var.ubuntu_desktop]
+}
+
+run "ubuntu_desktop_refuses_a_missing_node" {
+  command = plan
+  variables {
+    ubuntu_desktop = { cpu_request = "1", memory_request = "1Gi", cpu_limit = "2", memory_limit = "2Gi", priority = 100, node = "" }
+  }
+  expect_failures = [var.ubuntu_desktop]
+}
+
+run "the_owners_numbers_in_contabo_k3s_tfvars" {
+  command = plan
+  variables {
+    ubuntu_desktop = {
+      cpu_request    = "500m"
+      memory_request = "1Gi"
+      cpu_limit      = "2000m"
+      memory_limit   = "4Gi"
+      priority       = 0
+      shm_size       = "512Mi"
+      node           = "worker-4"
+    }
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.ubuntu_desktop[0].values[1]).shmSize == "512Mi" && yamldecode(helm_release.ubuntu_desktop[0].values[1]).priorityClass.value == 0
+    error_message = "The values in vars/contabo-k3s.tfvars pass every check."
+  }
 }

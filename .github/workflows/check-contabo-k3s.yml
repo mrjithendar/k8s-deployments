@@ -16,7 +16,7 @@ on:
       - 'minikube-infrastructure/ubuntu-desktop.tf'
       - 'minikube-infrastructure/tests/ubuntu-desktop.tftest.hcl'
       - 'minikube-infrastructure/tests/fixtures/**'
-      - 'contabo-k3s/rdp-allowed-ips.txt'
+      - 'deploy/minikube/ubuntu-desktop/desktop-ctl.sh'
 
 permissions:
   contents: read

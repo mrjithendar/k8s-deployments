@@ -4,17 +4,17 @@
 #
 # A helm_release like the other infrastructure charts here, not an Argo CD Application: it is part of the cluster
 # (a node's purpose, its firewall rule, its PriorityClass), it is applied with the cluster by create-contabo-k3s.yml,
-# and its values come from Terraform (the owner's numbers, the allow-list file) and are checked at plan time.
+# and its values come from Terraform (the owner's numbers, the allow-list secret) and are checked at plan time.
 #
 # Pod Security "baseline": the container runs its login service as root with a few capabilities, all of them allowed
 # by baseline; never privileged. Not in the mesh: RDP is TLS end to end and the desktop calls nothing in the cluster.
+# The RDP allow-list is personal (home and office addresses), so it is not in this public repository: it comes from
+# GitHub secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS of environment contabo-k3s (create-contabo-k3s.yml), and the variable
+# is sensitive, so plans and logs show "(sensitive value)" for it. It still reaches Terraform's state and the Helm
+# release's Secret in the cluster, both readable only by the cluster's administrators (docs/contabo-worker-4-desktop.md).
 locals {
-  rdp_allowlist_file = coalesce(var.rdp_allowlist_file, "${path.module}/../contabo-k3s/rdp-allowed-ips.txt")
-  # One address or network per line, text after # a comment; a bare address is a /32.
-  rdp_allowlist_entries = fileexists(local.rdp_allowlist_file) ? compact([
-    for line in split("\n", file(local.rdp_allowlist_file)) : trimspace(split("#", line)[0])
-  ]) : []
-  rdp_allowed_cidrs = [for entry in local.rdp_allowlist_entries : strcontains(entry, "/") ? entry : "${entry}/32"]
+  # A bare address is a /32.
+  rdp_allowed_cidrs = [for entry in var.ubuntu_desktop_rdp_allowed_cidrs : strcontains(entry, "/") ? entry : "${entry}/32"]
 }
 
 resource "kubernetes_namespace_v1" "ubuntu_desktop" {
@@ -42,11 +42,15 @@ resource "helm_release" "ubuntu_desktop" {
     }
     priorityClass = { value = var.ubuntu_desktop.priority }
     shmSize       = var.ubuntu_desktop.shm_size
-    rdp           = { allowedCidrs = local.rdp_allowed_cidrs }
-  })]
+    node          = var.ubuntu_desktop.node
+    }),
+    # Its own document, so only the allow-list is hidden in plans, not the numbers above.
+    yamlencode({ rdp = { allowedCidrs = local.rdp_allowed_cidrs } }),
+  ]
 
-  # Not wait: the pod cannot start before the password Secret exists (ubuntu-desktop-password.yml), and a desktop that
-  # is not up yet must not fail the cluster's apply.
+  # Not wait: the pod cannot start before the password Secret exists ("Ubuntu Desktop - Management", set-password),
+  # and a desktop that is not up yet must not fail the cluster's apply. create-contabo-k3s.yml checks the rollout
+  # itself after the apply and reports the desktop's state in its own step.
   wait    = false
   timeout = var.helm_timeout
 
@@ -56,11 +60,11 @@ resource "helm_release" "ubuntu_desktop" {
         for cidr in local.rdp_allowed_cidrs : can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$", cidr))
         && can(cidrsubnet(cidr, 0, 0)) && try(cidrsubnet(cidr, 0, 0) == cidr && tonumber(split("/", cidr)[1]) >= 16, false)
       ])
-      error_message = "${local.rdp_allowlist_file}: each entry must be an IPv4 address or network of /16 or narrower, written as its network address (198.51.100.0/24, not 198.51.100.7/24)."
+      error_message = "UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS: each entry must be an IPv4 address or network of /16 or narrower, written as its network address (a /24 must end in .0). The entries are not printed: they are sensitive."
     }
     precondition {
       condition     = length(local.rdp_allowed_cidrs) <= 200
-      error_message = "${local.rdp_allowlist_file}: at most 200 entries."
+      error_message = "UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS: at most 200 entries."
     }
   }
 

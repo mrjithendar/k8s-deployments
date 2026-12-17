@@ -61,13 +61,16 @@ redis_tenants = {
 # so a replica takes over on its own. mk4 keeps the default 2, where that needs a hand-run `sentinel failover`.
 redis_replicas = 3
 
-# The Ubuntu desktop over RDP on worker-4 (ubuntu-desktop.tf, docs/contabo-worker-4-desktop.md). Off until the owner
-# sets the numbers: they are the owner's to choose, and the release is not installed without them. Uncomment and fill in:
-# ubuntu_desktop = {
-#   cpu_request    = ""   # CPUs ("1", "0.5") or millicores ("500m")
-#   memory_request = ""   # Mi or Gi
-#   cpu_limit      = ""
-#   memory_limit   = ""
-#   priority       = null # its PriorityClass value; every other pod here has 0
-#   # shm_size     = ""   # optional: /dev/shm for the browser, counted against memory_limit
-# }
+# The Ubuntu desktop over RDP on worker-4 (ubuntu-desktop.tf, docs/contabo-worker-4-desktop.md). The owner's numbers
+# (Dec 17): idles near its requests, bursts to its limits. Priority 0 like every other pod here, and it never preempts
+# (its PriorityClass has preemptionPolicy Never). shm_size is part of memory_limit. Who may connect directly is not
+# here: GitHub secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS.
+ubuntu_desktop = {
+  cpu_request    = "500m"
+  memory_request = "1Gi"
+  cpu_limit      = "2000m"
+  memory_limit   = "4Gi"
+  priority       = 0
+  shm_size       = "512Mi"
+  node           = "worker-4"
+}

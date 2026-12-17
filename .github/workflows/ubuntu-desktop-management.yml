@@ -1,36 +1,56 @@
-name: Ubuntu desktop password (contabo-k3s)
+name: Ubuntu Desktop - Management
 
-# The password of the worker-4 desktop (deploy/minikube/ubuntu-desktop, docs/contabo-worker-4-desktop.md): kept in
-# Contabo's secrets management, copied into Secret ubuntu-desktop/ubuntu-desktop-password (key "password"), which the
-# pod reads at every start. Nothing of it is in Git or in a log.
-#   ensure  the Contabo secret's value; a new password, saved there first, if there is none
-#   rotate  a new password, saved in the Contabo secret, then the pod is restarted to take it (open sessions end)
+# Day-to-day operations on the worker-4 desktop (deploy/minikube/ubuntu-desktop, docs/contabo-worker-4-desktop.md),
+# one workflow for all of them. Terraform (create-contabo-k3s.yml) installs and upgrades it; this runs
+# deploy/minikube/ubuntu-desktop/desktop-ctl.sh and the password steps.
+#   status           pod, node, image, restarts, CPU and memory, volume use, RDP, sessions, certificate expiry
+#   health-check     status, failing unless the pod is Ready and RDP answers with TLS only
+#   verify           waits for the rollout after an apply, then health-check
+#   start            scales the desktop to one pod and waits until it answers
+#   stop             scales it to none; the volume and the files stay. Ends open sessions: needs confirm "yes"
+#   restart          a new pod on the same volume. Ends open sessions: needs confirm "yes"
+#   set-password     the Contabo secret's password (a new one, saved there first, if there is none) into Secret
+#                    ubuntu-desktop/ubuntu-desktop-password. Run once before the desktop first starts.
+#   rotate-password  a new password, saved in the Contabo secret and the Secret, then a restart so the pod takes it;
+#                    the old password stops working. Ends open sessions: needs confirm "yes"
+# A stopped desktop stays stopped across Terraform applies (the chart does not set replicas).
 # The Contabo secret's name is variable UBUNTU_DESKTOP_PASSWORD_SECRET of environment contabo-k3s (default
-# ubuntu-desktop). Run it once before the chart is first installed: the pod does not start without the Secret.
+# ubuntu-desktop). Nothing of the password is in Git or in a log.
 on:
   workflow_dispatch:
     inputs:
       action:
         description: What to do
         type: choice
-        default: ensure
+        default: status
         options:
-          - ensure
-          - rotate
+          - status
+          - health-check
+          - verify
+          - start
+          - stop
+          - restart
+          - set-password
+          - rotate-password
+      confirm:
+        description: Type yes for stop, restart and rotate-password (they end open sessions)
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
+# One operation at a time on the desktop.
 concurrency:
-  group: ubuntu-desktop-password
+  group: ubuntu-desktop-management
   cancel-in-progress: false
 
 env:
   REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/[0-9a-f]{32}/<hidden>/g'
 
 jobs:
-  password:
-    name: ${{ inputs.action }} the desktop password
+  manage:
+    name: Ubuntu desktop ${{ inputs.action }}
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04-arm
     environment: contabo-k3s
@@ -42,6 +62,16 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Confirmation
+        env:
+          ACTION: ${{ inputs.action }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          case "$ACTION" in
+            stop|restart|rotate-password)
+              [[ "$CONFIRM" == yes ]] || { echo "::error::$ACTION ends open desktop sessions: run it again with confirm set to yes"; exit 1; } ;;
+          esac
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -69,6 +99,7 @@ jobs:
       # The value goes from Contabo to a file only this job can read, and from there into the Secret: never to the log
       # or a command line.
       - name: Password into Secret ubuntu-desktop-password
+        if: inputs.action == 'set-password' || inputs.action == 'rotate-password'
         env:
           ACTION: ${{ inputs.action }}
           SECRET_NAME: ${{ vars.UBUNTU_DESKTOP_PASSWORD_SECRET || 'ubuntu-desktop' }}
@@ -80,7 +111,8 @@ jobs:
           set -euo pipefail
           file="$RUNNER_TEMP/desktop-password"
           trap 'rm -f "$file"' EXIT
-          result="$(bash contabo-k3s/lab-password.sh "$ACTION" "$SECRET_NAME" "$file")"
+          mode=ensure; [[ "$ACTION" == rotate-password ]] && mode=rotate
+          result="$(bash contabo-k3s/lab-password.sh "$mode" "$SECRET_NAME" "$file")"
           echo "Contabo secret: $result"
           kubectl get namespace ubuntu-desktop >/dev/null \
             || { echo "::error::No namespace ubuntu-desktop: apply minikube-infrastructure with var.ubuntu_desktop set first"; exit 1; }
@@ -91,8 +123,18 @@ jobs:
             | kubectl apply -f - >/dev/null
           echo "Secret ubuntu-desktop-password: set (Contabo secret $result)" >> "$GITHUB_STEP_SUMMARY"
           # The pod sets the password when it starts: a new one needs a restart. It ends any open session.
-          if [[ "$ACTION" == rotate ]] && kubectl -n ubuntu-desktop get statefulset ubuntu-desktop >/dev/null 2>&1; then
-            kubectl -n ubuntu-desktop rollout restart statefulset/ubuntu-desktop >/dev/null
-            kubectl -n ubuntu-desktop rollout status statefulset/ubuntu-desktop --timeout=600s
-            echo "ubuntu-desktop restarted with the new password" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$ACTION" == rotate-password ]] && kubectl -n ubuntu-desktop get statefulset ubuntu-desktop >/dev/null 2>&1 \
+            && [[ "$(kubectl -n ubuntu-desktop get statefulset ubuntu-desktop -o jsonpath='{.spec.replicas}')" != 0 ]]; then
+            bash deploy/minikube/ubuntu-desktop/desktop-ctl.sh restart
+            echo "ubuntu-desktop restarted with the new password; the old one no longer works" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Desktop ${{ inputs.action }}
+        if: inputs.action != 'set-password' && inputs.action != 'rotate-password'
+        env:
+          ACTION: ${{ inputs.action }}
+        run: bash deploy/minikube/ubuntu-desktop/desktop-ctl.sh "$ACTION"
+
+      - name: remove kubeconfig
+        if: always()
+        run: rm -f "$RUNNER_TEMP/kubeconfig"

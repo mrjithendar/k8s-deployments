@@ -1,4 +1,0 @@
-# Test addresses only (documentation ranges, RFC 5737).
-192.0.2.10        # a bare address is a /32
-198.51.100.0/24   # a network
-

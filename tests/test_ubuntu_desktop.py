@@ -1,6 +1,6 @@
 """The Ubuntu desktop on worker-4 (deploy/minikube/ubuntu-desktop, docs/contabo-worker-4-desktop.md): one pod on the
-GUI node, RDP only from the allow-list with the client's own address, least privilege, and no render without the
-owner's numbers or a pinned image."""
+GUI node, RDP only from the allow-list with the client's own address, least privilege, a volume that outlives the pod,
+and no render without the owner's numbers, the node or a pinned image."""
 from pathlib import Path
 import hashlib
 import re
@@ -31,10 +31,14 @@ def test_one_desktop_on_the_gui_node_with_its_own_volume_and_priority():
     assert set(docs) == {'StatefulSet', 'Service', 'NetworkPolicy', 'PriorityClass'}
     sts = docs['StatefulSet']['spec']
     pod = sts['template']['spec']
-    assert sts['replicas'] == 1
-    assert pod['nodeSelector'] == {'moks.io/gui': 'true'}
+    # No replicas: a stop (scale to 0) survives the next Terraform apply.
+    assert 'replicas' not in sts
+    assert pod['nodeSelector'] == {'moks.io/gui': 'true', 'kubernetes.io/hostname': 'worker-4'}
     assert pod['priorityClassName'] == docs['PriorityClass']['metadata']['name'] == 'ubuntu-desktop'
     assert docs['PriorityClass']['value'] == 100 and docs['PriorityClass']['globalDefault'] is False
+    # It waits for room; it never evicts another pod to start.
+    assert docs['PriorityClass']['preemptionPolicy'] == 'Never'
+    assert sts['persistentVolumeClaimRetentionPolicy'] == {'whenDeleted': 'Retain', 'whenScaled': 'Retain'}
     (claim,) = sts['volumeClaimTemplates']
     assert claim['spec']['storageClassName'] == 'local-path'
     assert claim['spec']['resources']['requests']['storage'] == '50Gi'
@@ -44,6 +48,18 @@ def test_one_desktop_on_the_gui_node_with_its_own_volume_and_priority():
         assert c[probe]['tcpSocket']['port'] == 'rdp', probe
     assert c['ports'] == [{'name': 'rdp', 'containerPort': 3389, 'protocol': 'TCP'}]
     assert c['resources'] == {'requests': {'cpu': '1', 'memory': '1Gi'}, 'limits': {'cpu': '2', 'memory': '2Gi'}}
+    assert {e['name']: e['value'] for e in c['env']} == {'DESKTOP_USER': 'desktop', 'DESKTOP_CLIPBOARD': 'true'}
+    (c,) = render('--set', 'rdp.clipboard=false')['StatefulSet']['spec']['template']['spec']['containers']
+    assert {e['name']: e['value'] for e in c['env']}['DESKTOP_CLIPBOARD'] == 'false'
+
+
+def test_the_local_path_class_keeps_volumes():
+    # Values of the provisioner chart (minikube-infrastructure/local-path.tf); k3s's own local-storage, whose class
+    # deletes volumes, is disabled on Contabo.
+    cls = yaml.safe_load((ROOT / 'deploy/minikube/storage/local-path.yaml').read_text())['storageClass']
+    assert cls['name'] == 'local-path' and cls['create'] is True
+    assert cls['reclaimPolicy'] == 'Retain' and cls['volumeBindingMode'] == 'WaitForFirstConsumer'
+    assert '"--disable=local-storage",' in (ROOT / 'contabo-k3s/terraform/inventory.tf').read_text()
 
 
 def test_least_privilege():
@@ -77,6 +93,7 @@ def test_rdp_only_from_the_allow_list_with_the_clients_own_address():
     docs = render()
     svc = docs['Service']['spec']
     assert svc['type'] == 'NodePort' and svc['externalTrafficPolicy'] == 'Local'
+    assert svc['ipFamilyPolicy'] == 'SingleStack' and svc['ipFamilies'] == ['IPv4']
     assert [(p['port'], p['nodePort']) for p in svc['ports']] == [(3389, 31389)]
     np = docs['NetworkPolicy']['spec']
     assert set(np['policyTypes']) == {'Ingress', 'Egress'}
@@ -97,6 +114,86 @@ def test_tls_only_xrdp():
     dockerfile = (CHART / 'image/Dockerfile').read_text()
     assert "'s|^security_layer=.*|security_layer=tls|'" in dockerfile
     assert "ssl_protocols=TLSv1.2, TLSv1.3" in dockerfile and 'AllowRootLogin=false' in dockerfile
+    # A disconnect keeps the session; the next login of the same user gets it back.
+    assert 'KillDisconnected=false' in dockerfile and 'Policy=UB' in dockerfile
+
+
+def test_image_pins_and_checks_what_it_downloads():
+    dockerfile = (CHART / 'image/Dockerfile').read_text()
+    for image in re.findall(r'^FROM (?:--platform=\S+ )?(\S+)', dockerfile, re.M):
+        assert image == 'desktop' or re.fullmatch(r'ghcr\.io/\S+@sha256:[0-9a-f]{64}', image), image
+    # Each downloaded tool is checked with sha256sum before it is used (kubectl, Terraform and Node against pinned sums).
+    for tool in ('kubectl', 'terraform.zip', 'helm.tgz', 'node.tar.xz'):
+        assert re.search(rf'  {re.escape(tool)}" \| sha256sum -c -', dockerfile), tool
+    for pinned in ('KUBECTL_SHA256', 'TERRAFORM_SHA256', 'NODE_SHA256'):
+        assert re.search(rf'^ARG {pinned}=[0-9a-f]{{64}}$', dockerfile, re.M), pinned
+    # Signed apt repositories, by fingerprint; no sudo; no sandbox switched off; no secret baked in.
+    assert 'BC528686B50D79E339D3721CEB3E94ADBE1229CF' in dockerfile
+    assert '! command -v sudo' in dockerfile
+    assert '--no-sandbox' not in dockerfile and 'ANTHROPIC_API_KEY' not in dockerfile
+    assert 'DISABLE_AUTOUPDATER=1' in dockerfile
+
+
+def test_first_start_never_overwrites_the_users_files():
+    start = (CHART / 'image/desktop-start').read_text()
+    # Only a home that does not exist yet is made from /etc/skel (and given to the user as a whole); an existing one
+    # keeps every file as it is.
+    assert start.count('chown -R') == 1 and 'cp -rT /etc/skel "$home"\n  chown -R' in start
+    assert 'if [[ ! -d "$home" ]]' in start and 'rm -rf' not in start
+    # Shortcuts are copied once, never over a file of the same name; missing folders are made, never replaced.
+    assert 'shortcuts_version=1' in start and '[[ -e "$home/$dir" ]] ||' in start
+
+
+def test_the_rdp_allow_list_is_not_in_the_repository():
+    assert not (ROOT / 'contabo-k3s/rdp-allowed-ips.txt').exists()
+    variables = (ROOT / 'minikube-infrastructure/_variables.tf').read_text()
+    block = variables[variables.index('variable "ubuntu_desktop_rdp_allowed_cidrs"'):]
+    assert re.search(r'^\s+sensitive\s+= true$', block[:block.index('\n}')], re.M)
+    create = (ROOT / '.github/workflows/create-contabo-k3s.yml').read_text()
+    assert 'TF_VAR_ubuntu_desktop_rdp_allowed_cidrs: ${{ secrets.UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS' in create
+
+
+def test_the_owners_numbers():
+    tfvars = (ROOT / 'minikube-infrastructure/vars/contabo-k3s.tfvars').read_text()
+    block = tfvars[tfvars.index('ubuntu_desktop = {') + len('ubuntu_desktop = {'):]
+    block = block[:block.index('}')]
+    got = dict(re.findall(r'(\w+)\s*=\s*"?([^"\n]+)"?', block))
+    assert got == {'cpu_request': '500m', 'memory_request': '1Gi', 'cpu_limit': '2000m', 'memory_limit': '4Gi',
+                   'priority': '0', 'shm_size': '512Mi', 'node': 'worker-4'}
+
+
+def test_management_workflow_and_the_check_after_apply():
+    wf = yaml.safe_load((ROOT / '.github/workflows/ubuntu-desktop-management.yml').read_text())
+    inputs = wf[True]['workflow_dispatch']['inputs']
+    assert inputs['action']['options'] == ['status', 'health-check', 'verify', 'start', 'stop', 'restart',
+                                           'set-password', 'rotate-password']
+    steps = wf['jobs']['manage']['steps']
+    confirm = next(s for s in steps if s.get('name') == 'Confirmation')
+    assert 'stop|restart|rotate-password)' in confirm['run'] and '"$CONFIRM" == yes' in confirm['run']
+    assert not (ROOT / '.github/workflows/ubuntu-desktop-password.yml').exists()
+    create = yaml.safe_load((ROOT / '.github/workflows/create-contabo-k3s.yml').read_text())
+    for job in create['jobs'].values():
+        names = [s.get('name') for s in job.get('steps', [])]
+        if 'Ubuntu desktop' in names:
+            step = job['steps'][names.index('Ubuntu desktop')]
+            assert 'desktop-ctl.sh verify' in step['run'] and 'apply' in step['if']
+            break
+    else:
+        raise AssertionError('create-contabo-k3s.yml does not check the desktop after an apply')
+    ctl = (CHART / 'desktop-ctl.sh').read_text()
+    for action in ('status', 'health-check', 'verify', 'start', 'stop', 'restart'):
+        assert re.search(rf'^\s+{re.escape(action)}\)', ctl, re.M), action
+
+
+def test_build_workflow_tests_scans_and_pins_from_ghcr():
+    wf = yaml.safe_load((ROOT / '.github/workflows/build-ubuntu-desktop-image.yml').read_text())
+    assert re.fullmatch(r'ghcr\.io/aquasecurity/trivy:[0-9.]+@sha256:[0-9a-f]{64}', wf['env']['TRIVY_IMAGE'])
+    runs = '\n'.join(s.get('run', '') for s in wf['jobs']['build']['steps'])
+    assert 'tests/image-test.sh' in runs and 'cyclonedx' in runs and '--exit-code 1' in runs
+    pin = wf['jobs']['pin']
+    assert pin['permissions'] == {'contents': 'write', 'pull-requests': 'write'}
+    assert "github.event_name == 'push'" in pin['if']
+    assert wf['permissions'] == {'contents': 'read'}
 
 
 def test_refuses_to_render_without_the_owners_numbers_or_a_digest():
@@ -106,6 +203,8 @@ def test_refuses_to_render_without_the_owners_numbers_or_a_digest():
         (['--set', 'resources.limits.memory=null'], 'resources.limits.memory'),
         (['--set', 'priorityClass.value=null'], 'priorityClass.value'),
         (['--set-json', 'rdp.allowedCidrs=["10.0.0.0/8"]'], '/16 or narrower'),
+        (['--set', 'node='], 'node is not set'),
+        (['--set', 'rdp.clipboard=maybe'], 'rdp.clipboard'),
     ):
         r = helm('-f', str(FIXTURE), *args)
         assert r.returncode != 0 and words in r.stderr, (args, r.stderr)

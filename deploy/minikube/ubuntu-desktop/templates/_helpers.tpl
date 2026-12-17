@@ -1,4 +1,4 @@
-{{/* Refuses to render without the owner's numbers or a published image, with a message that says what to set. */}}
+{{/* Refuses to render without the owner's numbers, the node or a published image, with a message that says what to set. */}}
 {{- define "ubuntu-desktop.check" -}}
 {{- if not .Values.image.digest }}
 {{- fail "image.digest is empty: set it to the digest that the workflow \"Build Ubuntu desktop image\" printed when it pushed the tag in image.tag" }}
@@ -20,6 +20,12 @@
 {{- end }}
 {{- if ne (float64 $priority) (float64 (int64 $priority)) }}
 {{- fail "priorityClass.value must be a whole number" }}
+{{- end }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$" (toString .Values.node)) }}
+{{- fail "node is not set: the Kubernetes name of the GUI node (var.ubuntu_desktop.node), so the desktop never runs elsewhere" }}
+{{- end }}
+{{- if not (kindIs "bool" .Values.rdp.clipboard) }}
+{{- fail "rdp.clipboard must be true or false" }}
 {{- end }}
 {{- range .Values.rdp.allowedCidrs }}
 {{- if not (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}/(1[6-9]|2[0-9]|3[0-2])$" .) }}

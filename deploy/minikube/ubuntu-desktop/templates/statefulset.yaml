@@ -1,17 +1,23 @@
 {{- include "ubuntu-desktop.check" . }}
 # One desktop, one volume. A StatefulSet never runs two pods for one volume: on a drain the old pod is gone before the
 # new one starts, and the new one waits for worker-4 (its volume is a folder there) until the node is back.
+#
+# No replicas field: the StatefulSet is made with one, and "Ubuntu Desktop - Management" (stop, start) scales it to 0
+# and back. Helm only changes fields the chart sets, so a later Terraform apply leaves a stopped desktop stopped.
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: {{ .Release.Name }}
   labels: {{- include "ubuntu-desktop.labels" . | nindent 4 }}
 spec:
-  replicas: 1
   serviceName: {{ .Release.Name }}
   podManagementPolicy: OrderedReady
   updateStrategy:
     type: RollingUpdate
+  # The volume outlives the StatefulSet and a scale to 0 (a stop): the personal files are never deleted with them.
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
   selector:
     matchLabels: {{- include "ubuntu-desktop.labels" . | nindent 6 }}
   template:
@@ -22,13 +28,15 @@ spec:
         sidecar.istio.io/inject: "false"
     spec:
       priorityClassName: {{ .Release.Name }}
-      nodeSelector: {{- toYaml .Values.nodeSelector | nindent 8 }}
+      # The GUI label and the node's own name: the desktop never runs on another worker.
+      nodeSelector: {{- toYaml (merge (dict "kubernetes.io/hostname" .Values.node) .Values.nodeSelector) | nindent 8 }}
       {{- with .Values.tolerations }}
       tolerations: {{- toYaml . | nindent 8 }}
       {{- end }}
       automountServiceAccountToken: false
       enableServiceLinks: false
-      # Gives the session time to save its files when the pod stops (a drain or a new image).
+      # Gives the session time to save its files when the pod stops (a stop, a drain or a new image): desktop-start
+      # signals the user's programs first and waits up to 10 seconds for them.
       terminationGracePeriodSeconds: 30
       securityContext:
         seccompProfile:
@@ -40,6 +48,8 @@ spec:
           env:
             - name: DESKTOP_USER
               value: {{ .Values.user | quote }}
+            - name: DESKTOP_CLIPBOARD
+              value: {{ .Values.rdp.clipboard | toString | quote }}
           ports:
             - name: rdp
               containerPort: 3389

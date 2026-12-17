@@ -1,137 +1,242 @@
 # Ubuntu desktop on worker-4
 
-An Ubuntu 24.04 desktop (Xfce, Firefox) that you open with any RDP client. It runs as a container on worker-4, the
-node labelled `moks.io/gui=true` (docs/contabo-worker-4.md). It is not a desktop on the node itself: worker-4 stays an
-ordinary k3s worker, and the desktop is one pod with one volume.
+A personal Ubuntu 24.04 engineering desktop (Xfce, Firefox, VS Code, Claude Code and the cluster tools) that you open
+with an RDP client. It runs as one container on worker-4, the node labelled `moks.io/gui=true`
+(docs/contabo-worker-4.md). worker-4 stays an ordinary k3s worker: the desktop is one pod with one volume, not a
+desktop on the node. worker-3's desktop (docs/contabo-worker-desktop.md) is separate, and this chart does not touch it.
+
+Jira: KAN-188, mainly KAN-191 (GUI worker isolation), KAN-194 (browsers, Claude Code, tools) and KAN-197 (monitoring
+and administration). Follow-ups that are not in this chart yet are recorded there (see Limitations).
+
+## Architecture
 
 | Piece | Where |
 | --- | --- |
-| Helm chart | `deploy/minikube/ubuntu-desktop` |
-| Image (built in CI, pushed to `ghcr.io/mrjithendar/ubuntu-desktop`) | `deploy/minikube/ubuntu-desktop/image`, `.github/workflows/build-ubuntu-desktop-image.yml` |
-| Release, namespace, allow-list parsing | `minikube-infrastructure/ubuntu-desktop.tf` (variable `ubuntu_desktop`) |
-| Password | Contabo secret, copied into Secret `ubuntu-desktop/ubuntu-desktop-password` by `.github/workflows/ubuntu-desktop-password.yml` |
-| Who may connect | `contabo-k3s/rdp-allowed-ips.txt` |
+| Helm chart (StatefulSet, Service, NetworkPolicy, PriorityClass) | `deploy/minikube/ubuntu-desktop` |
+| Image, built, tested and scanned in CI, pushed to `ghcr.io/mrjithendar/ubuntu-desktop` | `deploy/minikube/ubuntu-desktop/image`, `.github/workflows/build-ubuntu-desktop-image.yml` |
+| Image tests (FreeRDP under Xvfb) | `deploy/minikube/ubuntu-desktop/tests/image-test.sh` |
+| Release, namespace, sizes, node, allow-list | `minikube-infrastructure/ubuntu-desktop.tf`, `var.ubuntu_desktop` in `minikube-infrastructure/vars/contabo-k3s.tfvars` |
+| Who may connect directly | GitHub secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` (environment `contabo-k3s`), never in Git |
+| Password | Contabo secret, copied into Secret `ubuntu-desktop/ubuntu-desktop-password` by **Ubuntu Desktop - Management** |
+| Operations | `.github/workflows/ubuntu-desktop-management.yml`, which runs `deploy/minikube/ubuntu-desktop/desktop-ctl.sh` |
+| Alerts | group `ubuntu-desktop` in `deploy/minikube/observability/prometheus/files/alerts.yml` |
 
-The chart is a `helm_release` in `minikube-infrastructure`, like the other cluster charts (binfmt, local-path,
-Gatekeeper's constraints), and not an Argo CD Application. It belongs to the cluster rather than to an app: it needs
-a node label, a PriorityClass and an allow-list that Terraform reads and checks at plan time, and it is applied with
-the cluster by `create-contabo-k3s.yml`.
+The chart is a `helm_release` in `minikube-infrastructure`, like the other cluster charts, not an Argo CD
+Application: it needs a node label, a PriorityClass and a secret allow-list that Terraform checks at plan time, and it
+is applied with the cluster by **Create Contabo k3s**. After the apply, that workflow runs `desktop-ctl.sh verify`: it
+waits for the rollout and checks that RDP answers with TLS, so an apply is not reported as a working desktop when the
+pod cannot start.
 
-## Turning it on (owner, in this order)
+## Resources
 
-1. Join worker-4 (docs/contabo-worker-4.md). `kubectl get nodes -l moks.io/gui=true` shows it.
-2. Merge this pull request. On master, **Build Ubuntu desktop image** pushes the image and prints its digest in the
-   run's summary.
-3. Make the package public once: GitHub, your profile, Packages, `ubuntu-desktop`, Package settings, Change visibility.
-   worker-4 pulls it without credentials, like the other `ghcr.io/mrjithendar` images.
-4. Put that digest in `deploy/minikube/ubuntu-desktop/values.yaml` as `image.digest` (a one-line pull request). The
-   chart refuses to render without it, so an image that was never built and tested here cannot run.
-5. Choose the numbers and set `ubuntu_desktop` in `minikube-infrastructure/vars/contabo-k3s.tfvars` (the commented
-   block there): CPU and memory requests and limits, the PriorityClass value and, if you want it, `shm_size`.
-6. Run **Create Contabo k3s** with scope "infrastructure only". It makes namespace `ubuntu-desktop` and the release. The
-   pod waits (`CreateContainerConfigError`) until step 7, and the apply does not wait for it.
-7. Run **Ubuntu desktop password (contabo-k3s)** with `ensure`. It makes a password in Contabo's secrets management
-   (Customer Control Panel, Secrets, name `ubuntu-desktop`, or the name in variable `UBUNTU_DESKTOP_PASSWORD_SECRET`)
-   if there is none, and writes the Secret. The pod then starts.
-8. Read the certificate's fingerprint: `kubectl -n ubuntu-desktop logs ubuntu-desktop-0 | grep 'RDP certificate'`. Your
-   client shows the same fingerprint the first time it connects; accept it only if it matches.
-9. Test the filter (below) from an allowed and a blocked address.
+The owner's numbers (`var.ubuntu_desktop` in `minikube-infrastructure/vars/contabo-k3s.tfvars`):
+
+| | Value |
+| --- | --- |
+| CPU request / limit | 500m / 2000m |
+| Memory request / limit | 1Gi / 4Gi |
+| `/dev/shm` | 512Mi (memory-backed, counted against the 4Gi limit) |
+| PriorityClass value | 0, `preemptionPolicy: Never` |
+| Volume | 50Gi, `local-path` |
+| Node | `worker-4` (`kubernetes.io/hostname`) and `moks.io/gui=true` |
+
+With priority 0 and `preemptionPolicy: Never`, the desktop never evicts a production pod to start. If worker-4 has no
+room, it stays Pending, and **Ubuntu Desktop - Management** (status) shows the scheduler's reason. There is no
+dedicated taint yet, so other pods may still run on worker-4 (KAN-191).
+
+## Installed software
+
+From Ubuntu 24.04's signed archive unless noted. "Pinned" means a fixed version checked against a SHA-256 or an npm
+integrity hash at build time.
+
+| Tool | Source |
+| --- | --- |
+| Xfce (terminal, Thunar, Mousepad, archive manager, screenshots, clipboard history) | Ubuntu |
+| Firefox | Mozilla's apt repository, key checked by fingerprint |
+| VS Code 1.151.0 | Microsoft's apt repository, key fingerprint `BC528686B50D79E339D3721CEB3E94ADBE1229CF` |
+| Claude Code 2.1.351 | npm, integrity hashes pinned; auto-updater off |
+| Node.js v26.15.0, npm | nodejs.org tarball, pinned SHA-256 |
+| kubectl v1.37.2 (Kustomize as `kubectl kustomize`) | dl.k8s.io, pinned SHA-256 |
+| Terraform 1.16.6 | releases.hashicorp.com, pinned SHA-256 |
+| Helm v4.3.2 | get.helm.sh, checked against its published `.sha256sum` (not yet pinned in Git) |
+| uv 0.13.17, yq 4.55.1 | copied from their ghcr.io images, pinned by digest |
+| Git, gh, Python 3 with pip and venv, Go, Ansible, jq, vim, nano, tmux, htop, tree, zip, FFmpeg, Asciinema | Ubuntu |
+
+Not included yet: Chromium (Ubuntu ships it only as a snap, which a container cannot run) and AWS CLI v2. Both are
+follow-ups under KAN-194.
+
+## Security
+
+- **Pod:** not privileged, `allowPrivilegeEscalation: false`, seccomp `RuntimeDefault`, no service account token, no
+  host network, PID, IPC or paths. The container runs as root only so that xrdp's login service can check the password
+  with PAM and start the session as `desktop` (uid 1000). It drops every capability and adds back only CHOWN,
+  DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL and AUDIT_WRITE, all allowed by Pod Security `baseline`. Root cannot log
+  in over RDP.
+- **The desktop user:** not root, no sudo (the image fails to build if sudo is present), no kubeconfig and no
+  Kubernetes token. It cannot read the password file.
+- **Secrets:** nothing secret is in the image, the chart values or Git. The password is a Kubernetes Secret that the
+  management workflow writes from Contabo's secrets management. You sign in to Claude Code, gh and cloud CLIs yourself,
+  in the desktop, and those logins stay on the volume.
+- **Sandboxes:** no browser or Electron sandbox is turned off. If VS Code cannot start its sandbox under the pod's
+  restrictions, CI reports it rather than working around it (see Limitations).
+- **Network:** outbound reaches DNS and the internet, not private ranges (pods, Services, the nodes' private network).
+- **Untrusted code:** this desktop is personal. Generated or untrusted code runs in MOKS Lab Jobs, never here.
 
 ## Connecting
 
-- **Directly** from an address in `contabo-k3s/rdp-allowed-ips.txt`: an RDP client to worker-4's public address, port
-  31389. User `desktop`, the password from the Contabo secret. Only worker-4 answers on that port.
-- **From anywhere else**, with kubectl access: `kubectl -n ubuntu-desktop port-forward pod/ubuntu-desktop-0 3389:3389`,
-  then RDP to `localhost:3389`. This needs nothing in the allow-list.
+Only TLS is offered (TLS 1.2 or 1.3, no RDP standard security), with a certificate made on the pod's first start and
+kept on its volume. Clients that require Network Level Authentication (CredSSP) are refused. With FreeRDP, use
+`/sec:tls`. Windows App on macOS and iOS should connect with TLS, but that is not tested yet (see Tests).
 
-Only TLS is offered (TLS 1.2 or 1.3; no RDP standard security), with the certificate made on the pod's first start
-and kept on its volume. Clients that ask for Network Level Authentication (CredSSP) only are refused: Microsoft Remote
-Desktop on macOS and Windows connect; with FreeRDP use `/sec:tls`.
+- **Port-forward (the default, from anywhere with kubectl access):**
+  `kubectl -n ubuntu-desktop port-forward pod/ubuntu-desktop-0 3389:3389`, then RDP to `localhost:3389`. User
+  `desktop`, with the password from the Contabo secret.
+- **Direct RDP (off by default):** set GitHub secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` in environment `contabo-k3s`
+  to a JSON list of IPv4 addresses or networks, /16 or narrower (for example `["203.0.113.4", "198.51.100.0/24"]`), and
+  run **Create Contabo k3s**, infrastructure only. A NodePort Service (31389, `rdp.nodePort`) then answers on worker-4
+  for those addresses only. An empty or unset secret removes the Service.
 
-To change who may connect, edit `contabo-k3s/rdp-allowed-ips.txt` (one IPv4 address or network per line, /16 or
-narrower, written as its network address, at most 200 lines) and run **Create Contabo k3s**, infrastructure only. An
-empty file closes direct RDP: the Service is removed and only port-forward works.
+The allow-list is personal, so it lives only in the secret, Terraform's state and a Helm release Secret. The Terraform
+variable is sensitive, so plans and logs show it as hidden, and Terraform's checks name the secret without printing its
+entries.
 
-## Why only the listed addresses get in
+The first time you connect, compare the certificate fingerprint your client shows with the one in the pod's log
+(`kubectl -n ubuntu-desktop logs ubuntu-desktop-0 | grep 'RDP certificate'`).
+
+### Why only the listed addresses get in
 
 worker-4's firewall (ufw) does not filter this port, and cannot: kube-proxy rewrites a NodePort connection to the
-pod's address in the `nat` table before the packet reaches the `filter` table, and from there it is a forwarded
-packet, not one for the node. ufw's rules are in INPUT; they never see it.
+pod's address in the `nat` table, and from there it is a forwarded packet, which ufw's INPUT rules never see.
 
-The filter is the chart's NetworkPolicy, enforced by k3s's own network policy controller (kube-router; k3s runs it
-unless started with `--disable-network-policy`, which `contabo-k3s/terraform/inventory.tf` does not set). Its chain
-`KUBE-ROUTER-FORWARD` is the first rule of the node's FORWARD chain. The policy admits port 3389 only from the
-`ipBlock`s made from the allow-list. An `ipBlock` matches the packet's source address, so the source must still be the
-client's: the Service has `externalTrafficPolicy: Local`, so kube-proxy does not masquerade it, and the other nodes,
-which have no desktop pod, drop the port instead of forwarding it (forwarding would hide the client behind their own
-address).
+The filter is the chart's NetworkPolicy, enforced by k3s's own network policy controller (kube-router, whose chain
+`KUBE-ROUTER-FORWARD` is the first rule of the node's FORWARD chain). It admits port 3389 only from the allow-list's
+`ipBlock`s. The Service has `externalTrafficPolicy: Local`, so the source address stays the client's, and the other
+nodes, which have no desktop pod, drop the port instead of forwarding it. The Service is IPv4 only.
 
-Check it yourself (read only), on worker-4:
+Test it from outside, which is the real proof: from an allowed address the RDP client gets a login screen; from
+another address (a phone's mobile data) the connection times out; the same port on another worker times out too. If a
+blocked address connects, delete the Service at once (`kubectl -n ubuntu-desktop delete svc ubuntu-desktop`;
+port-forward keeps working).
 
-```
-iptables -S FORWARD | head -3                     # KUBE-ROUTER-FORWARD comes first
-iptables -S | grep -i 'ubuntu-desktop'            # the policy's chain, with the allowed source networks
-kubectl -n ubuntu-desktop get svc ubuntu-desktop -o jsonpath='{.spec.externalTrafficPolicy}'   # Local
-```
+## Persistence
 
-And test it from outside, which is the real proof:
+One 50Gi `local-path` volume (PVC `data-ubuntu-desktop-0`) holds `/home` (files, browser profiles, VS Code, Claude
+Code and Xfce settings) and the TLS certificate.
 
-- From an allowed address: `nc -vz -w 5 <worker-4 address> 31389` connects, and the RDP client gets a login screen.
-- From an address not in the list (a phone's mobile data, or a GitHub-hosted runner): the same command times out.
-- From the allowed address, the same port on another worker also times out.
+- The `local-path` class has `reclaimPolicy: Retain` (`deploy/minikube/storage/local-path.yaml`; k3s's own
+  local-storage, which deletes, is disabled). **Ubuntu Desktop - Management** (status) shows the volume's actual
+  reclaim policy and warns if it is not Retain.
+- The StatefulSet keeps the claim when it is deleted or scaled to 0 (`persistentVolumeClaimRetentionPolicy` Retain).
+- local-path does not enforce the 50Gi: the folder can grow until worker-4's disk is full. Status shows its use.
+- The first start is idempotent: the home is made from `/etc/skel` only if it does not exist. Later starts never
+  overwrite a file. They only make missing folders and copy the desktop shortcuts once, so a shortcut you delete stays
+  deleted.
 
-If the blocked address connects, delete the Service at once (`kubectl -n ubuntu-desktop delete svc ubuntu-desktop`;
-port-forward keeps working) and tell me what `iptables -S FORWARD | head -3` shows.
+## Sessions
 
-## What the pod may do
+A disconnect leaves the session running, and the next login gets the same desktop back (xrdp `Policy=UB`,
+`KillDisconnected=false`, no idle limit). One user, one session. Compositing is off, colour depth is 24 bits, and
+sound, drives and printers are not redirected. The clipboard is on (`rdp.clipboard`).
 
-Pod Security `baseline` (enforced on the namespace) and Gatekeeper's constraints: not privileged, no host network,
-ports, PID or paths, no service account token. The container runs as root inside, because xrdp's login service
-checks the password with PAM and starts the session as `desktop`. It drops every Linux capability and adds back only
-CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL and AUDIT_WRITE (all allowed by `baseline`), with no privilege
-escalation and seccomp `RuntimeDefault`. Root cannot log in over RDP. Outbound, it reaches DNS and the internet but
-not private ranges (pods, Services, the nodes' private network).
+## Operations: Ubuntu Desktop - Management
 
-## Drains, restarts and worker-4 going away
+Run it from master (Actions, **Ubuntu Desktop - Management**). Actions that end open sessions need `confirm` set to
+`yes`.
 
-It is a StatefulSet with one replica and a node-pinned volume, so there are never two desktops on one volume.
+| Action | What it does |
+| --- | --- |
+| `status` | Replicas, password Secret, volume and its reclaim policy, pod state, node, image, restarts, the scheduler's reason when Pending, CPU and memory, disk use, open sessions, certificate expiry |
+| `health-check` | Status, failing unless the pod is Ready and RDP selects TLS (and refuses a client without it) |
+| `verify` | Waits for the rollout, then health-check (also run after every apply) |
+| `start` / `stop` | Scale to 1 or 0. Stop keeps the volume, and a stopped desktop stays stopped across applies. Stop needs confirm |
+| `restart` | A new pod on the same volume. Needs confirm |
+| `set-password` | Writes the Contabo secret's password (making one if there is none) into the Secret. Run before the first start |
+| `rotate-password` | A new password in the Contabo secret and the Secret, then a restart. Needs confirm |
 
-- `kubectl drain worker-4`: the pod gets SIGTERM, open RDP sessions end (unsaved work in open apps is lost), and the
-  pod stays Pending until worker-4 is uncordoned, because its volume is a folder on worker-4. Nothing else moves to
-  make room: it cannot run on another node.
-- A new image or a changed value: the same, then it starts again on worker-4.
-- worker-4 deleted or rebuilt: the data on its disk is gone with it, unless you backed it up (below).
-- The PriorityClass (its value is yours) decides what the scheduler may evict on worker-4 to start the desktop, and
-  what may evict the desktop. Other pods here have priority 0.
+An RDP check here means the RDP negotiation answered with TLS selected, not only that a TCP port is open.
 
-## Storage, backup and restore
+## Upgrades and rollback
 
-One 50Gi `local-path` volume (PVC `data-ubuntu-desktop-0`) holds `/home` and the TLS certificate. local-path does not
-enforce the size: the folder can grow past 50Gi until worker-4's disk is full. The StorageClass keeps the volume
-(`reclaimPolicy: Retain`): uninstalling the chart or deleting the PVC leaves the folder on worker-4.
+The image tag is a hash of `image/`, and the chart refuses to render without a digest. A change to `image/` goes
+through a pull request, where CI builds, tests and scans it. On master, the build pushes the image and opens a pull
+request that pins its digest. Merge it, then run **Create Contabo k3s** (infrastructure only), and `verify` checks the
+new pod. To roll back, revert the digest pull request and apply again: the previous image is still in ghcr.io. The
+volume stays the same both ways.
 
-Back up (a tar of the home and certificate, to your machine):
+## Backup and restore
+
+There is no automatic backup yet. An encrypted backup, with a restore tested into a separate volume, is a follow-up
+under KAN-197. Until then, a manual copy to your own machine:
 
 ```
 kubectl -n ubuntu-desktop exec ubuntu-desktop-0 -- tar -C / -czf - home var/lib/desktop > ubuntu-desktop-$(date +%F).tar.gz
 ```
 
-Restore into a running pod (it replaces files with the same names; log out first):
+Restore only with the desktop logged out, and only after keeping a copy of what is there now:
 
 ```
 kubectl -n ubuntu-desktop exec -i ubuntu-desktop-0 -- tar -C / -xzf - < ubuntu-desktop-YYYY-MM-DD.tar.gz
 kubectl -n ubuntu-desktop exec ubuntu-desktop-0 -- chown -R desktop:desktop /home/desktop
-kubectl -n ubuntu-desktop delete pod ubuntu-desktop-0
 ```
 
-## Password
+Then run **Ubuntu Desktop - Management** with `restart`.
 
-`ubuntu-desktop-password.yml` with `rotate` makes a new password in the Contabo secret, writes the Secret and restarts
-the pod (open sessions end). The pod sets the password from the Secret every time it starts; it is never logged.
+## Monitoring
+
+Through the cluster's Prometheus (cAdvisor): `UbuntuDesktopMemoryHigh` (over 90% of the memory limit for 10 minutes)
+and `UbuntuDesktopOOMKilled` (a program killed at the limit). There is no kube-state-metrics, so a stopped or Pending
+desktop raises no alert: status says why it is not running.
+
+## Turning it on (owner, in this order)
+
+1. Allow the build to open the digest pull request: Settings, Actions, General, "Allow GitHub Actions to create and
+   approve pull requests".
+2. Merge the desktop pull request. On master, **Build Ubuntu desktop image** pushes the image and opens a pull request
+   that pins its digest.
+3. Make the package public once: GitHub, your profile, Packages, `ubuntu-desktop`, Package settings, Change
+   visibility. worker-4 pulls it without credentials, like the other `ghcr.io/mrjithendar` images.
+4. Merge the digest pull request.
+5. Optional, for direct RDP: set secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` (above). Without it, use port-forward.
+6. Run **Create Contabo k3s** with scope "infrastructure only". It makes namespace `ubuntu-desktop` and the release.
+   The check after it reports "installed, not running" until step 7.
+7. Run **Ubuntu Desktop - Management** with `set-password`, then with `verify`.
+8. Connect, and compare the certificate fingerprint.
 
 ## Turning it off
 
-Set `ubuntu_desktop = null` (or remove the block) and apply infrastructure only. The namespace and release go; the PV
-and its folder on worker-4 stay (Retain). Delete them by hand when you no longer want the data:
-`kubectl get pv | grep ubuntu-desktop`, then `kubectl delete pv <name>`, then remove the folder under
-`/var/local-path-provisioner` on worker-4.
+Set `ubuntu_desktop = null` and apply infrastructure only. The namespace and release go. The volume and its folder on
+worker-4 stay (Retain). Delete them by hand only when you no longer want the data: `kubectl get pv | grep
+ubuntu-desktop`, `kubectl delete pv <name>`, then remove the folder under `/var/local-path-provisioner` on worker-4.
+
+## Troubleshooting
+
+- **Pending:** status shows the scheduler's message. Usually worker-4 is full, cordoned or down. The desktop never
+  evicts other pods, and it cannot move to another node because its volume is on worker-4.
+- **CreateContainerConfigError:** no password Secret. Run `set-password`.
+- **Memory alerts:** close browser tabs or apps. At 4Gi the kernel kills the largest program, and unsaved work in it is
+  lost.
+- **RDP refused:** use a TLS client (FreeRDP `/sec:tls`), and check that your address is in the allow-list, or use
+  port-forward.
+- **A drain or a new image:** the pod gets SIGTERM. The session's programs get 10 seconds to save, then open sessions
+  end. It starts again on worker-4.
+
+## Tests
+
+- `tests/test_ubuntu_desktop.py` checks the rendered chart (placement, retention, security context, allow-list, the
+  owner's numbers) and the workflows.
+- `minikube-infrastructure/tests/ubuntu-desktop.tftest.hcl` checks the Terraform values, and that the allow-list stays
+  sensitive.
+- `deploy/minikube/ubuntu-desktop/tests/image-test.sh` runs in CI on every image change, with a real RDP client: the
+  limits, TLS only, a real Xfce login, a refused wrong password, Firefox rendering a page, VS Code and Claude Code
+  starting, the tools answering, reconnecting to the same session, files and the certificate surviving a new
+  container, password rotation, and no password in the logs.
+- Real devices (Windows App on macOS and iOS) are not tested. They are yours to try.
+
+## Limitations
+
+- Chromium and AWS CLI v2 are not installed, and Helm's checksum is fetched at build time, not pinned (KAN-194).
+- VS Code may need its Chromium sandbox, which the pod's seccomp and no-new-privileges can block. CI reports this as a
+  warning, and it is not worked around by turning the sandbox off (KAN-194).
+- No automatic encrypted backup (KAN-197).
+- No alert for a Pending or stopped desktop, which needs kube-state-metrics (KAN-197).
+- No dedicated taint on worker-4 (KAN-191).

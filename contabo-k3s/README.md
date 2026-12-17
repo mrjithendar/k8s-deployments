@@ -196,7 +196,7 @@ gh api -X POST repos/$R/environments/contabo-k3s/deployment-branch-policies -f n
 | `CONTABO_API_USER`, `CONTABO_API_PASSWORD` | Same page: the API user (your login email) and the API password you set there. |
 | `K3S_TOKEN` | Any long random string. Keep a copy, and never change it once the cluster exists. |
 | `SSH_PRIVATE_KEY` | A private key **without a passphrase**. Servers taken over get its public half; Ansible logs in with it. |
-| `ADMIN_CIDRS` | Your address, e.g. `203.0.113.4/32` (comma separated). Unset, the Kubernetes API is open to the internet. The infrastructure requires it: it is also who may reach `/postgres` and `/redis`. |
+| `ADMIN_CIDRS` | Your addresses, as a JSON list (`["203.0.113.4/32", "198.51.100.7/32"]`) or comma separated (`203.0.113.4/32,198.51.100.7/32`); a bare address means /32. After a change, **Update IP allow-list** puts it on `/postgres`, `/redis` and RDP in a minute; the API's firewall follows at the next Create Contabo k3s run. Unset, the Kubernetes API is open to the internet. The infrastructure requires it: it is also who may reach `/postgres` and `/redis`. |
 | `CLOUDFLARE_API_TOKEN` | Only with `cloudflare` set: see [Load balancer](#load-balancer) for its permissions. |
 | `RUNNERS_GITHUB_APP_ID`, `RUNNERS_GITHUB_APP_INSTALLATION_ID`, `RUNNERS_GITHUB_APP_PRIVATE_KEY` | For the infrastructure: the runners' GitHub App, the same values as the secrets of environment `mk4` (environment secrets are not shared). |
 | `CERT_MANAGER_CLOUDFLARE_TOKEN` | Optional, for the infrastructure: a Cloudflare token with Zone → DNS → Edit and Zone → Zone → Read on `jithendar.com`, for cert-manager's DNS-01 certificates. Unset, `CLOUDFLARE_API_TOKEN` is used, which can do more. |

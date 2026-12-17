@@ -21,10 +21,11 @@ public, and so are its run logs.
 | Worker-3 desktop | `contabo-worker-desktop.yml` | Installs, checks or removes the desktop on worker-3. |
 | Contabo k3s CI access | `contabo-k3s-ci-access.yml` | The tunnel key and ServiceAccount tokens that other repositories use to reach the API. |
 | Lab secrets | `lab-secrets.yml` | The lab's two optional Secrets in namespace `jithendar`. |
+| Update IP allow-list | `update-ip-allow-list.yml` | Puts changed `ADMIN_CIDRS` and RDP addresses on the gateway's allow-lists in about a minute, without Terraform. |
 
 | Ubuntu Desktop - Management | `ubuntu-desktop-management.yml` | Status, health check, start, stop, restart and the password of the desktop on worker-4 (docs/contabo-worker-4-desktop.md). |
 
-The first four share one queue (`concurrency: terraform-contabo-k3s`), so none of them runs while another changes the
+The first five share one queue (`concurrency: terraform-contabo-k3s`), so none of them runs while another changes the
 cluster, and a running one is never cancelled. GitHub keeps one waiting run per queue: start a second run only after
 the first has started. Ubuntu Desktop - Management has its own queue: it only touches namespace `ubuntu-desktop`, so
 its status can be read while an apply runs.

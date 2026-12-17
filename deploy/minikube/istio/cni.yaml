@@ -8,3 +8,12 @@ cni:
 # Images from Docker Hub: registry.istio.io/release, the chart's default, refuses anonymous pulls (2026-12-17).
 global:
   hub: docker.io/istio
+# Not on the dedicated Lab worker (linux-lab, label moks.io/workload=lab; KAN-190, owner 2026-12-17): Lab pods are not
+# meshed (jithendar.com kubernetes/lab-10-moks-lab.yaml: istio-injection disabled), so nothing there needs the agent,
+# and the owner's desktop keeps its iptables free of it. The chart reads affinity at the top level, like its other values.
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - {key: moks.io/workload, operator: NotIn, values: [lab]}

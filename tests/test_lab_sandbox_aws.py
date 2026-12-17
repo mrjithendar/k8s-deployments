@@ -82,7 +82,8 @@ def test_cleanup_deletes_only_lab_owned_resources_and_cannot_create():
 
 def test_sweeper_runs_on_a_schedule_with_its_own_untagged_resources():
     fn = block('aws_lambda_function', 'sweeper')
-    assert 'reserved_concurrent_executions = 1' in fn and 'sweeper.handler' in fn
+    assert 'reserved_concurrent_executions = var.sweeper_reserved_concurrency' in fn and 'sweeper.handler' in fn
+    assert 'DRY_RUN = var.sweeper_dry_run' in fn
     assert re.search(r'\btags\s*=\s*local.tags', fn)
     assert 'moks:owner' not in re.search(r'tags = \{(.*?)\}', MAIN).group(1)
     sched = block('aws_scheduler_schedule', 'sweeper')
@@ -155,6 +156,86 @@ def test_broker_reaches_only_experiment_state_and_never_the_bucket_itself():
 
 
 def test_nothing_applies_the_module():
-    for wf in (ROOT / '.github/workflows').glob('*.yml'):
-        assert 'lab-sandbox-aws' not in wf.read_text(), wf.name
+    """Only check-lab-sandbox-aws.yml names the module, and it never gets AWS credentials, plans against AWS or applies."""
+    naming = [wf for wf in (ROOT / '.github/workflows').glob('*.yml') if 'lab-sandbox-aws' in wf.read_text()]
+    assert [wf.name for wf in naming] == ['check-lab-sandbox-aws.yml']
+    check = naming[0].read_text()
+    for forbidden in ('configure-aws-credentials', 'id-token: write', 'secrets.', 'terraform apply', '-chdir="$MODULE" plan',
+                      'AWS_ACCESS_KEY_ID', 'AWS_ROLE'):
+        assert forbidden not in check, forbidden
+    assert 'init -backend=false' in check and 'validate' in check and 'test -no-color' in check and 'checkov' in check
     assert 'Not applied by anything in this repository' in (MODULE / 'README.md').read_text()
+
+
+def _policy(name):
+    return block('aws_iam_policy_document', name)
+
+
+def test_broker_lambda_and_logs_name_only_lab_resources():
+    """KAN-188 WS4 item 21: lambda:* and logs:* only on moks-lab-* functions and log groups, never on "*"."""
+    scoped = statement('ExperimentInRegion')
+    assert 'local.lab_functions' in scoped and 'local.lab_log_groups' in scoped and '"*"' not in scoped
+    assert 'function:moks-lab-*' in MAIN and 'log-group:/aws/lambda/moks-lab-*' in MAIN
+    wide = re.search(r'read_only_account_wide = \[(.*?)\]', MAIN, re.S).group(1)
+    for action in re.findall(r'"([^"]+)"', wide):
+        assert re.search(r':(List|Get|Describe)', action), action
+    assert 'aws:RequestedRegion' in statement('ReadOnlyAccountWide')
+
+
+def test_everything_an_experiment_creates_is_tagged_from_the_first_call():
+    deny = statement('TagOnCreate')
+    assert 'effect    = "Deny"' in deny and 'StringNotEquals' in deny
+    assert '"aws:RequestTag/${local.owner_tag.key}"' in deny and '[local.owner_tag.value]' in deny
+    creates = re.search(r'tagged_creates = \[(.*?)\]', MAIN, re.S).group(1)
+    for action in ('lambda:CreateFunction', 'logs:CreateLogGroup', 'iam:CreateRole'):
+        assert f'"{action}"' in creates
+
+
+def test_broker_can_destroy_what_it_created():
+    """Terraform reads a role's inline policies and instance profiles before deleting it."""
+    roles = statement('LabRolesOnly')
+    for action in ('iam:ListRolePolicies', 'iam:ListInstanceProfilesForRole', 'iam:DeleteRole', 'iam:DetachRolePolicy'):
+        assert f'"{action}"' in roles
+
+
+def test_cleanup_deletes_only_lab_named_and_lab_tagged_resources():
+    delete = statement('DeleteLabOwnedOnly')
+    for local in ('local.lab_functions', 'local.lab_log_groups', 'local.lab_roles'):
+        assert local in delete
+    assert 'resources = ["*"]' not in delete
+
+
+def test_sweeper_dry_run_deletes_nothing_and_reports_what_it_would():
+    listing = [('arn:aws:lambda:eu-central-1:111111111111:function:moks-lab-exp-demo-fn', LAB),
+               ('arn:aws:iam::111111111111:role/moks-lab-exp-demo-x', LAB),
+               ('arn:aws:iam::111111111111:role/moks-lab-exp-demo-x', LAB),
+               ('arn:aws:lambda:eu-central-1:111111111111:function:moks-lab-exp-demo-live', {**LAB, 'moks:expires-at': FUTURE})]
+    removed = []
+    out = sweeper.sweep(listing, removed.append, NOW, dry_run=True)
+    assert removed == [] and out['deleted'] == []
+    assert out['would_delete'] == [listing[0][0], listing[1][0]]
+    assert out['skipped'] == [listing[3][0]]
+
+
+def test_sweeper_finds_lab_roles_in_iam_itself():
+    """IAM roles are global: the sweeper reads moks-lab-* roles and their tags from IAM, not only the tagging API."""
+
+    class Pages:
+        def paginate(self):
+            return [{'Roles': [{'RoleName': 'moks-lab-exp-demo-x', 'Arn': 'arn:aws:iam::1:role/moks-lab-exp-demo-x'},
+                               {'RoleName': 'payments-api', 'Arn': 'arn:aws:iam::1:role/payments-api'}]}]
+
+    class Iam:
+        asked = []
+
+        def get_paginator(self, name):
+            assert name == 'list_roles'
+            return Pages()
+
+        def list_role_tags(self, RoleName):
+            self.asked.append(RoleName)
+            return {'Tags': [{'Key': k, 'Value': v} for k, v in LAB.items()]}
+
+    iam = Iam()
+    assert sweeper.lab_roles(iam) == [('arn:aws:iam::1:role/moks-lab-exp-demo-x', LAB)]
+    assert iam.asked == ['moks-lab-exp-demo-x']

@@ -1,0 +1,16 @@
+# checkov for the lab-sandbox-aws module (KAN-188 WS4 item 24), run by .github/workflows/check-lab-sandbox-aws.yml.
+# Every skip below is a reviewed decision for a sandbox account, not a way to get green: a new finding still fails CI.
+framework:
+  - terraform
+compact: true
+skip-check:
+  - CKV_AWS_116  # sweeper DLQ: it runs every 15 minutes and logs each failure; the next run retries
+  - CKV_AWS_117  # sweeper in a VPC: the sandbox account has no VPC, and the sweeper only calls AWS APIs
+  - CKV_AWS_272  # code signing: the 98-line sweeper is zipped from this repository by archive_file
+  - CKV_AWS_173  # env var encryption: REGIONS and DRY_RUN are not secrets
+  - CKV_AWS_50   # X-Ray: not needed for a scheduled cleanup function
+  - CKV_AWS_297  # scheduler CMK: the schedule holds no data
+  - CKV_AWS_300  # abort_incomplete_multipart_upload is set (days_after_initiation = 1); checkov misses it under a filter
+  - CKV2_AWS_62  # state bucket event notifications: nothing consumes them
+  - CKV_AWS_18   # state bucket access logging: would need a second bucket in a throwaway sandbox account
+  - CKV_AWS_144  # cross-region replication: sandbox experiment state, kept 90 days of versions instead

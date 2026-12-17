@@ -36,4 +36,23 @@ reference, add it to the sandbox registry by pull request, and run the connectio
 experiment run is verified clean (moks-cms D-418). Destroying first leaves expired resources without a sweeper. The
 state bucket is never force-destroyed: empty it by hand only once nothing is left to clean up, or keep it.
 
-Tests: `tests/test_lab_sandbox_aws.py` (no AWS access).
+## Checks (no AWS access)
+
+- `tests/test_lab_sandbox_aws.py` (repository pytest): policy shape and the sweeper's decisions on fixtures.
+- `tests/plan.tftest.hcl` (`terraform init -backend=false && terraform test` here): plan-only runs with a provider told
+  not to call AWS, defaults, dry run and the variable validations.
+- `.checkov.yaml`: checkov scan; every skip carries its reason.
+- `.github/workflows/check-lab-sandbox-aws.yml` runs fmt, validate, test and checkov on every pull request that touches
+  this module. It has no AWS credentials and never plans against or applies to AWS.
+
+## Scope (KAN-188 WS4)
+
+- Lambda and Logs actions name only `moks-lab-*` functions and `/aws/lambda/moks-lab-*` log groups, in `regions`.
+  Only list and account-settings reads use `*`.
+- Every function, log group and role an experiment creates must carry `moks:owner=moks-lab` in the create call itself
+  (`TagOnCreate`), so cleanup can always find it.
+- The broker can read a role's inline policies and instance profiles, which Terraform needs before it deletes a role.
+- The sweeper reads `moks-lab-*` roles from IAM directly (IAM is global; the regional tagging API may not list them),
+  decides each ARN once, and with `sweeper_dry_run = true` only logs what it would delete.
+- `sweeper_reserved_concurrency` defaults to none: a new account's Lambda concurrency quota (10) cannot reserve any.
+  Set it to 1 once the quota is raised.

@@ -9,6 +9,7 @@ public, and so are its run logs.
 |---|---|---|
 | Tests | `tests.yml` | The pytest suite (`tests/`, `deploy/minikube/test-*.py`), on every pull request. |
 | Check Contabo k3s | `check-contabo-k3s.yml` | Terraform fmt, validate and test, the scripts and the playbooks' syntax, when `contabo-k3s/` changes. |
+| Check lab-sandbox-aws | `check-lab-sandbox-aws.yml` | Terraform fmt, validate, plan-only `terraform test` and a checkov scan of `terraform/modules/lab-sandbox-aws`, with no AWS credentials. Nothing applies the module. |
 | Build runner image | `build-runner-image.yml` | Builds and tests the runner image; on master it also pushes it to ghcr.io. |
 | Build Ubuntu desktop image | `build-ubuntu-desktop-image.yml` | Builds, tests (FreeRDP) and scans the worker-4 desktop image; on master it pushes it and opens a pull request that pins its digest. |
 

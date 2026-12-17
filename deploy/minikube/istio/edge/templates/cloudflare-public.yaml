@@ -26,7 +26,9 @@ spec:
         - operation:
             paths: {{ toJson $paths }}
       when:
-        # Keeps this HTTP rule off the TLS (TCP) hosts (see templates/_helpers.tpl).
+        # Keeps this HTTP rule off the TLS (TCP) hosts and the plain TCP ports (see templates/_helpers.tpl).
         - key: connection.sni
           notValues: {{ include "edge.tlsSnis" $ }}
+        - key: destination.port
+          notValues: {{ include "edge.tcpPorts" $ }}
 {{- end }}

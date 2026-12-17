@@ -25,9 +25,11 @@ spec:
             notPaths: {{ toJson . }}
             {{- end }}
       when:
-        # Keeps this HTTP rule off the TLS (TCP) hosts (see templates/_helpers.tpl).
+        # Keeps this HTTP rule off the TLS (TCP) hosts and the plain TCP ports (see templates/_helpers.tpl).
         - key: connection.sni
           notValues: {{ include "edge.tlsSnis" $ }}
+        - key: destination.port
+          notValues: {{ include "edge.tcpPorts" $ }}
     {{- $appAudiences := list }}{{ range .apps }}{{ with index $.Values.cloudflare.access.appAudiences .name }}{{ $appAudiences = append $appAudiences . }}{{ end }}{{ end }}
     {{- with $appAudiences }}
     # A token for one of cloudflare.access.apps (the MCP server's, say) is valid at the gateway too, but never opens
@@ -43,5 +45,7 @@ spec:
           values: {{ toJson . }}
         - key: connection.sni
           notValues: {{ include "edge.tlsSnis" $ }}
+        - key: destination.port
+          notValues: {{ include "edge.tcpPorts" $ }}
     {{- end }}
 {{- end }}{{ end }}

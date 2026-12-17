@@ -63,6 +63,10 @@ rdp:
 # desktop browses, it does not reach the cluster's databases.
 egress:
   deniedCidrs: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]
+  # The nodes' public addresses as /32s, denied too (minikube-infrastructure/ubuntu-desktop.tf reads them from the
+  # cluster): a node lets pod traffic in on any of its addresses, so the public one would reach kubelet and the API
+  # server as the private one would.
+  nodeAddresses: []
 
 # Ignored: a hash of the chart's files (minikube-infrastructure/_variables.tf, chart_checksum).
 chartChecksum: ""

@@ -130,6 +130,20 @@ def test_rdp_only_from_the_allow_list_with_the_clients_own_address():
     assert '10.0.0.0/8' in internet['to'][0]['ipBlock']['except']
 
 
+def test_the_desktop_cannot_reach_the_nodes_public_addresses():
+    # ufw lets pod traffic in on every node address, so the public ones are denied as the private ranges are.
+    def internet(*args: str) -> dict:
+        np = render(*args)['NetworkPolicy']['spec']
+        return next(r for r in np['egress'] if 'ipBlock' in r['to'][0])['to'][0]['ipBlock']
+    assert internet()['except'] == ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', '100.64.0.0/10']
+    block = internet('--set-json', 'egress.nodeAddresses=["203.0.113.4/32","203.0.113.9/32"]')
+    assert block['cidr'] == '0.0.0.0/0'
+    assert block['except'][-2:] == ['203.0.113.4/32', '203.0.113.9/32'] and '10.0.0.0/8' in block['except']
+    tf = (ROOT / 'minikube-infrastructure/ubuntu-desktop.tf').read_text()
+    assert 'data "kubernetes_nodes" "ubuntu_desktop"' in tf and 'entry.type == "ExternalIP"' in tf
+    assert 'egress = { nodeAddresses = local.ubuntu_desktop_node_addresses }' in tf
+
+
 def test_the_gateway_and_the_edge_carry_rdp_on_3389():
     gateway = yaml.safe_load((ROOT / 'deploy/minikube/istio/ingressgateway-nodeport.yaml').read_text())['service']
     base = yaml.safe_load((ROOT / 'deploy/minikube/istio/ingressgateway.yaml').read_text())['service']['ports']
@@ -249,6 +263,7 @@ def test_refuses_to_render_without_the_owners_numbers_or_a_digest():
         (['--set-json', 'rdp.allowedCidrs=["10.0.0.0/8"]'], '/16 or narrower'),
         (['--set', 'node='], 'node is not set'),
         (['--set', 'rdp.clipboard=maybe'], 'rdp.clipboard'),
+        (['--set-json', 'egress.nodeAddresses=["203.0.113.0/24"]'], 'egress.nodeAddresses'),
     ):
         r = helm('-f', str(FIXTURE), *args)
         assert r.returncode != 0 and words in r.stderr, (args, r.stderr)

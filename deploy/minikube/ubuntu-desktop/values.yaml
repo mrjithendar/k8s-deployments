@@ -1,0 +1,63 @@
+# Installed by minikube-infrastructure/ubuntu-desktop.tf, only where var.ubuntu_desktop is set (vars/contabo-k3s.tfvars).
+# Terraform sets resources, priorityClass.value, node and rdp.allowedCidrs; the chart refuses to render without the first three.
+
+# Built from image/ by .github/workflows/build-ubuntu-desktop-image.yml (amd64, pushed on master). The tag is a hash of
+# image/, so a changed Dockerfile needs a new tag here. The digest is the one that workflow prints after the push; the
+# chart refuses to render until it is set, so nothing runs an image that was never checked.
+image:
+  repository: ghcr.io/mrjithendar/ubuntu-desktop
+  tag: noble-f36a6a2628ab
+  digest: ""
+
+# The node it runs on: the GUI label (worker-4: node_labels in contabo-k3s/terraform/nodes.auto.tfvars) and that node's
+# name, which Terraform sets (var.ubuntu_desktop.node). Both must match, so the pod never runs anywhere else; its
+# volume is a local-path folder on that node too. If the node is down the pod stays Pending rather than
+# moving ("Ubuntu Desktop - Management", status, says why). MOKS Lab Jobs target the same label, never this pod's volume.
+nodeSelector:
+  moks.io/gui: "true"
+# Required: the node's Kubernetes name (kubernetes.io/hostname).
+node: ""
+tolerations: []
+
+# Required: the owner's numbers (requests and limits, cpu and memory). Terraform passes var.ubuntu_desktop.
+resources: {}
+
+# Required: its own PriorityClass. The value is the owner's (Terraform: var.ubuntu_desktop.priority); the default class
+# of every other pod here is 0. preemptionPolicy Never: the desktop waits for room, it never evicts another pod.
+priorityClass:
+  value: null
+
+# The user's home (files, browser profiles, VS Code, Claude Code and Xfce settings) and the TLS certificate live on one
+# volume, a local-path folder pinned to the node. The cluster's local-path class has reclaimPolicy Retain
+# (deploy/minikube/storage/local-path.yaml), and the StatefulSet keeps the claim when it is deleted or scaled to 0:
+# only a person deleting the claim and the volume by hand removes the data.
+storage:
+  storageClass: local-path
+  size: 50Gi
+
+# Optional: size of /dev/shm (a memory-backed emptyDir counted against the memory limit). Browsers want more than the
+# container default of 64Mi; unset keeps that default.
+shmSize: null
+
+# The login is "desktop"; its password is key "password" of this Secret, created outside Git
+# (.github/workflows/ubuntu-desktop-management.yml set-password, from a Contabo secret). The pod sets it at every start.
+user: desktop
+passwordSecret: ubuntu-desktop-password
+
+rdp:
+  # The clipboard between the client and the desktop. Sound, drives and printers are never redirected.
+  clipboard: true
+  # NodePort on worker-4's public address. Only the addresses below reach it: the NetworkPolicy matches the client's
+  # own address, which externalTrafficPolicy Local keeps (no SNAT); the other nodes have no endpoint and drop it.
+  nodePort: 31389
+  # From Terraform's var.ubuntu_desktop_rdp_allowed_cidrs (a GitHub secret, never in Git), IPv4 only. Empty: no
+  # Service at all, and the NetworkPolicy admits nobody; kubectl port-forward still reaches the desktop.
+  allowedCidrs: []
+
+# Outbound: DNS, and the internet without the private ranges (pods, Services, the nodes' private network): the
+# desktop browses, it does not reach the cluster's databases.
+egress:
+  deniedCidrs: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]
+
+# Ignored: a hash of the chart's files (minikube-infrastructure/_variables.tf, chart_checksum).
+chartChecksum: ""

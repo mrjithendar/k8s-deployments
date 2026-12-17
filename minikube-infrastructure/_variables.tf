@@ -8,7 +8,7 @@ locals {
   local_charts = [
     "binfmt", "cert-manager/issuers", "gatekeeper/constraints", "gatekeeper/library", "istio/edge", "istio/mesh", "observability/jaeger",
     "observability/loki", "observability/otel-collector", "observability/prometheus", "postgres/access",
-    "redis/access", "storage/local-path-provisioner",
+    "redis/access", "storage/local-path-provisioner", "ubuntu-desktop",
   ]
   chart_checksum = { for dir in local.local_charts : dir => yamlencode({
     chartChecksum = sha1(join("\n", [
@@ -63,6 +63,48 @@ variable "runners_scale_set" {
     condition     = can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", var.runners_scale_set))
     error_message = "runners_scale_set is lowercase letters, digits and hyphens."
   }
+}
+
+variable "ubuntu_desktop" {
+  description = "The Ubuntu desktop over RDP on the GUI node (ubuntu-desktop.tf, deploy/minikube/ubuntu-desktop). null = not installed. Every number is the owner's: no defaults. cpu and memory in Kubernetes units (\"2\", \"1500m\", \"4Gi\"); priority is the value of its own PriorityClass (other pods here have 0); shm_size, optional, the size of /dev/shm (counted against memory_limit); node, the Kubernetes name of the GUI node (the desktop runs there only)."
+  type = object({
+    cpu_request    = string
+    memory_request = string
+    cpu_limit      = string
+    memory_limit   = string
+    priority       = number
+    shm_size       = optional(string)
+    node           = string
+  })
+  default = null
+  validation {
+    condition = var.ubuntu_desktop == null || alltrue([
+      for q in [var.ubuntu_desktop.cpu_request, var.ubuntu_desktop.cpu_limit] : can(regex("^[0-9]+(\\.[0-9]+)?m?$", q))
+    ])
+    error_message = "cpu_request and cpu_limit: a number of CPUs (\"2\", \"0.5\") or millicores (\"1500m\")."
+  }
+  validation {
+    condition = var.ubuntu_desktop == null || alltrue([
+      for q in compact([var.ubuntu_desktop.memory_request, var.ubuntu_desktop.memory_limit, try(var.ubuntu_desktop.shm_size, null)]) : can(regex("^[0-9]+(Ki|Mi|Gi)$", q))
+    ])
+    error_message = "memory_request, memory_limit and shm_size: a whole number of Ki, Mi or Gi (\"4Gi\", \"512Mi\")."
+  }
+  validation {
+    condition     = var.ubuntu_desktop == null || can(regex("^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$", var.ubuntu_desktop.node))
+    error_message = "node: the Kubernetes name of the GUI node (worker-4 on the Contabo cluster)."
+  }
+  validation {
+    condition     = var.ubuntu_desktop == null || try(floor(var.ubuntu_desktop.priority) == var.ubuntu_desktop.priority && abs(var.ubuntu_desktop.priority) <= 1000000000, false)
+    error_message = "priority: a whole number from -1000000000 to 1000000000 (higher values are reserved for system classes)."
+  }
+}
+
+variable "ubuntu_desktop_rdp_allowed_cidrs" {
+  description = "IPv4 addresses or networks (/16 or narrower) allowed to the desktop's RDP port directly (ubuntu-desktop.tf). Personal, so never in Git: create-contabo-k3s.yml passes GitHub secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS (a JSON list). Empty: no direct RDP, kubectl port-forward only."
+  type        = list(string)
+  default     = []
+  sensitive   = true
+  nullable    = false
 }
 
 variable "helm_timeout" {

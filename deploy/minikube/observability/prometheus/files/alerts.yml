@@ -484,6 +484,26 @@ groups:
             No run has finished since. GET /ml/models lists the runs: the error, or the failed trainer in the
             summary. The pod's log: kubectl -n rag get jobs -l app=rag-ml (weekly) or -l app=rag-ml-requests
             (POST /ml/run), then kubectl -n rag logs job/<job>.
+  # The Ubuntu desktop on worker-4 (deploy/minikube/ubuntu-desktop). cAdvisor only (no kube-state-metrics here), so a
+  # stopped or Pending desktop raises nothing: "Ubuntu Desktop - Management" (status) says why it is not running.
+  - name: ubuntu-desktop
+    rules:
+      - alert: UbuntuDesktopMemoryHigh
+        expr: max(container_memory_working_set_bytes{job="kubernetes-cadvisor", namespace="ubuntu-desktop", container="desktop"}) / max(container_spec_memory_limit_bytes{job="kubernetes-cadvisor", namespace="ubuntu-desktop", container="desktop"} > 0) > 0.9
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The Ubuntu desktop uses {{ $value | humanizePercentage }} of its memory limit; at the limit the kernel kills its programs and unsaved work is lost'
+          runbook_url: 'https://github.com/mrjithendar/k8s-deployments/blob/master/docs/contabo-worker-4-desktop.md#troubleshooting'
+      # One program (a browser tab, VS Code) killed at the memory limit; the container itself may keep running.
+      - alert: UbuntuDesktopOOMKilled
+        expr: sum(increase(container_oom_events_total{job="kubernetes-cadvisor", namespace="ubuntu-desktop", container="desktop"}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: 'A program in the Ubuntu desktop was killed at the memory limit in the last 15 min'
+          runbook_url: 'https://github.com/mrjithendar/k8s-deployments/blob/master/docs/contabo-worker-4-desktop.md#troubleshooting'
   # Istio (deploy/minikube/istio): istiod's replicas and every proxy's Envoy stats. Dashboards: Platform / Istio mesh
   # and Platform / Istio control plane.
   - name: istio

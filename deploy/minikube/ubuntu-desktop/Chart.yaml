@@ -1,0 +1,5 @@
+apiVersion: v2
+name: ubuntu-desktop
+description: Ubuntu 24.04 with a light desktop (Xfce) over RDP (xrdp, TLS only), on the node labelled moks.io/gui=true (worker-4 on the Contabo cluster).
+type: application
+version: 0.1.0

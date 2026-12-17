@@ -375,6 +375,9 @@ jobs:
       TF_VAR_github_runners_app_id: ${{ secrets.RUNNERS_GITHUB_APP_ID }}
       TF_VAR_github_runners_app_installation_id: ${{ secrets.RUNNERS_GITHUB_APP_INSTALLATION_ID }}
       TF_VAR_github_runners_app_private_key: ${{ secrets.RUNNERS_GITHUB_APP_PRIVATE_KEY }}
+      # Who may reach the Ubuntu desktop's RDP port directly (a JSON list of IPv4 addresses or networks). Personal, so a
+      # secret and never in Git; Terraform's variable is sensitive. Unset: no direct RDP (port-forward only).
+      TF_VAR_ubuntu_desktop_rdp_allowed_cidrs: ${{ secrets.UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS || '[]' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -694,6 +697,15 @@ jobs:
           [[ "$phase" == Running ]] || { echo "::error::The listener of runner scale set $set_name is not running after 3 minutes"; exit 1; }
           kubectl --request-timeout=20s wait --for=condition=Available --timeout=120s apiservice/v1beta1.external.metrics.k8s.io \
             || { echo "::error::KEDA's external metrics API is not Available after 2 minutes"; exit 1; }
+
+      # The apply does not wait for the desktop (its release has wait false: the pod needs a password Secret that a
+      # separate workflow writes), so its rollout is checked here and reported on its own line: an apply that succeeded
+      # is not a desktop that runs. Fails if the desktop should run and does not; warns if it has no password yet.
+      - name: Ubuntu desktop
+        if: inputs.action == 'apply'
+        run: |
+          set -euo pipefail
+          bash deploy/minikube/ubuntu-desktop/desktop-ctl.sh verify 2>&1 | sed -u -E "$REDACT"
 
       # The plan, the kubeconfig and the SSH tunnel hold credentials or access.
       - name: remove plan, kubeconfig, tunnel and key

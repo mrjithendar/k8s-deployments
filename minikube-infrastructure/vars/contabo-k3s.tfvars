@@ -60,3 +60,17 @@ redis_tenants = {
 # One Valkey pod per worker (three here, two on mk4): losing a whole worker leaves two of three Sentinels, a majority,
 # so a replica takes over on its own. mk4 keeps the default 2, where that needs a hand-run `sentinel failover`.
 redis_replicas = 3
+
+# The Ubuntu desktop over RDP on worker-4 (ubuntu-desktop.tf, docs/contabo-worker-4-desktop.md). The owner's numbers
+# (Dec 17): idles near its requests, bursts to its limits. Priority 0 like every other pod here, and it never preempts
+# (its PriorityClass has preemptionPolicy Never). shm_size is part of memory_limit. Who may connect directly is not
+# here: GitHub secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS.
+ubuntu_desktop = {
+  cpu_request    = "500m"
+  memory_request = "1Gi"
+  cpu_limit      = "2000m"
+  memory_limit   = "4Gi"
+  priority       = 0
+  shm_size       = "512Mi"
+  node           = "worker-4"
+}

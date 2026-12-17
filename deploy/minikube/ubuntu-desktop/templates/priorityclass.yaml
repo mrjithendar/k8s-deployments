@@ -1,0 +1,12 @@
+{{- include "ubuntu-desktop.check" . }}
+# Its own class: the owner's value decides what may push the desktop off worker-4. preemptionPolicy Never: the desktop
+# never evicts another pod to start; it waits for room.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "ubuntu-desktop.labels" . | nindent 4 }}
+value: {{ int64 .Values.priorityClass.value }}
+globalDefault: false
+preemptionPolicy: Never
+description: Ubuntu desktop on the GUI node (deploy/minikube/ubuntu-desktop).

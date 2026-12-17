@@ -1,0 +1,24 @@
+{{- include "ubuntu-desktop.check" . }}
+{{- if .Values.rdp.allowedCidrs }}
+# RDP on worker-4's public address. kube-proxy forwards the NodePort before the host firewall (ufw) sees it, so ufw does
+# not filter it: networkpolicy.yaml does. externalTrafficPolicy Local keeps the client's own address (no SNAT), which
+# the policy matches, and leaves the NodePort answering only on the node that runs the pod.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "ubuntu-desktop.labels" . | nindent 4 }}
+spec:
+  type: NodePort
+  externalTrafficPolicy: Local
+  # IPv4 only: the allow-list is IPv4, and an IPv6 address must never reach the port unfiltered.
+  ipFamilyPolicy: SingleStack
+  ipFamilies: [IPv4]
+  selector: {{- include "ubuntu-desktop.labels" . | nindent 4 }}
+  ports:
+    - name: rdp
+      port: 3389
+      targetPort: rdp
+      nodePort: {{ .Values.rdp.nodePort }}
+      protocol: TCP
+{{- end }}

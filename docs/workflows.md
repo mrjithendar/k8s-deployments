@@ -10,6 +10,7 @@ public, and so are its run logs.
 | Tests | `tests.yml` | The pytest suite (`tests/`, `deploy/minikube/test-*.py`), on every pull request. |
 | Check Contabo k3s | `check-contabo-k3s.yml` | Terraform fmt, validate and test, the scripts and the playbooks' syntax, when `contabo-k3s/` changes. |
 | Build runner image | `build-runner-image.yml` | Builds and tests the runner image; on master it also pushes it to ghcr.io. |
+| Build Ubuntu desktop image | `build-ubuntu-desktop-image.yml` | Builds, tests (FreeRDP) and scans the worker-4 desktop image; on master it pushes it and opens a pull request that pins its digest. |
 
 ## By hand, on the cluster (master only, environment `contabo-k3s`)
 
@@ -20,9 +21,12 @@ public, and so are its run logs.
 | Contabo k3s CI access | `contabo-k3s-ci-access.yml` | The tunnel key and ServiceAccount tokens that other repositories use to reach the API. |
 | Lab secrets | `lab-secrets.yml` | The lab's two optional Secrets in namespace `jithendar`. |
 
-These four share one queue (`concurrency: terraform-contabo-k3s`), so none of them runs while another changes the
+| Ubuntu Desktop - Management | `ubuntu-desktop-management.yml` | Status, health check, start, stop, restart and the password of the desktop on worker-4 (docs/contabo-worker-4-desktop.md). |
+
+The first four share one queue (`concurrency: terraform-contabo-k3s`), so none of them runs while another changes the
 cluster, and a running one is never cancelled. GitHub keeps one waiting run per queue: start a second run only after
-the first has started.
+the first has started. Ubuntu Desktop - Management has its own queue: it only touches namespace `ubuntu-desktop`, so
+its status can be read while an apply runs.
 
 ## On a schedule (and by hand)
 

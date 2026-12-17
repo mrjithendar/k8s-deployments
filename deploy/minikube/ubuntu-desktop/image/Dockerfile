@@ -42,7 +42,7 @@ RUN apt-get update \
  && apt-get update \
  && apt-get install -y --no-install-recommends \
       xrdp xorgxrdp xfce4 xfce4-terminal thunar mousepad xarchiver xfce4-screenshooter xfce4-clipman-plugin \
-      dbus-x11 xauth x11-xserver-utils firefox \
+      dbus dbus-x11 xauth x11-xserver-utils firefox \
       fonts-dejavu-core fonts-liberation2 fonts-noto-core locales tini openssl iproute2 procps \
  && locale-gen en_US.UTF-8 \
  && apt-get autoremove -y \
@@ -160,6 +160,7 @@ COPY --from=yq /usr/bin/yq /usr/local/bin/yq
 # Claude Code is upgraded with the image, not in place (the user cannot write to /usr/local). Kustomize is
 # `kubectl kustomize`. Shortcuts for the desktop, copied into a home once (desktop-start) under stable names: a package
 # may rename its own file (VS Code 1.151 ships com.microsoft.VSCode.desktop, no longer code.desktop).
+# The system D-Bus (desktop-start runs it) must survive the autoremove above: its config and user are checked last.
 RUN set -eux; \
     echo 'DISABLE_AUTOUPDATER=1' >> /etc/environment; \
     install -d -m 0755 /usr/local/share/ubuntu-desktop/shortcuts; \
@@ -173,4 +174,5 @@ RUN set -eux; \
     done; \
     for tool in git gh python3 go ansible kubectl helm terraform node npm claude code uv yq jq ffmpeg asciinema; do \
       command -v "$tool" >/dev/null; \
-    done
+    done; \
+    test -f /usr/share/dbus-1/system.conf; getent passwd messagebus >/dev/null

@@ -1,0 +1,17 @@
+{{- include "ubuntu-desktop.check" . }}
+{{- if .Values.rdp.allowedCidrs }}
+# RDP on the Istio ingress gateway's port 3389 (Service port tcp-rdp, NodePort 31390:
+# deploy/minikube/istio/ingressgateway-nodeport.yaml), plain TCP: xrdp's own TLS runs end to end to the desktop. A
+# Gateway of its own, so the edge chart's servers and routes on 80/443 stay as they are.
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: {{ .Release.Name }}-rdp
+  namespace: {{ .Values.rdp.gateway.namespace }}
+  labels: {{- include "ubuntu-desktop.labels" . | nindent 4 }}
+spec:
+  selector: {{- toYaml .Values.rdp.gateway.selector | nindent 4 }}
+  servers:
+    - port: {number: 3389, name: tcp-rdp, protocol: TCP}
+      hosts: ["*"]
+{{- end }}

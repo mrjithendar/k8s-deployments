@@ -28,7 +28,8 @@ def render(*args: str) -> dict[str, dict]:
 
 def test_one_desktop_on_the_gui_node_with_its_own_volume_and_priority():
     docs = render()
-    assert set(docs) == {'StatefulSet', 'Service', 'NetworkPolicy', 'PriorityClass'}
+    assert set(docs) == {'StatefulSet', 'Service', 'NetworkPolicy', 'PriorityClass', 'Gateway', 'VirtualService',
+                         'EnvoyFilter', 'AuthorizationPolicy'}
     sts = docs['StatefulSet']['spec']
     pod = sts['template']['spec']
     # No replicas: a stop (scale to 0) survives the next Terraform apply.
@@ -94,22 +95,58 @@ def test_image_is_ghcr_pinned_by_digest_and_its_tag_is_the_hash_of_image_dir():
 
 def test_rdp_only_from_the_allow_list_with_the_clients_own_address():
     docs = render()
+    # Inside the cluster only: rdp.<domain>:3389 comes in through HAProxy and the Istio gateway, never a NodePort.
     svc = docs['Service']['spec']
-    assert svc['type'] == 'NodePort' and svc['externalTrafficPolicy'] == 'Local'
+    assert svc['type'] == 'ClusterIP' and 'externalTrafficPolicy' not in svc
     assert svc['ipFamilyPolicy'] == 'SingleStack' and svc['ipFamilies'] == ['IPv4']
-    assert [(p['port'], p['nodePort']) for p in svc['ports']] == [(3389, 31389)]
+    assert [(p['name'], p['port'], p.get('nodePort')) for p in svc['ports']] == [('tcp-rdp', 3389, None)]
+    gateway_pods = {'istio': 'ingressgateway'}
+    gw = docs['Gateway']
+    assert gw['metadata']['namespace'] == 'istio-ingress' and gw['spec']['selector'] == gateway_pods
+    assert gw['spec']['servers'] == [{'port': {'number': 3389, 'name': 'tcp-rdp', 'protocol': 'TCP'}, 'hosts': ['*']}]
+    vs = docs['VirtualService']['spec']
+    assert vs['gateways'] == [gw['metadata']['name']] and vs['exportTo'] == ['.']
+    (route,) = vs['tcp']
+    assert route['match'] == [{'port': 3389}]
+    assert route['route'] == [{'destination': {'host': 'ubuntu-desktop.ubuntu-desktop.svc.cluster.local',
+                                               'port': {'number': 3389}}}]
+    # The client's own address, from HAProxy's PROXY protocol header, which every connection must carry.
+    (patch,) = docs['EnvoyFilter']['spec']['configPatches']
+    assert patch['match']['listener']['portNumber'] == 3389 and patch['patch']['operation'] == 'INSERT_FIRST'
+    assert patch['patch']['value']['typed_config']['allow_requests_without_proxy_protocol'] is False
+    ap = docs['AuthorizationPolicy']
+    assert ap['metadata']['namespace'] == 'istio-ingress' and ap['spec']['selector']['matchLabels'] == gateway_pods
+    assert ap['spec']['action'] == 'DENY'
+    (rule,) = ap['spec']['rules']
+    assert rule['to'] == [{'operation': {'ports': ['3389']}}]
+    assert rule['from'] == [{'source': {'notRemoteIpBlocks': ['192.0.2.10/32', '198.51.100.0/24']}}]
     np = docs['NetworkPolicy']['spec']
     assert set(np['policyTypes']) == {'Ingress', 'Egress'}
     (rule,) = np['ingress']
-    assert [f['ipBlock']['cidr'] for f in rule['from']] == ['192.0.2.10/32', '198.51.100.0/24']
+    assert rule['from'] == [{'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': 'istio-ingress'}},
+                             'podSelector': {'matchLabels': gateway_pods}}]
     assert rule['ports'] == [{'port': 3389, 'protocol': 'TCP'}]
     internet = next(r for r in np['egress'] if 'ipBlock' in r['to'][0])
     assert '10.0.0.0/8' in internet['to'][0]['ipBlock']['except']
 
 
+def test_the_gateway_and_the_edge_carry_rdp_on_3389():
+    gateway = yaml.safe_load((ROOT / 'deploy/minikube/istio/ingressgateway-nodeport.yaml').read_text())['service']
+    base = yaml.safe_load((ROOT / 'deploy/minikube/istio/ingressgateway.yaml').read_text())['service']['ports']
+    # Helm replaces the list: 15021/80/443 must stay exactly as ingressgateway.yaml has them.
+    assert gateway['ports'][:-1] == base
+    assert gateway['ports'][-1] == {'name': 'tcp-rdp', 'port': 3389, 'protocol': 'TCP', 'targetPort': 3389,
+                                    'nodePort': 31390}
+    haproxy = (ROOT / 'contabo-k3s/ansible/templates/edge-haproxy.cfg.j2').read_text()
+    assert '(3389, 31390)' in haproxy
+    dns = (ROOT / 'contabo-k3s/terraform/cloudflare.tf').read_text()
+    rdp = dns[dns.index('resource "cloudflare_dns_record" "rdp"'):]
+    assert 'proxied = false' in rdp[:rdp.index('}')]
+
+
 def test_an_empty_allow_list_has_no_service_and_admits_nobody():
     docs = render('--set-json', 'rdp.allowedCidrs=[]')
-    assert 'Service' not in docs
+    assert not {'Service', 'Gateway', 'VirtualService', 'EnvoyFilter', 'AuthorizationPolicy'} & set(docs)
     assert docs['NetworkPolicy']['spec']['ingress'] == []
 
 

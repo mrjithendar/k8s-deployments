@@ -1,0 +1,23 @@
+{{- include "ubuntu-desktop.check" . }}
+{{- if .Values.rdp.allowedCidrs }}
+# RDP from the gateway's port 3389 (gateway.yaml) to the desktop's Service.
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: {{ .Release.Name }}-rdp
+  namespace: {{ .Values.rdp.gateway.namespace }}
+  labels: {{- include "ubuntu-desktop.labels" . | nindent 4 }}
+spec:
+  hosts: ["*"]
+  gateways: [{{ printf "%s-rdp" .Release.Name }}]
+  # Only for the gateway: sidecars elsewhere never see this route.
+  exportTo: ["."]
+  tcp:
+    - match:
+        - port: 3389
+      route:
+        - destination:
+            host: {{ printf "%s.%s.svc.cluster.local" .Release.Name .Release.Namespace }}
+            port:
+              number: 3389
+{{- end }}

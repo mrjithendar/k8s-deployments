@@ -33,6 +33,8 @@ cloudflare = {
   account_id = "a5f17e1bb4331919a2c03c1798ab055b",
   zone_id    = "0823d2dc1683fa70f89429562e3e5dab",
   hostname   = "jithendar.com"
+  # The Ubuntu desktop's RDP on worker-4 (port 3389, DNS only): docs/contabo-worker-4-desktop.md.
+  rdp_hostname = "rdp.jithendar.com"
 }
 
 # Region of the nodes and of their private network: EU, US-central, US-east, US-west, SIN, UK, AUS, JPN or IND.

@@ -1,0 +1,23 @@
+{{- include "ubuntu-desktop.check" . }}
+{{- if .Values.rdp.allowedCidrs }}
+# The allow-list for RDP, on the gateway: a connection to 3389 from any other address (the client's own, from the
+# PROXY protocol) is closed before a byte reaches the desktop. Same shape as postgres.jithendar.com's
+# postgres-tcp-allowlist (deploy/minikube/postgres/access). IPv4 only: an IPv6 address is never in the list.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ .Release.Name }}-rdp-allowlist
+  namespace: {{ .Values.rdp.gateway.namespace }}
+  labels: {{- include "ubuntu-desktop.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- toYaml .Values.rdp.gateway.selector | nindent 6 }}
+  action: DENY
+  rules:
+    - to:
+        - operation:
+            ports: ["3389"]
+      from:
+        - source:
+            notRemoteIpBlocks: {{- toYaml .Values.rdp.allowedCidrs | nindent 14 }}
+{{- end }}

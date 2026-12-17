@@ -47,11 +47,16 @@ passwordSecret: ubuntu-desktop-password
 rdp:
   # The clipboard between the client and the desktop. Sound, drives and printers are never redirected.
   clipboard: true
-  # NodePort on worker-4's public address. Only the addresses below reach it: the NetworkPolicy matches the client's
-  # own address, which externalTrafficPolicy Local keeps (no SNAT); the other nodes have no endpoint and drop it.
-  nodePort: 31389
+  # rdp.<domain>:3389 (contabo-k3s/terraform, cloudflare.rdp_hostname: DNS only, the GUI worker) reaches HAProxy there
+  # (contabo-k3s/ansible/edge.yml), then this Istio gateway's port 3389 with the client's address; the gateway lets
+  # only the addresses below through, and the desktop admits only the gateway.
+  gateway:
+    namespace: istio-ingress
+    selector:
+      istio: ingressgateway
   # From Terraform's var.ubuntu_desktop_rdp_allowed_cidrs (a GitHub secret, never in Git), IPv4 only. Empty: no
-  # Service at all, and the NetworkPolicy admits nobody; kubectl port-forward still reaches the desktop.
+  # Service, gateway listener or route at all, and the NetworkPolicy admits nobody; kubectl port-forward still
+  # reaches the desktop.
   allowedCidrs: []
 
 # Outbound: DNS, and the internet without the private ranges (pods, Services, the nodes' private network): the

@@ -16,6 +16,12 @@ locals {
     var.load_balancer == "dns" ? local.workers :
     var.load_balancer == "haproxy" ? [for name in [local.lb_node] : name if name != null] : []
   )
+  # The GUI nodes (the Ubuntu desktop, deploy/minikube/ubuntu-desktop) that are workers in this plan: one DNS-only A
+  # record each for var.cloudflare.rdp_hostname. HAProxy there takes RDP on 3389 to the Istio gateway, which lets only
+  # the desktop's allow-list through.
+  rdp_record = try(var.cloudflare.rdp_hostname, null) == null ? [] : sort([
+    for name, labels in var.node_labels : name if lookup(labels, "moks.io/gui", "") == "true" && contains(local.workers, name)
+  ])
   cf_balancer    = var.cloudflare != null && var.load_balancer == "cloudflare" ? { web = var.cloudflare } : {}
   cf_description = "${var.cluster_name} contabo-k3s (Terraform)"
   # The Cloudflare health-check region nearest each Contabo region. The base Load Balancing plan checks from one
@@ -43,6 +49,19 @@ resource "cloudflare_dns_record" "web" {
   proxied = true
   ttl     = 1
   comment = "${local.cf_description}: ${each.key}"
+}
+
+# Not proxied: Cloudflare's proxy carries HTTP(S) only, and RDP must reach the worker itself.
+resource "cloudflare_dns_record" "rdp" {
+  for_each = toset(local.rdp_record)
+
+  zone_id = var.cloudflare.zone_id
+  name    = var.cloudflare.rdp_hostname
+  type    = "A"
+  content = local.ipv4[each.key]
+  proxied = false
+  ttl     = 1
+  comment = "${local.cf_description}: ${each.key} (RDP, DNS only)"
 }
 
 resource "cloudflare_load_balancer_monitor" "web" {

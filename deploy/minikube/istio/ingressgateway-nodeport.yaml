@@ -8,3 +8,26 @@
 # chart's schema ("/service/annotations: got null, want object").
 service:
   type: NodePort
+  # The list replaces ingressgateway.yaml's (Helm does not merge lists), so it repeats 15021/80/443 as they are there.
+  # tcp-rdp: RDP to the Ubuntu desktop (deploy/minikube/ubuntu-desktop: its Gateway, route and allow-list), behind
+  # HAProxy's 3389 on each worker. Nothing listens on it while the desktop has no allow-list.
+  ports:
+    - name: status-port
+      port: 15021
+      protocol: TCP
+      targetPort: 15021
+    - name: http2
+      port: 80
+      protocol: TCP
+      targetPort: 80
+      nodePort: 31080
+    - name: https
+      port: 443
+      protocol: TCP
+      targetPort: 443
+      nodePort: 31443
+    - name: tcp-rdp
+      port: 3389
+      protocol: TCP
+      targetPort: 3389
+      nodePort: 31390

@@ -43,6 +43,10 @@ variable "cloudflare" {
     account_id = string # Cloudflare account id (Load Balancing monitors and pools live in the account)
     zone_id    = string # zone of the hostname
     hostname   = string # e.g. apps.example.com; Terraform owns its record or load balancer
+    # e.g. rdp.example.com: a DNS-only (not proxied) A record per GUI node (node_labels "moks.io/gui" = "true"), for
+    # the Ubuntu desktop's RDP on port 3389. Cloudflare's proxy carries web traffic only, so this name must not be
+    # proxied. Null: no record.
+    rdp_hostname = optional(string)
   })
   default = null
 }

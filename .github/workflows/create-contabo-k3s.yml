@@ -376,8 +376,8 @@ jobs:
       TF_VAR_github_runners_app_id: ${{ secrets.RUNNERS_GITHUB_APP_ID }}
       TF_VAR_github_runners_app_installation_id: ${{ secrets.RUNNERS_GITHUB_APP_INSTALLATION_ID }}
       TF_VAR_github_runners_app_private_key: ${{ secrets.RUNNERS_GITHUB_APP_PRIVATE_KEY }}
-      # Who may reach the Ubuntu desktop's RDP port directly (a JSON list of IPv4 addresses or networks). Personal, so a
-      # secret and never in Git; Terraform's variable is sensitive. Unset: no direct RDP (port-forward only).
+      # Who may reach the Ubuntu desktop's RDP at rdp.<domain>:3389 (a JSON list of IPv4 addresses or networks). Personal,
+      # so a secret and never in Git; Terraform's variable is sensitive. Unset: no direct RDP (port-forward only).
       TF_VAR_ubuntu_desktop_rdp_allowed_cidrs: ${{ secrets.UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS || '[]' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

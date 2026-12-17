@@ -1,7 +1,8 @@
 # Managed by contabo-k3s/ansible/edge.yml: edits here are overwritten.
-# This worker's public edge: TCP 80 and 443 to the Istio ingress gateway's NodePorts on this node, with the PROXY
-# protocol v2 header the gateway requires (the client's address: a Cloudflare edge for proxied traffic). TLS ends on
-# the gateway; kube-proxy sends the NodePort on to a gateway pod on any node.
+# This worker's public edge: TCP 80, 443 and 3389 to the Istio ingress gateway's NodePorts on this node, with the PROXY
+# protocol v2 header the gateway requires (the client's address: a Cloudflare edge for proxied traffic, the client
+# itself on 3389, RDP to the Ubuntu desktop, which is not proxied). TLS ends on the gateway for 80/443, and on the
+# desktop for RDP; kube-proxy sends the NodePort on to a gateway pod on any node.
 global
     log /dev/log local0
     chroot /var/lib/haproxy
@@ -20,7 +21,7 @@ defaults
     # Long enough for WebSockets and streamed responses.
     timeout client 1h
     timeout server 1h
-{% for port, node_port in [(80, 31080), (443, 31443)] %}
+{% for port, node_port in [(80, 31080), (443, 31443), (3389, 31390)] %}
 
 frontend edge_{{ port }}
     bind :{{ port }}

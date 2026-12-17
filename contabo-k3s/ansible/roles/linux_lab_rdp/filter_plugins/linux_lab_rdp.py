@@ -3,12 +3,13 @@ import ipaddress
 import re
 
 
-def rdp_allow_list(text, min_prefix=16, max_entries=20):
-    """LINUX_LAB_RDP_ALLOWED_FROM as sorted, merged IPv4 networks ("203.0.113.7/32", "198.51.100.0/24"). Commas,
-    spaces or new lines separate entries. Raises ValueError, naming the entry only by its position (the list holds
+def rdp_allow_list(text, min_prefix=16, max_entries=200):
+    """The allow-list file (linux-lab/rdp-allowed-ips.txt) as sorted, merged IPv4 networks ("203.0.113.7/32",
+    "198.51.100.0/24"). Commas, spaces or new lines separate entries, and text after # on a line is a comment. Raises ValueError, naming the entry only by its position (the list holds
     people's home addresses and the logs are public), for anything that is not an IPv4 address or network, for a
     network wider than /min_prefix, for 0.0.0.0 and loopback, and for more than max_entries entries."""
-    entries = [item for item in re.split(r'[\s,]+', (text or '').strip()) if item]
+    text = '\n'.join(line.split('#', 1)[0] for line in (text or '').splitlines())
+    entries = [item for item in re.split(r'[\s,]+', text.strip()) if item]
     if len(entries) > int(max_entries):
         raise ValueError(f'{len(entries)} entries; at most {max_entries}')
     networks = set()
@@ -28,7 +29,7 @@ def rdp_allow_list(text, min_prefix=16, max_entries=20):
     return sorted(str(n) for n in ipaddress.collapse_addresses(networks))
 
 
-def rdp_allow_check(text, min_prefix=16, max_entries=20):
+def rdp_allow_check(text, min_prefix=16, max_entries=200):
     """rdp_allow_list for a playbook: {'ok', 'networks', 'error'}, never an exception (whose message Ansible would
     print with the template around it)."""
     try:

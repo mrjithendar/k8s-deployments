@@ -1,4 +1,4 @@
-# Direct RDP to the linux-lab desktop from the addresses in LINUX_LAB_RDP_ALLOWED_FROM only (roles/linux_lab_rdp); an
+# Direct RDP to the linux-lab desktop from the addresses in linux-lab/rdp-allowed-ips.txt only (roles/linux_lab_rdp); an
 # empty list closes it. Run by .github/workflows/linux-lab-desktop.yml (action rdp-allow) with
 # -i inventory/linux-lab.yml. Like linux-lab.yml, it runs on linux-lab alone.
 - name: Check the target

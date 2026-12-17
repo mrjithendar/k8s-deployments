@@ -1,0 +1,44 @@
+# Workflows
+
+Every workflow in `.github/workflows/`, by what starts it. All actions are pinned by commit SHA. This repository is
+public, and so are its run logs.
+
+## On pull requests (read only, no secrets)
+
+| Workflow | File | What it checks |
+|---|---|---|
+| Tests | `tests.yml` | The pytest suite (`tests/`, `deploy/minikube/test-*.py`), on every pull request. |
+| Check Contabo k3s | `check-contabo-k3s.yml` | Terraform fmt, validate and test, the scripts and the playbooks' syntax, when `contabo-k3s/` changes. |
+| Build runner image | `build-runner-image.yml` | Builds and tests the runner image; on master it also pushes it to ghcr.io. |
+
+## By hand, on the cluster (master only, environment `contabo-k3s`)
+
+| Workflow | File | What it does |
+|---|---|---|
+| Create Contabo k3s | `create-contabo-k3s.yml` | Plans or applies the servers, k3s and the infrastructure in `minikube-infrastructure/`. |
+| Worker-3 desktop | `contabo-worker-desktop.yml` | Installs, checks or removes the desktop on worker-3. |
+| Contabo k3s CI access | `contabo-k3s-ci-access.yml` | The tunnel key and ServiceAccount tokens that other repositories use to reach the API. |
+| Lab secrets | `lab-secrets.yml` | The lab's two optional Secrets in namespace `jithendar`. |
+
+These four share one queue (`concurrency: terraform-contabo-k3s`), so none of them runs while another changes the
+cluster, and a running one is never cancelled. GitHub keeps one waiting run per queue: start a second run only after
+the first has started.
+
+## On a schedule (and by hand)
+
+| Workflow | File | When |
+|---|---|---|
+| Disk cleanup | `disk-cleanup.yml` | Every day at 06:00 IST. |
+| Lab browser proxy | `lab-us-proxy.yml` | The check every 30 minutes; plan, apply, destroy and diagnose by hand. |
+
+Each has its own queue. In the shared queue above, a scheduled run arriving every 30 minutes would replace a waiting
+apply.
+
+## Shared pieces
+
+- `.github/actions/contabo-k3s-setup`: Terraform, Ansible, the SSH key and AWS credentials for the cluster's state.
+- `.github/actions/contabo-k3s-kubeconfig`: the Kubernetes API through an SSH tunnel to the control-plane node (the API
+  only answers the admin addresses), with `KUBECONFIG` and `MASTER` set for the rest of the job.
+- `REDACT`: the one sed program that masks addresses and ids in what Terraform, Ansible and kubectl print. Every
+  workflow that reaches the cluster sets the same value; `tests/test_workflows.py` checks that they match and that no
+  workflow opens the tunnel on its own.

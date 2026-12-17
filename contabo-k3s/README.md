@@ -279,7 +279,7 @@ This run also adds a `k3s-ansible` context to your kubeconfig and makes it curre
 ## Worker 3 desktop
 
 Worker 3 (node `worker-3`, `jithendar-worker-3` in the control panel) can also carry a private Ubuntu GNOME desktop, reached with RDP through an SSH tunnel, while it
-stays a k3s worker. Its own manual workflow (Contabo K3s - Worker Desktop Management) installs, checks and removes it
+stays a k3s worker. Its own manual workflow (Worker-3 desktop) installs, checks and removes it
 and never provisions or reconciles: [docs/contabo-worker-desktop.md](../docs/contabo-worker-desktop.md), and the
 role's design in [ansible/roles/linux_desktop](ansible/roles/linux_desktop/README.md).
 

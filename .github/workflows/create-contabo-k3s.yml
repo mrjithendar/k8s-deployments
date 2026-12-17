@@ -81,10 +81,10 @@ concurrency:
 env:
   TF_IN_AUTOMATION: 'true'
   TF_INPUT: 'false'
-  # sed program for every line Terraform and Ansible print: IPv4, global IPv6, Contabo host names, [id=...],
-  # Contabo instance ids (9 or 10 digits, the host name's number behind a prefix), and Cloudflare account, zone and
-  # object ids (32 hex digits).
-  REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/\[id=[^]]*\]/[id=hidden]/g; s/\b[0-9]{9,10}\b/<id>/g; s/[0-9a-f]{32}/<hidden>/g'
+  # sed program for every line Terraform and Ansible print: IPv4, global IPv6, Oracle Cloud ids, Contabo host names,
+  # [id=...], Contabo instance ids (9 or 10 digits, the host name's number behind a prefix), and Cloudflare account,
+  # zone and object ids (32 hex digits). Every workflow here has this same list (tests/test_workflows.py).
+  REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/ocid1\.[a-z0-9.-]+/ocid-hidden/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/\[id=[^]]*\]/[id=hidden]/g; s/\b[0-9]{9,10}\b/<id>/g; s/[0-9a-f]{32}/<hidden>/g'
 
 jobs:
   control-plane:
@@ -411,21 +411,10 @@ jobs:
           aws-role: ${{ vars.MK4_TERRAFORM_ROLE_ARN }}
           state-access: infrastructure
 
-      # The API only answers ADMIN_CIDRS, not this runner: an SSH tunnel to the control-plane node reaches it.
-      - name: Kubernetes API through SSH
-        run: |
-          set -euo pipefail
-          terraform -chdir=contabo-k3s/terraform init -input=false -no-color >/dev/null
-          master="$(terraform -chdir=contabo-k3s/terraform output -json nodes \
-            | jq -r '[to_entries[] | select(.value.role == "server") | .value.ipv4] | first // empty')"
-          [[ -n "$master" ]] || { echo "::error::The cluster's state names no control-plane node: run with scope \"cluster and infrastructure\" first"; exit 1; }
-          echo "::add-mask::$master"
-          bash contabo-k3s/download-kubeconfig.sh -i ~/.ssh/k3s -o "$RUNNER_TEMP/kubeconfig" --tunnel 6443 "$master" 2>&1 \
-            | sed -u -E "$REDACT"
-          {
-            echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig"
-            echo "TF_VAR_kubeconfig_path=$RUNNER_TEMP/kubeconfig"
-          } >> "$GITHUB_ENV"
+      - uses: ./.github/actions/contabo-k3s-kubeconfig
+
+      - name: Kubeconfig for Terraform
+        run: echo "TF_VAR_kubeconfig_path=$KUBECONFIG" >> "$GITHUB_ENV"
 
       - name: terraform init (this cluster's state)
         run: terraform -chdir="$INFRA" init -input=false -no-color -backend-config="key=$INFRA_STATE"

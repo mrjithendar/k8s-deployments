@@ -53,7 +53,7 @@ Less common operations in `deploy/minikube/`:
 | `scripts/argocd/` | `bootstrap.py`, `deploy.py`, and `validate.py` (renders the whole catalog and checks ownership). |
 | `scripts/setup/` | `create_secrets.py` and [SECRETS.md](scripts/setup/SECRETS.md). |
 | `scripts/lib/` | Shared helpers: supported-host check, Argo CD ownership check, repository paths. |
-| `.github/workflows/` | `check-mk-infrastructure.yml` (PRs), `check-contabo-k3s.yml` (PRs touching `contabo-k3s/`), `create-contabo-k3s.yml` (Contabo plan or apply, manual only), `create-mk-infrastructure.yml` (Terraform apply on master), `disk-cleanup.yml` (daily at 06:00 IST and manual). |
+| `.github/workflows/` | Checks on pull requests, the Contabo cluster's manual workflows and two schedules: [what each one does](docs/workflows.md). |
 | `tests/`, `deploy/minikube/test-*.py` | Tests for everything above. |
 | `docs/centos7-manual-setup.md`, `dashboard-admin.yaml` | This repository's original CentOS 7 notes and dashboard ServiceAccount, kept for reference. |
 

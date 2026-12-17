@@ -1,4 +1,4 @@
-name: Contabo K3s - Worker Desktop Management
+name: Worker-3 desktop
 
 # Ubuntu GNOME over private RDP on worker-3 ("jithendar-worker-3" in the Contabo panel: the panel shows
 # <cluster>-<node name>; the inventory and Kubernetes use the node name), which stays a k3s worker: contabo-k3s/ansible/desktop.yml and
@@ -87,7 +87,7 @@ jobs:
       ALLOW_RESTART: ${{ inputs.allow_k3s_agent_restart }}
       CONFIRM_UNINSTALL: ${{ inputs.confirm_uninstall }}
       DESKTOP_REPORT_DIR: ${{ github.workspace }}/../desktop-report
-      REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/\[id=[^]]*\]/[id=hidden]/g; s/\b[0-9]{9,10}\b/<id>/g; s/[0-9a-f]{32}/<hidden>/g'
+      REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/ocid1\.[a-z0-9.-]+/ocid-hidden/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/\[id=[^]]*\]/[id=hidden]/g; s/\b[0-9]{9,10}\b/<id>/g; s/[0-9a-f]{32}/<hidden>/g'
 
     steps:
       # Before anything else: the run's own inputs. Nothing has been read or touched yet.

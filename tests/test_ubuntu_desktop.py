@@ -195,6 +195,8 @@ def test_the_rdp_allow_list_is_not_in_the_repository():
     assert 'TF_VAR_ubuntu_desktop_rdp_allowed_cidrs:' not in create
     assert 'echo "TF_VAR_ubuntu_desktop_rdp_allowed_cidrs=$rdp" >> "$GITHUB_ENV"' in create
     assert create.index('::add-mask::$entry') < create.index('TF_VAR_ubuntu_desktop_rdp_allowed_cidrs=$rdp')
+    # A list copied from an example (RFC 5737 addresses) fails the run instead of letting nobody in.
+    assert '"192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24"' in create
 
 
 def test_the_owners_numbers():

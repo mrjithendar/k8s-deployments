@@ -2,6 +2,7 @@
 mrjithendar/moks-cms (docs/seo/alerts-for-minikube-repo.yaml) are in files/alerts.yml, every rule is complete, the jobs
 they read are scraped, events the site's web worker already emails are not emailed again by Alertmanager, and
 `promtool` accepts the file and fires the rules as written (run when promtool is on PATH; CI installs it)."""
+import os
 from pathlib import Path
 import re
 import shutil
@@ -14,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CHART = ROOT / 'deploy/minikube/observability/prometheus'
 RULES_FILE = CHART / 'files/alerts.yml'
 ALERTS = yaml.safe_load(RULES_FILE.read_text())
-EDITORIAL_GROUPS = ['jithendar-com-seo', 'jithendar-com-seo-agent', 'jithendar-com-seo-ml', 'jithendar-com-news', 'jithendar-com-cache-bus']
+EDITORIAL_GROUPS = ['jithendar-com-seo', 'jithendar-com-seo-agent', 'jithendar-com-seo-ml', 'jithendar-com-lab-cloud',
+                    'jithendar-com-news', 'jithendar-com-cache-bus']
 # Events the web worker emails itself (moks-cms D-357): spend, agent down, schedules, backups.
 WORKER_DELIVERED = {'LiteLlmBudget80', 'LiteLlmBudgetSpent', 'SeoAgentLegacyFallback', 'SchedulesNotDispatched',
                     'ScheduleStartFailed', 'BackupOverdue', 'BackupFailedRecently'}
@@ -38,7 +40,7 @@ def render(*extra):
     return [d for d in yaml.safe_load_all(out) if d]
 
 
-def test_the_editorial_groups_are_in_the_chart_with_33_complete_rules():
+def test_the_editorial_groups_are_in_the_chart_with_49_complete_rules():
     names = [g['name'] for g in ALERTS['groups']]
     assert len(names) == len(set(names)), 'group names must be unique'
     for name in EDITORIAL_GROUPS:
@@ -46,7 +48,8 @@ def test_the_editorial_groups_are_in_the_chart_with_33_complete_rules():
     alerts = [r['alert'] for g in ALERTS['groups'] for r in g['rules'] if 'alert' in r]
     assert len(alerts) == len(set(alerts)), 'alert names must be unique across the file'
     editorial = editorial_rules()
-    assert len(editorial) == 33
+    # 33 + KAN-188 sync: indexing protection (2), emergency mode and the Lab worker (4), Lab cloud (10).
+    assert len(editorial) == 49
     for r in editorial:
         assert r['expr'].strip(), r['alert']
         assert r['labels']['severity'] in {'critical', 'warning', 'info'}, r['alert']
@@ -121,3 +124,13 @@ def test_promtool_fires_the_rules_as_written(tmp_path):
     spec.write_text(yaml.safe_dump({'rule_files': [str(RULES_FILE)], 'evaluation_interval': '1m', 'tests': tests}, sort_keys=False))
     out = subprocess.run([PROMTOOL, 'test', 'rules', str(spec)], capture_output=True, text=True)
     assert out.returncode == 0, out.stdout + out.stderr
+
+
+def test_the_chart_matches_moks_cms_s_generated_groups_when_that_checkout_is_here():
+    """KAN-188 item 37: the copy here is the moks-cms handoff file, group for group (skipped without a checkout)."""
+    source = Path(os.environ.get('MOKS_CMS_DIR', ROOT.parent / 'moks-cms')) / 'docs/seo/alerts-for-minikube-repo.yaml'
+    if not source.exists():
+        pytest.skip(f'{source} not here')
+    generated = {g['name']: g for g in yaml.safe_load(source.read_text())['groups']}
+    for name, group in generated.items():
+        assert groups()[name] == group, name

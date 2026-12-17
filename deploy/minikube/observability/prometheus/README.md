@@ -159,7 +159,11 @@ existing alert emails. No mail credentials live in the cluster.
 
 ### Turn it on
 
-The same random token goes into both Secrets. Generate it without printing it:
+On Contabo k3s the Infrastructure job of "Create Contabo k3s" does this itself on every apply
+(`contabo-k3s/alertmanager-webhook-token.sh`): it makes one random token, or copies the one Secret that exists into
+the other, never printing it. The site picks it up at its next rollout. A plan only says what an apply would do.
+
+By hand (Minikube), the same random token goes into both Secrets. Generate it without printing it:
 
 ```bash
 token="$(openssl rand -hex 32)"

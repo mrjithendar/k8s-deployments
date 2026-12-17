@@ -534,6 +534,8 @@ jobs:
             echo "::warning::$message"
           fi
           python3 scripts/istio/gateway-basic-auth.py --context contabo-k3s
+          # Alertmanager's webhook token, made by this workflow and never printed (KAN-188 item 36).
+          bash contabo-k3s/alertmanager-webhook-token.sh
 
       # The stack installs StorageClass local-path (and metrics-server, where var.metrics_server) itself; k3s's own
       # copies (not Helm's) are only removed by the cluster stage (k3s --disable). Without that, Helm refuses them.

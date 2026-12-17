@@ -1,0 +1,24 @@
+# Included by prepare.yml with ufw_guarded_args (enable, reload or check): runs /usr/local/sbin/ufw-guarded on the
+# server by itself, then reconnects and waits for its result. A reload that k3s's network policy controller interrupts
+# can cut the server off (SSH included) until the script has reloaded ufw again, so the playbook must not depend on
+# its own connection staying up while the script works.
+- name: "Run ufw-guarded {{ ufw_guarded_args }}"
+  ansible.builtin.command: "/usr/local/sbin/ufw-guarded {{ ufw_guarded_args }}"
+  async: 300
+  poll: 0
+  register: ufw_guarded_job
+  changed_when: ufw_guarded_args != 'check'
+
+- name: "Reconnect after ufw-guarded {{ ufw_guarded_args }}"
+  ansible.builtin.wait_for_connection:
+    delay: 5
+    timeout: 300
+
+- name: "Wait for ufw-guarded {{ ufw_guarded_args }} to see ufw's rules loaded"
+  ansible.builtin.async_status:
+    jid: "{{ ufw_guarded_job.ansible_job_id }}"
+  register: ufw_guarded_result
+  until: ufw_guarded_result.finished
+  retries: 60
+  delay: 5
+  changed_when: false

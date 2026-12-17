@@ -148,20 +148,66 @@
       register: ufw_ipv6
       when: inventory_hostname in groups['k3s_cluster'] | default([])
 
+    # k3s's network policy controller (kube-router) saves and restores the whole filter table whenever pods change. If
+    # its save lands while ufw reloads (ufw enable on an enabled firewall, ufw reload, ufw default), the restore brings
+    # ufw's chains back empty while the INPUT policy stays DROP, and the server then drops everything: SSH, the API,
+    # the other nodes, even the connection that ran ufw. That cut master-1 off on 2026-12-17. ufw-guarded runs ufw on
+    # the server itself, then checks that ufw's rules are loaded and reloads ufw until they stay loaded, so the server
+    # repairs itself without the playbook's connection.
+    - name: Install ufw-guarded
+      ansible.builtin.copy:
+        dest: /usr/local/sbin/ufw-guarded
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          # ufw-guarded enable|reload|check: changes ufw (enable: incoming default deny and the firewall on, each only
+          # if needed; reload: ufw reload; check: nothing), then reloads ufw until its rules stay loaded.
+          set -u
+          # Loaded: ufw-before-input still accepts replies (the established connections) and ufw-user-input holds as
+          # many rules as ufw's user.rules (SSH, the nodes, the web) for IPv4.
+          loaded() {
+            ufw status | grep -q '^Status: active' || return 1
+            iptables -S ufw-before-input 2>/dev/null | grep -q -e '--ctstate RELATED,ESTABLISHED -j ACCEPT' || return 1
+            [ "$(iptables -S ufw-user-input 2>/dev/null | grep -c '^-A ')" = "$(grep -c '^-A ufw-user-input ' /etc/ufw/user.rules)" ]
+          }
+          case "${1:-}" in
+            enable)
+              ufw status verbose | grep -q 'deny (incoming)' || ufw default deny incoming
+              ufw status | grep -q '^Status: active' || ufw --force enable ;;
+            reload) ufw reload ;;
+            check) ;;
+            *) echo "usage: ufw-guarded enable|reload|check" >&2; exit 2 ;;
+          esac
+          # kube-router may restore the table a few seconds after ufw finished, so the rules must still be there on a
+          # second look.
+          tries=0
+          while [ "$tries" -lt 12 ]; do
+            sleep 3
+            if loaded; then
+              sleep 5
+              loaded && exit 0
+            fi
+            tries=$((tries + 1))
+            echo "ufw's rules are not loaded; loading them again (try $tries)" >&2
+            # ufw reload skips a firewall that a failed enable left off; every path here wants it on.
+            if ufw status | grep -q '^Status: active'; then ufw reload; else ufw --force enable; fi || true
+          done
+          loaded
+
     - name: Check that ufw's rules load
       ansible.builtin.command: ufw status verbose
       register: ufw_status
       changed_when: false
       failed_when: false
 
-    # Reloads only an enabled ufw ("Firewall not enabled (skipping reload)" otherwise).
+    # Only an enabled ufw: a disabled one is turned on below, which loads the rules anyway.
     - name: Reload ufw (IPv6 handling changed, or its rules are half loaded)
-      ansible.builtin.command: ufw reload
-      when: ufw_ipv6 is changed or ufw_status.rc != 0
-      register: ufw_run
-      until: ufw_run is succeeded
-      retries: 5
-      delay: 5
+      ansible.builtin.include_tasks: tasks/ufw-guarded.yml
+      vars:
+        ufw_guarded_args: reload
+      when:
+        - ufw_ipv6 is changed or ufw_status.rc != 0
+        - "'Status: active' in ufw_status.stdout"
 
     # k3s's network policy controller (kube-router) rewrites the whole filter table with iptables-restore whenever
     # pods change. A ufw command that lands in between loses the chain it just made ("initcaps ... No chain/target/
@@ -222,15 +268,21 @@
       retries: 5
       delay: 5
 
+    # community.general.ufw's state: enabled runs ufw enable every time, which reloads an enabled firewall and opens
+    # the window above on every run. ufw-guarded enable changes only what differs, so a firewall that is already on
+    # with incoming denied is not reloaded at all.
+    - name: Read ufw's state
+      ansible.builtin.command: ufw status verbose
+      register: ufw_state
+      changed_when: false
+      failed_when: false
+
     - name: Deny other incoming traffic and enable the firewall
-      community.general.ufw:
-        state: enabled
-        default: deny
-        direction: incoming
-      register: ufw_run
-      until: ufw_run is succeeded
-      retries: 5
-      delay: 5
+      ansible.builtin.include_tasks: tasks/ufw-guarded.yml
+      vars:
+        ufw_guarded_args: enable
+      when: >-
+        ufw_state.rc != 0 or 'Status: active' not in ufw_state.stdout or 'deny (incoming)' not in ufw_state.stdout
 
     - name: List the firewall rules
       ansible.builtin.command: ufw show added
@@ -266,3 +318,9 @@
           {{ ((web_ranges | map('regex_replace', '^(.*)$', 'allow from \1 to any port 80 proto tcp') | list)
               + (web_ranges | map('regex_replace', '^(.*)$', 'allow from \1 to any port 443 proto tcp') | list))
              | map('regex_replace', '^allow from 0\.0\.0\.0/0 to any port (80|443) proto tcp$', 'allow \1/tcp') | list }}
+
+    # Each ufw allow or delete above reloads ufw's own rules on an enabled firewall, in the same window as a reload.
+    - name: Check that ufw's rules stayed loaded
+      ansible.builtin.include_tasks: tasks/ufw-guarded.yml
+      vars:
+        ufw_guarded_args: check

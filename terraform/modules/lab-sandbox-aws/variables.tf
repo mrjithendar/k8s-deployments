@@ -67,3 +67,15 @@ variable "state_noncurrent_days" {
     error_message = "Keep old state versions for at least 30 days."
   }
 }
+
+variable "sweeper_reserved_concurrency" {
+  description = "Reserved concurrency for the sweeper. Null (default) reserves none: a new account's concurrency quota of 10 cannot spare any, and AWS refuses the function. Set 1 once the quota allows, so two sweeps never overlap."
+  type        = number
+  default     = null
+}
+
+variable "sweeper_dry_run" {
+  description = "When true the sweeper only logs what it would delete (its decisions are the same). For a first look at a new account, or to check cleanup without deleting anything."
+  type        = bool
+  default     = false
+}

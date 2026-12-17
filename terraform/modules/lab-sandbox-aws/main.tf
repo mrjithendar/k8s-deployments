@@ -12,13 +12,20 @@ data "aws_caller_identity" "this" {}
 data "aws_partition" "this" {}
 
 locals {
-  account    = data.aws_caller_identity.this.account_id
-  partition  = data.aws_partition.this.partition
-  issuer     = trimprefix(var.oidc_issuer_url, "https://")
-  owner_tag  = { key = "moks:owner", value = "moks-lab" }
-  lab_roles  = "arn:${local.partition}:iam::${local.account}:role/moks-lab-*"
-  boundary   = "arn:${local.partition}:iam::${local.account}:policy/moks-lab-boundary"
-  basic_exec = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+  account   = data.aws_caller_identity.this.account_id
+  partition = data.aws_partition.this.partition
+  issuer    = trimprefix(var.oidc_issuer_url, "https://")
+  owner_tag = { key = "moks:owner", value = "moks-lab" }
+  lab_roles = "arn:${local.partition}:iam::${local.account}:role/moks-lab-*"
+  # Experiment functions and their log groups: the names moks-cms generates (moks-lab-<experiment>-<memory>-<runtime>).
+  lab_functions  = "arn:${local.partition}:lambda:*:${local.account}:function:moks-lab-*"
+  lab_log_groups = "arn:${local.partition}:logs:*:${local.account}:log-group:/aws/lambda/moks-lab-*"
+  read_only_account_wide = [
+    "lambda:ListFunctions", "lambda:GetAccountSettings", "logs:DescribeLogGroups", "tag:GetResources",
+  ]
+  tagged_creates = ["lambda:CreateFunction", "logs:CreateLogGroup", "iam:CreateRole"]
+  boundary       = "arn:${local.partition}:iam::${local.account}:policy/moks-lab-boundary"
+  basic_exec     = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
   # Never allowed to the broker, whatever its session policy says (mirrors NeverEscalate in broker.ts).
   never = [
     "iam:CreateUser", "iam:CreateAccessKey", "iam:CreateLoginProfile", "iam:UpdateAssumeRolePolicy",
@@ -69,10 +76,25 @@ resource "aws_iam_role" "broker" {
 }
 
 data "aws_iam_policy_document" "broker" {
+  # Lambda and Logs only on moks-lab-* names, only in the allowed regions (KAN-188 WS4 item 21).
   statement {
-    sid       = "ExperimentInRegion"
+    sid     = "ExperimentInRegion"
+    effect  = "Allow"
+    actions = ["lambda:*", "logs:*"]
+    resources = [
+      local.lab_functions, "${local.lab_functions}:*", local.lab_log_groups, "${local.lab_log_groups}:*",
+    ]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestedRegion"
+      values   = var.regions
+    }
+  }
+  # Calls AWS only authorises on "*": listing and reading account settings, never a change.
+  statement {
+    sid       = "ReadOnlyAccountWide"
     effect    = "Allow"
-    actions   = ["lambda:*", "logs:*", "tag:GetResources", "sts:GetCallerIdentity"]
+    actions   = local.read_only_account_wide
     resources = ["*"]
     condition {
       test     = "StringEquals"
@@ -81,10 +103,32 @@ data "aws_iam_policy_document" "broker" {
     }
   }
   statement {
-    sid       = "LabRolesOnly"
+    sid       = "Identity"
     effect    = "Allow"
-    actions   = ["iam:GetRole", "iam:TagRole", "iam:DeleteRole", "iam:DetachRolePolicy", "iam:ListAttachedRolePolicies"]
+    actions   = ["sts:GetCallerIdentity"]
+    resources = ["*"]
+  }
+  statement {
+    sid    = "LabRolesOnly"
+    effect = "Allow"
+    actions = [
+      "iam:GetRole", "iam:TagRole", "iam:UntagRole", "iam:ListRoleTags", "iam:DeleteRole", "iam:DetachRolePolicy",
+      "iam:ListAttachedRolePolicies", "iam:ListRolePolicies", "iam:ListInstanceProfilesForRole",
+    ]
     resources = [local.lab_roles]
+  }
+  # Everything an experiment creates carries moks:owner=moks-lab from the first call, so the reconciler and the sweeper
+  # can always find it (tag on create; D-415). Terraform's AWS provider sends the tags in the create call itself.
+  statement {
+    sid       = "TagOnCreate"
+    effect    = "Deny"
+    actions   = local.tagged_creates
+    resources = ["*"]
+    condition {
+      test     = "StringNotEquals"
+      variable = "aws:RequestTag/${local.owner_tag.key}"
+      values   = [local.owner_tag.value]
+    }
   }
   statement {
     sid       = "LabRolesWithBoundary"
@@ -240,14 +284,20 @@ data "aws_iam_policy_document" "delete_lab_owned" {
   statement {
     sid       = "List"
     effect    = "Allow"
-    actions   = ["tag:GetResources", "iam:ListAttachedRolePolicies", "lambda:ListFunctionUrlConfigs"]
+    actions   = ["tag:GetResources", "iam:ListRoles"]
     resources = ["*"]
+  }
+  statement {
+    sid       = "ReadLabResources"
+    effect    = "Allow"
+    actions   = ["iam:ListRoleTags", "iam:ListAttachedRolePolicies", "lambda:ListFunctionUrlConfigs"]
+    resources = [local.lab_functions, local.lab_roles]
   }
   statement {
     sid       = "DeleteLabOwnedOnly"
     effect    = "Allow"
     actions   = ["lambda:DeleteFunction", "lambda:DeleteFunctionUrlConfig", "logs:DeleteLogGroup", "iam:DetachRolePolicy", "iam:DeleteRole"]
-    resources = ["*"]
+    resources = [local.lab_functions, local.lab_log_groups, "${local.lab_log_groups}:*", local.lab_roles]
     condition {
       test     = "StringEquals"
       variable = "aws:ResourceTag/${local.owner_tag.key}"
@@ -314,9 +364,9 @@ resource "aws_lambda_function" "sweeper" {
   source_code_hash               = data.archive_file.sweeper.output_base64sha256
   timeout                        = 300
   memory_size                    = 128
-  reserved_concurrent_executions = 1
+  reserved_concurrent_executions = var.sweeper_reserved_concurrency
   environment {
-    variables = { REGIONS = join(",", var.regions) }
+    variables = { REGIONS = join(",", var.regions), DRY_RUN = var.sweeper_dry_run ? "true" : "false" }
   }
   tags = local.tags
 }

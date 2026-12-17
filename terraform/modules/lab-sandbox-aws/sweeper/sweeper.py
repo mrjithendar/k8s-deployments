@@ -68,12 +68,20 @@ def _delete(arn: str, session) -> None:
         raise ValueError(f'not a resource type the sweeper deletes: {service}')
 
 
-def sweep(listing: list[tuple[str, dict[str, str]]], remove, now: datetime) -> dict[str, list[str]]:
-    """Delete what is due; the same decisions as cloudSideSweep()."""
-    out: dict[str, list[str]] = {'deleted': [], 'skipped': [], 'failed': []}
+def sweep(listing: list[tuple[str, dict[str, str]]], remove, now: datetime, dry_run: bool = False) -> dict[str, list[str]]:
+    """Delete what is due; the same decisions as cloudSideSweep(). With dry_run nothing is deleted: what would go is
+    reported under 'would_delete'. An ARN listed twice (the tagging API and the IAM listing) is decided once."""
+    out: dict[str, list[str]] = {'deleted': [], 'would_delete': [], 'skipped': [], 'failed': []}
+    seen: set[str] = set()
     for arn, tags in listing:
+        if arn in seen:
+            continue
+        seen.add(arn)
         if not cleanup_due(tags, now):
             out['skipped'].append(arn)
+            continue
+        if dry_run:
+            out['would_delete'].append(arn)
             continue
         try:
             remove(arn)
@@ -83,16 +91,32 @@ def sweep(listing: list[tuple[str, dict[str, str]]], remove, now: datetime) -> d
     return out
 
 
+def lab_roles(iam) -> list[tuple[str, dict[str, str]]]:
+    """IAM roles are global, and the regional tagging API may not list them: read moks-lab-* roles from IAM itself."""
+    found: list[tuple[str, dict[str, str]]] = []
+    for page in iam.get_paginator('list_roles').paginate():
+        for role in page['Roles']:
+            if not role['RoleName'].startswith('moks-lab-'):
+                continue
+            tags = iam.list_role_tags(RoleName=role['RoleName']).get('Tags', [])
+            found.append((role['Arn'], {t['Key']: t['Value'] for t in tags}))
+    return found
+
+
 def handler(event, context):  # pragma: no cover - runs in AWS
     import boto3
 
     session = boto3.session.Session()
+    dry_run = os.environ.get('DRY_RUN', 'false').lower() == 'true'
     listing: list[tuple[str, dict[str, str]]] = []
     for region in [r for r in os.environ.get('REGIONS', '').split(',') if r]:
         pages = session.client('resourcegroupstaggingapi', region_name=region).get_paginator('get_resources')
         for page in pages.paginate(TagFilters=[{'Key': OWNER_KEY, 'Values': [OWNER_VALUE]}]):
             for r in page['ResourceTagMappingList']:
                 listing.append((r['ResourceARN'], {t['Key']: t['Value'] for t in r.get('Tags', [])}))
-    result = sweep(listing, lambda arn: _delete(arn, session), datetime.now(timezone.utc))
-    print(json.dumps({k: len(v) for k, v in result.items()} | {'deleted_arns': result['deleted'], 'failed_arns': result['failed']}))
+    listing.extend(lab_roles(session.client('iam')))
+    result = sweep(listing, lambda arn: _delete(arn, session), datetime.now(timezone.utc), dry_run=dry_run)
+    print(json.dumps({k: len(v) for k, v in result.items()} | {'dry_run': dry_run, 'deleted_arns': result['deleted'],
+                                                              'would_delete_arns': result['would_delete'],
+                                                              'failed_arns': result['failed']}))
     return result

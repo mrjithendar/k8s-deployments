@@ -85,24 +85,10 @@
         XORGXRDP_SHA256: "{{ linux_desktop_xorgxrdp_sha256 }}"
       changed_when: true
 
-    - name: End the running sessions (linux_desktop_end_sessions_for_xrdp)
-      ansible.builtin.shell:
-        cmd: |
-          set -u
-          for user in $(ps -o user= -C Xorg | sort -u); do loginctl terminate-user "$user" || true; done
-          sleep 3
-        executable: /bin/bash
-      when: linux_desktop_xrdp_sessions | int > 0
-      changed_when: true
-
-    - name: Stop xrdp
-      ansible.builtin.systemd_service:
-        name: "{{ item }}"
-        state: stopped
-      loop: [xrdp.service, xrdp-sesman.service]
-
     # Only these two packages go (apt's simulation must agree), not purged: /etc/xrdp, the PAM file and the xrdp
-    # user stay, and the role's templates write /etc/xrdp over again.
+    # user stay, and the role's templates write /etc/xrdp over again. Checked before anything stops, so a refusal
+    # leaves the desktop as it was. apt may add Xorg's own input drivers (xserver-xorg-input-*): xorgxrdp provided
+    # Xorg's input driver ABI, and xserver-xorg needs one; the built xorgxrdp does not register with dpkg.
     - name: Which of Ubuntu's xrdp packages are installed
       ansible.builtin.command:
         argv: [dpkg-query, -W, -f, '${Package} ${db:Status-Abbrev}\n', xrdp, xorgxrdp]
@@ -128,36 +114,82 @@
       ansible.builtin.assert:
         that:
           - plan.removals | sort == linux_desktop_xrdp_pkg_remove | sort
-          - plan.installs | length == 0 and plan.upgrades | length == 0
-        fail_msg: "apt would also change: {{ (plan.removals | difference(linux_desktop_xrdp_pkg_remove)) + plan.installs + plan.upgrades }}"
+          - plan.installs | reject('match', 'xserver-xorg-input-[a-z0-9.+-]+$') | list | length == 0
+          - plan.upgrades | length == 0
+        fail_msg: >-
+          apt would also change:
+          {{ (plan.removals | difference(linux_desktop_xrdp_pkg_remove))
+             + (plan.installs | reject('match', 'xserver-xorg-input-[a-z0-9.+-]+$') | list) + plan.upgrades }}.
+          Nothing was stopped or changed.
         quiet: true
       when: linux_desktop_xrdp_pkg_remove | length > 0
 
-    - name: Take off Ubuntu's xrdp packages
-      ansible.builtin.apt:
-        name: "{{ linux_desktop_xrdp_pkg_remove }}"
-        state: absent
-        purge: false
-        autoremove: false
-      environment:
-        DEBIAN_FRONTEND: noninteractive
-        NEEDRESTART_SUSPEND: "1"
-      when: linux_desktop_xrdp_pkg_remove | length > 0
+    # From here the desktop is down until the new xrdp starts. Any failure puts Ubuntu's xrdp back and starts it, so
+    # a failed run never leaves the machine without RDP.
+    - name: Swap xrdp (the desktop is down meanwhile)
+      block:
+        - name: End the running sessions (linux_desktop_end_sessions_for_xrdp)
+          ansible.builtin.shell:
+            cmd: |
+              set -u
+              for user in $(ps -o user= -C Xorg | sort -u); do loginctl terminate-user "$user" || true; done
+              sleep 3
+            executable: /bin/bash
+          when: linux_desktop_xrdp_sessions | int > 0
+          changed_when: true
 
-    - name: Files of an earlier build (a version change)
-      ansible.builtin.command:
-        argv: ["{{ linux_desktop_xrdp_build_dir }}/xrdp-build.sh", remove, "{{ linux_desktop_xrdp_manifest }}"]
-      changed_when: true
+        - name: Stop xrdp
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            state: stopped
+          loop: [xrdp.service, xrdp-sesman.service]
 
-    - name: Install the build
-      ansible.builtin.command:
-        argv:
-          - "{{ linux_desktop_xrdp_build_dir }}/xrdp-build.sh"
-          - install
-          - "{{ linux_desktop_xrdp_build_dir }}/stage"
-          - "{{ linux_desktop_xrdp_manifest }}"
-      changed_when: true
-      notify: [Restart xrdp-sesman, Restart xrdp]
+        - name: Take off Ubuntu's xrdp packages
+          ansible.builtin.apt:
+            name: "{{ linux_desktop_xrdp_pkg_remove }}"
+            state: absent
+            purge: false
+            autoremove: false
+          environment:
+            DEBIAN_FRONTEND: noninteractive
+            NEEDRESTART_SUSPEND: "1"
+          when: linux_desktop_xrdp_pkg_remove | length > 0
+
+        - name: Files of an earlier build (a version change)
+          ansible.builtin.command:
+            argv: ["{{ linux_desktop_xrdp_build_dir }}/xrdp-build.sh", remove, "{{ linux_desktop_xrdp_manifest }}"]
+          changed_when: true
+
+        - name: Install the build
+          ansible.builtin.command:
+            argv:
+              - "{{ linux_desktop_xrdp_build_dir }}/xrdp-build.sh"
+              - install
+              - "{{ linux_desktop_xrdp_build_dir }}/stage"
+              - "{{ linux_desktop_xrdp_manifest }}"
+          changed_when: true
+          notify: [Restart xrdp-sesman, Restart xrdp]
+
+      rescue:
+        - name: Ubuntu's xrdp packages back (the swap failed)
+          ansible.builtin.apt:
+            name: [xrdp, xorgxrdp]
+            state: present
+          environment:
+            DEBIAN_FRONTEND: noninteractive
+            NEEDRESTART_SUSPEND: "1"
+
+        - name: Start Ubuntu's xrdp again
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            state: started
+          loop: [xrdp-sesman.service, xrdp.service]
+
+        - name: Stop the run
+          ansible.builtin.fail:
+            msg: >-
+              The xrdp swap failed at "{{ ansible_failed_task.name }}"; Ubuntu's xrdp runs again.
+              {{ ansible_failed_result.msg | default('') }}
 
     - name: Remove the build directory
       ansible.builtin.file:

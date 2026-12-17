@@ -158,12 +158,18 @@ COPY --from=uv /uv /uvx /usr/local/bin/
 COPY --from=yq /usr/bin/yq /usr/local/bin/yq
 
 # Claude Code is upgraded with the image, not in place (the user cannot write to /usr/local). Kustomize is
-# `kubectl kustomize`. Shortcuts for the desktop, copied into a home once (desktop-start).
+# `kubectl kustomize`. Shortcuts for the desktop, copied into a home once (desktop-start) under stable names: a package
+# may rename its own file (VS Code 1.151 ships com.microsoft.VSCode.desktop, no longer code.desktop).
 RUN set -eux; \
     echo 'DISABLE_AUTOUPDATER=1' >> /etc/environment; \
     install -d -m 0755 /usr/local/share/ubuntu-desktop/shortcuts; \
-    for app in code xfce4-terminal firefox; do \
-      install -m 0755 "/usr/share/applications/$app.desktop" /usr/local/share/ubuntu-desktop/shortcuts/; \
+    for entry in code:com.microsoft.VSCode,code xfce4-terminal:xfce4-terminal firefox:firefox,org.mozilla.firefox; do \
+      name="${entry%%:*}"; files="${entry#*:}"; found=; \
+      for file in ${files//,/ }; do \
+        if [[ -f "/usr/share/applications/$file.desktop" ]]; then found="/usr/share/applications/$file.desktop"; break; fi; \
+      done; \
+      [[ -n "$found" ]] || { echo "no .desktop file for $name:" >&2; ls /usr/share/applications >&2; exit 1; }; \
+      install -m 0755 "$found" "/usr/local/share/ubuntu-desktop/shortcuts/$name.desktop"; \
     done; \
     for tool in git gh python3 go ansible kubectl helm terraform node npm claude code uv yq jq ffmpeg asciinema; do \
       command -v "$tool" >/dev/null; \

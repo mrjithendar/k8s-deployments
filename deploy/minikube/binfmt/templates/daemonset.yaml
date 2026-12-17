@@ -18,9 +18,21 @@ spec:
       annotations:
         sidecar.istio.io/inject: "false"
     spec:
-      # Every node, the control plane too.
+      # Every node, the control plane too, except the dedicated Lab worker (values.yaml, excludeNodes).
       tolerations:
         - operator: Exists
+      {{- with .Values.excludeNodes }}
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                {{- range $key, $values := . }}
+                  - key: {{ $key | quote }}
+                    operator: NotIn
+                    values: {{ $values | toJson }}
+                {{- end }}
+      {{- end }}
       automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: 1

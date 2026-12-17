@@ -108,7 +108,7 @@ variable "ubuntu_desktop_rdp_allowed_cidrs" {
 }
 
 variable "ubuntu_desktop_image_digest" {
-  description = "Tests only. null: the digest in deploy/minikube/ubuntu-desktop/values.yaml decides whether the desktop is installed (ubuntu-desktop.tf)."
+  description = "Tests only. null: the digest in deploy/minikube/ubuntu-desktop/values.yaml decides whether the desktop is installed (ubuntu-desktop.tf); \"none\": as if there were no digest yet."
   type        = string
   default     = null
 }

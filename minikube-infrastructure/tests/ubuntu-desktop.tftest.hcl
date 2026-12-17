@@ -98,8 +98,9 @@ run "ubuntu_desktop_with_the_owners_numbers" {
 run "ubuntu_desktop_waits_for_its_image" {
   command = plan
   variables {
-    ubuntu_desktop              = { cpu_request = "1", memory_request = "1Gi", cpu_limit = "2", memory_limit = "2Gi", priority = 100, node = "worker-4" }
-    ubuntu_desktop_image_digest = ""
+    ubuntu_desktop = { cpu_request = "1", memory_request = "1Gi", cpu_limit = "2", memory_limit = "2Gi", priority = 100, node = "worker-4" }
+    # "none", not "": coalesce skips an empty string and would take the digest that values.yaml now carries.
+    ubuntu_desktop_image_digest = "none"
   }
   assert {
     condition     = length(helm_release.ubuntu_desktop) == 0 && length(kubernetes_namespace_v1.ubuntu_desktop) == 1

@@ -8,11 +8,14 @@ name: Linux Lab - Desktop Management
 # Actions: preflight (read only, the default) | install | configure | status (read only) | verify | restart-rdp |
 # rotate-password | uninstall (needs confirm_uninstall = "uninstall linux-lab"). check_mode (on by default) runs the
 # playbook with --check: nothing on the machine changes.
-# Password: the workflow makes it and keeps it in Contabo's secrets management (Customer Control Panel > Secrets),
-# secret "linux-lab-desktop" of type password. One password for the desktop user and the browser login (Guacamole
-# passes it on to the desktop). rotate-password makes a new one, saves it there before the machine changes, then sets
-# it for both; install makes the first one on a new machine. contabo-k3s/lab-password.sh does it; no password or hash
-# reaches a log.
+# Passwords: the owner keeps them in Contabo's secrets management (Customer Control Panel > Secrets, type password):
+# "linux-lab-desktop" for jithendar and the browser login (Guacamole passes it on to the desktop), "linux-lab-ubuntu"
+# for the machine's own administrator ubuntu (other names: variables LINUX_LAB_DESKTOP_PASSWORD_SECRET and
+# LINUX_LAB_UBUNTU_PASSWORD_SECRET). rotate-password applies both, as they are in Contabo; the workflow never makes or
+# changes one, except jithendar's first password on a brand-new machine (install). contabo-k3s/lab-password.sh reads
+# them; no password or hash reaches a log.
+# Lab proxy: install and configure read the lab proxy's address and password (lab-us-proxy/, Squid on Oracle Cloud)
+# from its Terraform state, read only, so the desktop's websites go through it (linux_desktop_proxy).
 # Browser access (contabo-k3s/ansible/linux-lab-web.yml, role linux_lab_web): web-install | web-status (read only) |
 # web-remove (needs confirm_uninstall = "web-remove linux-lab"). Guacamole and cloudflared on loopback, reached only
 # through a Cloudflare Tunnel with Cloudflare Access in front; no port opens on the VPS.
@@ -25,15 +28,17 @@ name: Linux Lab - Desktop Management
 # that file changes on master.
 #
 # From the GitHub environment "contabo-k3s" (master only), whose desktop settings the worker desktop already uses.
-# Only SSH is used: no Terraform, no cluster state, no AWS role (the job cannot ask for one: no id-token permission).
+# Only SSH is used on the machine: no Terraform, no cluster state. AWS only for install and configure: the role in
+# MK4_TERRAFORM_ROLE_ARN with a session policy that reads the lab proxy's state object and nothing else.
 #   LINUX_LAB_SSH_PRIVATE_KEY (secret): linux-lab's own key, without a passphrase; its public half is in root's
 #     authorized_keys on the VPS. Not the cluster's SSH_PRIVATE_KEY, which this workflow never reads.
 #   LINUX_LAB_HOST (secret): linux-lab.jithendar.com (a grey-cloud A record) or the VPS's public address. A secret so
 #     that GitHub masks it. moks-cms connects to the same value (Secret linux-lab-ssh, key host).
 #   CONTABO_CLIENT_ID, CONTABO_CLIENT_SECRET, CONTABO_API_USER, CONTABO_API_PASSWORD (secrets): the Contabo API, for
-#     the password secret only (install, configure, rotate-password, web-install).
-#   DESKTOP_PASSWORD_HASH and DESKTOP_WEB_PASSWORD_SHA256 (secrets, optional): only read while the Contabo secret
-#     linux-lab-desktop does not exist yet (install and configure; web-install).
+#     the password secrets only (install, configure, rotate-password, web-install).
+#   DESKTOP_PASSWORD_HASH and DESKTOP_WEB_PASSWORD_SHA256 (secrets, optional, old): only read while the Contabo secret
+#     linux-lab-desktop does not exist (install and configure; web-install). Delete them once it does.
+#   MK4_TERRAFORM_ROLE_ARN (variable): the AWS role, read-only here (the lab proxy's state).
 #   DESKTOP_SSH_PUBLIC_KEY (variable): the public key that may open the SSH tunnel to RDP as the desktop user.
 #   LINUX_LAB_TUNNEL_TOKEN (secret, web-install only): the token of the Cloudflare Tunnel "linux-lab".
 #   MOKS_LAB_SSH_PUBLIC_KEY (variable) and MOKS_LAB_ALLOWED_FROM (secret: the k3s nodes' public addresses, comma
@@ -76,6 +81,10 @@ on:
         description: Also install the developer tools (install, configure)
         type: boolean
         default: false
+      end_desktop_sessions:
+        description: For an xrdp upgrade (configure), end the running RDP sessions instead of waiting (unsaved work is lost)
+        type: boolean
+        default: false
       confirm_uninstall:
         description: For uninstall, type "uninstall linux-lab"; for web-remove, "web-remove linux-lab"; for moks-lab-remove, "moks-lab-remove linux-lab"
         type: string
@@ -98,6 +107,7 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+      id-token: write  # install and configure only: read the lab proxy's Terraform state (one object, read only)
     defaults:
       run:
         shell: bash
@@ -187,12 +197,14 @@ jobs:
             2>&1 | sed -u -E "$REDACT"
           ansible-playbook -i inventory/linux-lab.yml linux-lab.yml --limit "$TARGET" --list-hosts 2>&1 | sed -u -E "$REDACT"
 
-      # The password, from Contabo's secrets management (contabo-k3s/lab-password.sh, secret linux-lab-desktop). The
-      # value is masked the moment it exists and turned into what the machine needs (a crypt(3) hash for the desktop
-      # user, SHA-256 for the browser login) in 0600 files under RUNNER_TEMP; the value itself is deleted at once. A new
-      # password is saved in Contabo before the machine changes, so the secret always holds the newest one. Check mode
-      # saves nothing.
-      - name: Password (Contabo secret)
+      # The passwords, from Contabo's secrets management (contabo-k3s/lab-password.sh): the owner keeps them there
+      # (Customer Control Panel > Secrets, type password), and the workflow only reads them, never makes or changes
+      # one. jithendar's (secret linux-lab-desktop, or variable LINUX_LAB_DESKTOP_PASSWORD_SECRET) is also the browser
+      # login's; ubuntu's (secret linux-lab-ubuntu, or variable LINUX_LAB_UBUNTU_PASSWORD_SECRET) is the machine's own
+      # administrator. Each value is masked the moment it exists and turned into what the machine needs (crypt(3)
+      # hashes, SHA-256 for the browser login) in 0600 files under RUNNER_TEMP; the value itself is deleted at once.
+      # rotate-password applies both and stops before any change if either secret is missing.
+      - name: Passwords (Contabo secrets)
         if: contains(fromJSON('["install","configure","rotate-password","web-install"]'), inputs.action)
         env:
           CNTB_OAUTH2_CLIENT_ID: ${{ secrets.CONTABO_CLIENT_ID }}
@@ -200,38 +212,96 @@ jobs:
           CNTB_OAUTH2_USER: ${{ secrets.CONTABO_API_USER }}
           CNTB_OAUTH2_PASS: ${{ secrets.CONTABO_API_PASSWORD }}
           HASH_SECRET_SET: ${{ secrets.DESKTOP_PASSWORD_HASH != '' }}
+          DESKTOP_SECRET: ${{ vars.LINUX_LAB_DESKTOP_PASSWORD_SECRET || 'linux-lab-desktop' }}
+          UBUNTU_SECRET: ${{ vars.LINUX_LAB_UBUNTU_PASSWORD_SECRET || 'linux-lab-ubuntu' }}
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/lab-passwords" name=linux-lab-desktop
+          dir="$RUNNER_TEMP/lab-passwords"
           install -d -m 700 "$dir"
           pw="$dir/value"
-          mode="get"
-          if [[ "$ACTION" == rotate-password && "$CHECK_MODE" != true ]]; then mode="rotate"; fi
-          set +e
-          result="$(bash contabo-k3s/lab-password.sh "$mode" "$name" "$pw")"; status=$?
-          set -e
-          if [[ $status -ne 0 && $status -ne 3 ]]; then
-            echo "::error::Could not read or save the Contabo secret $name (Contabo API secrets CONTABO_*). Nothing was changed."
+          read_secret() {  # <name>: the value into $pw; exit status 3 when there is no such secret
+            local status=0
+            bash contabo-k3s/lab-password.sh get "$1" "$pw" > /dev/null || status=$?
+            if [[ $status -ne 0 && $status -ne 3 ]]; then
+              echo "::error::Could not read the Contabo secret $1 (Contabo API secrets CONTABO_*). Nothing was changed."
+              exit 1
+            fi
+            return "$status"
+          }
+
+          # jithendar (and the browser login)
+          if read_secret "$DESKTOP_SECRET"; then
+            echo "::add-mask::$(cat "$pw")"
+            (umask 077; openssl passwd -6 -stdin < "$pw" > "$dir/desktop.hash")
+            echo "::add-mask::$(cat "$dir/desktop.hash")"
+            (umask 077; printf '%s' "$(sha256sum < "$pw" | cut -d' ' -f1)" > "$dir/web.sha256")
+            echo "::add-mask::$(cat "$dir/web.sha256")"
+            rm -f "$pw"
+            echo "Contabo secret $DESKTOP_SECRET: read (jithendar and the browser login)." | tee -a "$GITHUB_STEP_SUMMARY"
+          elif [[ "$ACTION" == rotate-password ]]; then
+            echo "::error::Contabo secret $DESKTOP_SECRET (type password) does not exist: create it in the Customer Control Panel > Secrets. Nothing was changed."
             exit 1
+          elif [[ "$ACTION" == install && "$HASH_SECRET_SET" != true && "$CHECK_MODE" != true ]]; then
+            # A new machine with no password anywhere: its first one, saved in Contabo before the machine changes.
+            bash contabo-k3s/lab-password.sh ensure "$DESKTOP_SECRET" "$pw" > /dev/null
+            echo "::add-mask::$(cat "$pw")"
+            (umask 077; openssl passwd -6 -stdin < "$pw" > "$dir/desktop.hash")
+            echo "::add-mask::$(cat "$dir/desktop.hash")"
+            (umask 077; printf '%s' "$(sha256sum < "$pw" | cut -d' ' -f1)" > "$dir/web.sha256")
+            echo "::add-mask::$(cat "$dir/web.sha256")"
+            rm -f "$pw"
+            echo "Contabo secret $DESKTOP_SECRET: created with a new password." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Contabo secret $DESKTOP_SECRET: not there; jithendar's password stays as it is." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
-          if [[ "$CHECK_MODE" == true && ( "$ACTION" == rotate-password || $status -eq 3 ) ]]; then
-            result="$(bash contabo-k3s/lab-password.sh new "$pw"), not saved (check mode)"
-          elif [[ $status -eq 3 && "$ACTION" == rotate-password ]]; then
-            exit 1  # rotate never answers "missing"
-          elif [[ $status -eq 3 && "$ACTION" == install && "$HASH_SECRET_SET" != true ]]; then
-            result="$(bash contabo-k3s/lab-password.sh ensure "$name" "$pw")"  # a new machine: its first password
-          elif [[ $status -eq 3 ]]; then
-            # The old hash secrets stay in use, and the password with them, until rotate-password.
-            echo "Contabo secret $name: not there yet; rotate-password makes it." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
+
+          # ubuntu (the machine's own administrator): applied by rotate-password only
+          if [[ "$ACTION" == rotate-password ]]; then
+            if read_secret "$UBUNTU_SECRET"; then
+              echo "::add-mask::$(cat "$pw")"
+              (umask 077; openssl passwd -6 -stdin < "$pw" > "$dir/ubuntu.hash")
+              echo "::add-mask::$(cat "$dir/ubuntu.hash")"
+              rm -f "$pw"
+              echo "Contabo secret $UBUNTU_SECRET: read (ubuntu)." | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::Contabo secret $UBUNTU_SECRET (type password) does not exist: create it in the Customer Control Panel > Secrets. Nothing was changed."
+              exit 1
+            fi
           fi
-          echo "::add-mask::$(cat "$pw")"
-          (umask 077; openssl passwd -6 -stdin < "$pw" > "$dir/desktop.hash")
-          echo "::add-mask::$(cat "$dir/desktop.hash")"
-          (umask 077; printf '%s' "$(sha256sum < "$pw" | cut -d' ' -f1)" > "$dir/web.sha256")
-          echo "::add-mask::$(cat "$dir/web.sha256")"
           rm -f "$pw"
-          echo "Contabo secret $name (type password): $result." | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # The lab proxy (lab-us-proxy/, Squid on Oracle Cloud): its address, user and password from its Terraform state,
+      # read only (that one object), for the desktop's loopback forwarder (linux_desktop_proxy). install and configure
+      # only; the values are masked and handed on in 0600 files.
+      - name: AWS credentials (the lab proxy's state, read only)
+        if: inputs.action == 'install' || inputs.action == 'configure'
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.MK4_TERRAFORM_ROLE_ARN }}
+          aws-region: us-east-1
+          inline-session-policy: >-
+            {"Version":"2012-10-17","Statement":[
+            {"Effect":"Allow","Action":"s3:GetObject",
+            "Resource":"arn:aws:s3:::jithendardharmapuri/terraform/lab-us-proxy.tfstate"}]}
+
+      - name: Lab proxy (its Terraform state)
+        if: inputs.action == 'install' || inputs.action == 'configure'
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/lab-proxy"
+          install -d -m 700 "$dir"
+          if ! aws s3 cp --only-show-errors s3://jithendardharmapuri/terraform/lab-us-proxy.tfstate "$dir/state" 2>/dev/null; then
+            echo "Lab proxy: no state (not deployed); the desktop's forwarder stays as it is." | tee -a "$GITHUB_STEP_SUMMARY"
+            rm -rf "$dir"; exit 0
+          fi
+          for name in proxy_server proxy_user proxy_password; do
+            value="$(jq -r --arg n "$name" '.outputs[$n].value // empty' "$dir/state")"
+            [[ -n "$value" ]] || { echo "::error::The lab proxy's state has no output $name."; rm -rf "$dir"; exit 1; }
+            echo "::add-mask::$value"
+            (umask 077; printf '%s' "$value" > "$dir/$name")
+          done
+          rm -f "$dir/state"
+          echo "Lab proxy: read from its Terraform state." | tee -a "$GITHUB_STEP_SUMMARY"
 
       # Reports are written beside the checkout and read by the summary step; they hold no addresses.
       - name: Preflight (read only)
@@ -253,15 +323,25 @@ jobs:
           LINUX_LAB_HOST: ${{ secrets.LINUX_LAB_HOST }}
           DESKTOP_PASSWORD_HASH: ${{ contains(fromJSON('["install","configure"]'), inputs.action) && secrets.DESKTOP_PASSWORD_HASH || '' }}
           DESKTOP_SSH_PUBLIC_KEY: ${{ vars.DESKTOP_SSH_PUBLIC_KEY }}
+          END_SESSIONS: ${{ inputs.end_desktop_sessions }}
         run: |
           set -euo pipefail
-          # The password from the Contabo secret, when the step before made one.
+          # The hashes from the Contabo secrets and the lab proxy's settings, when the steps before read them.
           if [[ -s "$RUNNER_TEMP/lab-passwords/desktop.hash" ]]; then
             DESKTOP_PASSWORD_HASH="$(< "$RUNNER_TEMP/lab-passwords/desktop.hash")"; export DESKTOP_PASSWORD_HASH
           fi
+          if [[ -s "$RUNNER_TEMP/lab-passwords/ubuntu.hash" ]]; then
+            UBUNTU_PASSWORD_HASH="$(< "$RUNNER_TEMP/lab-passwords/ubuntu.hash")"; export UBUNTU_PASSWORD_HASH
+          fi
+          if [[ -s "$RUNNER_TEMP/lab-proxy/proxy_server" ]]; then
+            LAB_PROXY_SERVER="$(< "$RUNNER_TEMP/lab-proxy/proxy_server")"; export LAB_PROXY_SERVER
+            LAB_PROXY_USER="$(< "$RUNNER_TEMP/lab-proxy/proxy_user")"; export LAB_PROXY_USER
+            LAB_PROXY_PASSWORD="$(< "$RUNNER_TEMP/lab-proxy/proxy_password")"; export LAB_PROXY_PASSWORD
+          fi
           extra="$(jq -cn --arg action "$ACTION" --arg confirm "$CONFIRM_UNINSTALL" --argjson dev "$DEV_TOOLS" \
+            --argjson end "$END_SESSIONS" \
             '{linux_desktop_action: $action, linux_desktop_install_developer_tools: $dev,
-              linux_desktop_confirm_uninstall: $confirm}')"
+              linux_desktop_confirm_uninstall: $confirm, linux_desktop_end_sessions_for_xrdp: $end}')"
           args=(-i inventory/linux-lab.yml linux-lab.yml --limit "$TARGET" -e "$extra")
           if [[ "$CHECK_MODE" == true ]]; then args+=(--check --diff); fi
           ansible-playbook "${args[@]}" 2>&1 | sed -u -E "$REDACT"
@@ -346,4 +426,4 @@ jobs:
 
       - name: Remove the key and the reports
         if: always()
-        run: rm -rf ~/.ssh/linux-lab "$DESKTOP_REPORT_DIR" "$RUNNER_TEMP/lab-passwords"
+        run: rm -rf ~/.ssh/linux-lab "$DESKTOP_REPORT_DIR" "$RUNNER_TEMP/lab-passwords" "$RUNNER_TEMP/lab-proxy"

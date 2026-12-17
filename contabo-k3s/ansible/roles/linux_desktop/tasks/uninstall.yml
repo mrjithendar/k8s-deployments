@@ -93,6 +93,33 @@
       failed_when: false
       changed_when: true
 
+    # xrdp built from its release (linux_desktop_xrdp_source): only the files its manifest lists.
+    - name: Is a built xrdp installed
+      ansible.builtin.stat:
+        path: "{{ linux_desktop_state_dir }}/xrdp-source-files"
+      register: linux_desktop_uninstall_manifest
+
+    - name: Remove the built xrdp
+      when: linux_desktop_uninstall_manifest.stat.exists
+      block:
+        - name: The build script (for its remove command)
+          ansible.builtin.copy:
+            src: xrdp-build.sh
+            dest: /usr/local/sbin/linux-desktop-xrdp-build.sh
+            owner: root
+            group: root
+            mode: "0700"
+
+        - name: Remove the files it installed
+          ansible.builtin.command:
+            argv: [/usr/local/sbin/linux-desktop-xrdp-build.sh, remove, "{{ linux_desktop_state_dir }}/xrdp-source-files"]
+          changed_when: true
+
+        - name: Remove the script
+          ansible.builtin.file:
+            path: /usr/local/sbin/linux-desktop-xrdp-build.sh
+            state: absent
+
     - name: Remove the packages this role installed
       ansible.builtin.apt:
         name: "{{ linux_desktop_purge }}"

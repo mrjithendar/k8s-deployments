@@ -4,7 +4,14 @@ ini_version=1
 fork=true
 ; Listen on {{ linux_desktop_rdp_bind_address }} only{{ ' (loopback: reach it through an SSH tunnel)' if linux_desktop_rdp_bind_address == '127.0.0.1' else '' }}.
 port=tcp://{{ '.' if linux_desktop_rdp_bind_address == '127.0.0.1' else linux_desktop_rdp_bind_address }}:{{ linux_desktop_rdp_port }}
+{% if linux_desktop_xrdp_source | bool %}
+; xrdp {{ linux_desktop_xrdp_version }} (built by the role) drops root after start and runs as this user; it reads the TLS
+; key in /etc/xrdp as group xrdp. H.264 for the graphics pipeline: /etc/xrdp/gfx.toml.
+runtime_user=xrdp
+runtime_group=xrdp
+{% else %}
 use_vsock=false
+{% endif %}
 tcp_nodelay=true
 tcp_keepalive=true
 ; TLS{{ ' only' if linux_desktop_rdp_security_layer == 'tls' else ' (Windows App asks for it)' }}; the package's self-signed certificate unless replaced.

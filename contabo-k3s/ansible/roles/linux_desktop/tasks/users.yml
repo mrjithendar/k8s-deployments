@@ -1,6 +1,7 @@
-# The desktop user: a plain account in the RDP group, no administrator rights, no access to the node's Kubernetes
-# credentials. Its password comes as a crypt(3) hash and is set when the account is created, then only by
-# rotate-password. Nothing here logs the hash.
+# The desktop user: an account in the RDP group with no access to the node's Kubernetes credentials, and no
+# administrator rights unless the owner's switch linux_desktop_user_admin says so. Its password comes as a crypt(3)
+# hash and is set when the account is created, then only by rotate-password, which also sets the password of the
+# machine's own administrator (linux_desktop_system_user) when its hash is given. Nothing here logs a hash.
 - name: Is the desktop user there
   ansible.builtin.getent:
     database: passwd
@@ -38,17 +39,123 @@
     name: "{{ linux_desktop_rdp_group }}"
     system: true
 
+# Only groups the machine has (docker, for one, exists only where Docker is installed).
+- name: Which administrator groups exist
+  ansible.builtin.getent:
+    database: group
+  register: linux_desktop_group_db
+  when: linux_desktop_user_admin | bool
+
+- name: The desktop user's groups
+  ansible.builtin.set_fact:
+    linux_desktop_user_groups: >-
+      {{ [linux_desktop_rdp_group] + linux_desktop_user_extra_groups
+         + ((linux_desktop_user_admin_groups | select('in', linux_desktop_group_db.ansible_facts.getent_group) | list)
+            if linux_desktop_user_admin | bool else []) }}
+
 - name: Desktop user
   ansible.builtin.user:
     name: "{{ linux_desktop_user }}"
     comment: "{{ linux_desktop_user_comment }}"
     shell: /bin/bash
     create_home: true
-    groups: "{{ [linux_desktop_rdp_group] + linux_desktop_user_extra_groups }}"
+    groups: "{{ linux_desktop_user_groups }}"
     append: false
     password: "{{ linux_desktop_password_hash if linux_desktop_set_password | bool else omit }}"
     update_password: "{{ 'always' if linux_desktop_set_password | bool else 'on_create' }}"
   no_log: true
+
+# visudo checks the file before it replaces anything: a broken sudoers file would lock every sudo out.
+- name: Sudo rule for the desktop user (linux_desktop_user_admin)
+  ansible.builtin.template:
+    src: sudoers-admin.j2
+    dest: /etc/sudoers.d/50-linux-desktop-admin
+    owner: root
+    group: root
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
+  when: linux_desktop_user_admin | bool
+
+- name: No sudo rule while the desktop user is not the administrator
+  ansible.builtin.file:
+    path: /etc/sudoers.d/50-linux-desktop-admin
+    state: absent
+  when: not linux_desktop_user_admin | bool
+
+- name: Record the sudo rule as the role's (uninstall removes it)
+  ansible.builtin.lineinfile:
+    path: "{{ linux_desktop_state_dir }}/installed-files"
+    line: /etc/sudoers.d/50-linux-desktop-admin
+    create: true
+    mode: "0600"
+  when: linux_desktop_user_admin | bool
+
+- name: Is the machine's administrator account there ({{ linux_desktop_system_user }})
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ linux_desktop_system_user }}"
+    fail_key: false
+  register: linux_desktop_system_user_entry
+  when: linux_desktop_rotate_password | bool and linux_desktop_system_user_password_hash | length > 0
+
+- name: Check the administrator's password hash
+  ansible.builtin.assert:
+    that:
+      - linux_desktop_system_user_password_hash is match('^\$(y|gy|7|2b|6)\$[^:\s]+$')
+      - linux_desktop_system_user_entry.ansible_facts.getent_passwd[linux_desktop_system_user]
+    fail_msg: >-
+      The password hash for {{ linux_desktop_system_user }} is not a crypt(3) hash, or there is no such account.
+      On linux-lab the workflow makes it from the Contabo secret linux-lab-ubuntu.
+    quiet: true
+  when: linux_desktop_rotate_password | bool and linux_desktop_system_user_password_hash | length > 0
+  no_log: true
+
+# Never creates the account; setting a password also unlocks a locked one.
+- name: Password of the machine's administrator ({{ linux_desktop_system_user }})
+  ansible.builtin.user:
+    name: "{{ linux_desktop_system_user }}"
+    password: "{{ linux_desktop_system_user_password_hash }}"
+    update_password: always
+    create_home: false
+  when: linux_desktop_rotate_password | bool and linux_desktop_system_user_password_hash | length > 0
+  no_log: true
+
+# cloud-init's module lists come from /etc/cloud/cloud.cfg; the drop-in repeats the init list without set_passwords
+# (a list in a drop-in replaces the whole list). Read again at every run, so a cloud-init upgrade's new list is kept.
+- name: Passwords survive a new cloud-init instance id
+  when: linux_desktop_keep_passwords_on_boot | bool
+  block:
+    - name: Read cloud-init's configuration
+      ansible.builtin.slurp:
+        src: /etc/cloud/cloud.cfg
+      register: linux_desktop_cloud_cfg
+
+    - name: Cloud-init without set_passwords
+      vars:
+        modules: "{{ (linux_desktop_cloud_cfg.content | b64decode | from_yaml).cloud_init_modules | default([]) }}"
+      ansible.builtin.copy:
+        content: |
+          # {{ ansible_managed }}: linux_desktop role (linux_desktop_keep_passwords_on_boot).
+          # cloud-init's init modules from /etc/cloud/cloud.cfg without set_passwords: the passwords the role sets
+          # (rotate-password) stay when the provider's seed changes the instance id.
+          {{ {'cloud_init_modules': modules | ld_without_module('set_passwords')} | to_nice_yaml(indent=2) }}
+        dest: /etc/cloud/cloud.cfg.d/99-linux-desktop-passwords.cfg
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Record the cloud-init drop-in as the role's (uninstall removes it)
+      ansible.builtin.lineinfile:
+        path: "{{ linux_desktop_state_dir }}/installed-files"
+        line: /etc/cloud/cloud.cfg.d/99-linux-desktop-passwords.cfg
+        create: true
+        mode: "0600"
+
+- name: No cloud-init drop-in while the switch is off
+  ansible.builtin.file:
+    path: /etc/cloud/cloud.cfg.d/99-linux-desktop-passwords.cfg
+    state: absent
+  when: not linux_desktop_keep_passwords_on_boot | bool
 
 - name: Keep the home directory private
   ansible.builtin.file:

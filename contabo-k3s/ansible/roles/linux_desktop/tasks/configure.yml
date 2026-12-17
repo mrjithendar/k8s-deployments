@@ -10,6 +10,11 @@
   loop: [xrdp.ini, sesman.ini, startwm.sh]
   when: not ansible_check_mode
 
+# Ubuntu's packages, or xrdp built from its release with H.264 (linux_desktop_xrdp_source), before the settings below
+# are written for whichever is installed.
+- name: Xrdp from its release, or from Ubuntu's packages
+  ansible.builtin.include_tasks: xrdp-source.yml
+
 # Ubuntu's xrdp uses the ssl-cert snakeoil key, readable by group ssl-cert only. Without the group xrdp falls back to
 # plain RDP security, which Windows App refuses or warns about.
 - name: Let xrdp read its TLS key
@@ -37,6 +42,31 @@
     mode: "0644"
   notify: Restart xrdp-sesman
 
+# The role's own units (both xrdp versions): xrdp-sesman no longer stops whenever xrdp restarts.
+- name: Xrdp's systemd units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [xrdp.service, xrdp-sesman.service]
+  register: linux_desktop_xrdp_units
+  notify: Restart xrdp
+
+- name: Record the units as the role's (uninstall removes them)
+  ansible.builtin.lineinfile:
+    path: "{{ linux_desktop_state_dir }}/installed-files"
+    line: "/etc/systemd/system/{{ item }}"
+    create: true
+    mode: "0600"
+  loop: [xrdp.service, xrdp-sesman.service]
+
+- name: Systemd reads the units now
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: linux_desktop_xrdp_units is changed  # noqa: no-handler
+
 - name: GNOME session start
   ansible.builtin.template:
     src: startwm.sh.j2
@@ -52,6 +82,75 @@
     owner: root
     group: root
     mode: "0644"
+
+# Autostart entries in a directory read before the packages' (startwm.sh puts it first in XDG_CONFIG_DIRS).
+- name: Autostart overrides directory
+  ansible.builtin.file:
+    path: /etc/xdg/linux-desktop/autostart
+    state: directory
+    mode: "0755"
+
+- name: Background programs a remote session does without
+  ansible.builtin.copy:
+    content: |
+      # {{ ansible_managed }}: linux_desktop role (linux_desktop_hidden_autostart).
+      [Desktop Entry]
+      Type=Application
+      Name={{ item }}
+      Hidden=true
+    dest: "/etc/xdg/linux-desktop/autostart/{{ item }}"
+    mode: "0644"
+  loop: "{{ linux_desktop_hidden_autostart if linux_desktop_lightweight | bool else [] }}"
+
+- name: Record the overrides directory as the role's (uninstall removes it)
+  ansible.builtin.lineinfile:
+    path: "{{ linux_desktop_state_dir }}/installed-files"
+    line: /etc/xdg/linux-desktop
+    create: true
+    mode: "0600"
+
+- name: Network settings for a far-away desktop (linux_desktop_network_tuning)
+  ansible.builtin.template:
+    src: sysctl-network.conf.j2
+    dest: /etc/sysctl.d/60-linux-desktop-network.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: linux_desktop_network_tuning | bool
+  register: linux_desktop_sysctl
+
+- name: BBR's module at boot
+  ansible.builtin.copy:
+    content: "# {{ ansible_managed }}: linux_desktop role (linux_desktop_network_tuning)\ntcp_bbr\n"
+    dest: /etc/modules-load.d/linux-desktop-bbr.conf
+    mode: "0644"
+  when: linux_desktop_network_tuning | bool
+
+- name: BBR's module now
+  ansible.builtin.command: modprobe tcp_bbr
+  when: linux_desktop_sysctl is changed and not ansible_check_mode  # noqa: no-handler
+  changed_when: true
+
+- name: Apply the network settings now
+  ansible.builtin.command: sysctl --load /etc/sysctl.d/60-linux-desktop-network.conf
+  when: linux_desktop_sysctl is changed and not ansible_check_mode  # noqa: no-handler
+  changed_when: true
+
+- name: No network settings while the switch is off
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: [/etc/sysctl.d/60-linux-desktop-network.conf, /etc/modules-load.d/linux-desktop-bbr.conf]
+  when: not linux_desktop_network_tuning | bool
+
+- name: Record the network settings as the role's (uninstall removes them)
+  ansible.builtin.lineinfile:
+    path: "{{ linux_desktop_state_dir }}/installed-files"
+    line: "{{ item }}"
+    create: true
+    mode: "0600"
+  loop: [/etc/sysctl.d/60-linux-desktop-network.conf, /etc/modules-load.d/linux-desktop-bbr.conf]
+  when: linux_desktop_network_tuning | bool
 
 - name: Dconf directories
   ansible.builtin.file:
@@ -83,6 +182,17 @@
     src: dconf-defaults.j2
     dest: /etc/dconf/db/local.d/00-linux-desktop
     mode: "0644"
+  notify: Update dconf
+
+- name: Websites through the lab proxy (linux_desktop_proxy)
+  ansible.builtin.include_tasks: proxy.yml
+  when: linux_desktop_proxy | bool
+
+- name: The desktop goes out directly while the switch is off
+  ansible.builtin.file:
+    path: /etc/dconf/db/local.d/10-linux-desktop-proxy
+    state: absent
+  when: not linux_desktop_proxy | bool
   notify: Update dconf
 
 # What `systemctl --global mask` does: a link to /dev/null in the user units of every user.

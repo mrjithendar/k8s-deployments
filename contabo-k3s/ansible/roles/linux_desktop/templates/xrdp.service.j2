@@ -1,0 +1,38 @@
+# {{ ansible_managed }}: linux_desktop role. Overrides the packaged unit of the same name.
+# Unlike the packaged pair, xrdp only wants the session manager: restarting xrdp (a new xrdp.ini, restart-rdp) leaves
+# xrdp-sesman and the sessions it tracks running. The packaged xrdp-sesman had BindsTo=xrdp.service, so every xrdp
+# restart also restarted sesman, which then lost its sessions: the next login started a second GNOME session for the
+# same user, and GNOME refused it ("Session manager already running").
+[Unit]
+Description=xrdp daemon
+Documentation=man:xrdp(8) man:xrdp.ini(5)
+Wants=xrdp-sesman.service
+After=network-online.target xrdp-sesman.service
+
+[Service]
+{% if linux_desktop_xrdp_source | bool %}
+# xrdp {{ linux_desktop_xrdp_version }} (built by the role): starts as root, then runs as runtime_user (xrdp.ini).
+Type=exec
+EnvironmentFile=-/etc/default/xrdp
+ExecStart=/usr/local/sbin/xrdp $XRDP_OPTIONS --nodaemon
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+{% else %}
+# Ubuntu's xrdp package.
+Type=forking
+PIDFile=/run/xrdp/xrdp.pid
+RuntimeDirectory=xrdp
+# Shared with xrdp-sesman (its pid file and the session sockets): never removed when xrdp alone stops.
+RuntimeDirectoryPreserve=yes
+EnvironmentFile=-/etc/sysconfig/xrdp
+EnvironmentFile=-/etc/default/xrdp
+User=xrdp
+Group=xrdp
+PermissionsStartOnly=true
+ExecStartPre=/bin/sh /usr/share/xrdp/socksetup
+ExecStart=/usr/sbin/xrdp $XRDP_OPTIONS
+ExecStop=/usr/sbin/xrdp $XRDP_OPTIONS --kill
+{% endif %}
+
+[Install]
+WantedBy=multi-user.target

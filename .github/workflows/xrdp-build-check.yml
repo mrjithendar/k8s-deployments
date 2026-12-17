@@ -1,0 +1,81 @@
+name: xrdp build check
+
+# Builds xrdp and xorgxrdp exactly as the linux_desktop role does on linux-lab (contabo-k3s/ansible/roles/linux_desktop/
+# files/xrdp-build.sh, versions and sha256 from the role's defaults), on a fresh Ubuntu 24.04 amd64 runner like the
+# VPS, before a version change reaches the machine. Also checks the release tarballs' PGP signatures against the key
+# of the xrdp maintainer who signs the releases. Nothing is installed anywhere but on the runner.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - contabo-k3s/ansible/roles/linux_desktop/files/xrdp-build.sh
+      - contabo-k3s/ansible/roles/linux_desktop/defaults/main.yml
+      - .github/workflows/xrdp-build-check.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xrdp-build-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # amd64, like linux-lab (a Contabo Cloud VPS); GitHub-hosted (this repository is public).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Versions, checksums and build packages from the role's defaults
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          python3 - <<'EOF' >> "$GITHUB_ENV"
+          import yaml
+          d = yaml.safe_load(open('contabo-k3s/ansible/roles/linux_desktop/defaults/main.yml'))
+          print(f"XRDP_VERSION={d['linux_desktop_xrdp_version']}")
+          print(f"XRDP_SHA256={d['linux_desktop_xrdp_sha256']}")
+          print(f"XORGXRDP_VERSION={d['linux_desktop_xorgxrdp_version']}")
+          print(f"XORGXRDP_SHA256={d['linux_desktop_xorgxrdp_sha256']}")
+          print(f"BUILD_PACKAGES={' '.join(d['linux_desktop_xrdp_build_packages'])}")
+          print(f"SIGNER={d['linux_desktop_xrdp_signer']}")
+          EOF
+
+      - name: Check the release signatures
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/sig"; mkdir -p "$dir"; export GNUPGHOME="$dir/gnupg"; install -d -m 700 "$GNUPGHOME"
+          curl -fsSL --retry 3 "https://github.com/$SIGNER.gpg" | gpg --batch --quiet --import
+          for p in "xrdp $XRDP_VERSION" "xorgxrdp $XORGXRDP_VERSION"; do
+            read -r project version <<< "$p"
+            url="https://github.com/neutrinolabs/$project/releases/download/v$version/$project-$version.tar.gz"
+            curl -fsSL --retry 3 -o "$dir/$project.tar.gz" "$url"
+            curl -fsSL --retry 3 -o "$dir/$project.tar.gz.asc" "$url.asc"
+            gpg --batch --verify "$dir/$project.tar.gz.asc" "$dir/$project.tar.gz"
+          done
+
+      - name: Install the build packages
+        run: |
+          sudo apt-get update -qq
+          # shellcheck disable=SC2086
+          sudo apt-get install -y -qq --no-install-recommends $BUILD_PACKAGES
+
+      - name: Build (xrdp-build.sh build)
+        run: bash contabo-k3s/ansible/roles/linux_desktop/files/xrdp-build.sh build "$RUNNER_TEMP/work" "$RUNNER_TEMP/stage"
+
+      - name: What would be installed
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/stage"
+          LD_LIBRARY_PATH="$stage/usr/local/lib:$stage/usr/local/lib/xrdp" "$stage/usr/local/sbin/xrdp" --version | head -n 3
+          echo '### xrdp build' >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "xrdp $XRDP_VERSION, xorgxrdp $XORGXRDP_VERSION, $(cd "$stage" && find . -type f | wc -l) files."
+            echo
+            echo '```'
+            (cd "$stage" && find . -type f \( -path './usr/local/sbin/*' -o -name '*_drv.so' -o -name 'gfx.toml' \)) | sort
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

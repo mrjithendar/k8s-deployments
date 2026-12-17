@@ -206,6 +206,49 @@ linux_desktop_rdp_security_layer: negotiate
 # The health checks then accept that one public listener on the RDP port; xrdp itself still listens on loopback.
 linux_desktop_rdp_allowlist_proxy: false
 
+# xrdp and xorgxrdp from their upstream releases instead of Ubuntu's packages (0.9.24 and 0.9.19 on 24.04: no H.264,
+# and none of 2026's security fixes). Built on the node with x264, so Windows App gets the screen as H.264 video
+# through the graphics pipeline (GFX) instead of bitmaps: far less to send over a long link. files/xrdp-build.sh
+# builds it; .github/workflows/xrdp-build-check.yml builds the same versions on a fresh Ubuntu 24.04 runner first.
+# The switch (and every version change) waits while an RDP session runs, unless linux_desktop_end_sessions_for_xrdp.
+# Back to false: the built files go and Ubuntu's packages come back.
+linux_desktop_xrdp_source: false
+linux_desktop_xrdp_version: 0.10.7
+linux_desktop_xrdp_sha256: 0db1c3a492f4533708202b20232521e8d5654738afe4656d63a4da70c75cc896
+linux_desktop_xorgxrdp_version: 0.10.5
+linux_desktop_xorgxrdp_sha256: a5d03435f0ef48bf3d5010e63d9264f2334e7063cba3ecd8d4c0a15616a4f712
+# GitHub account whose public PGP key signs the release tarballs (github.com/<name>.gpg); the build check verifies
+# each tarball's .asc against it before the sha256 above is trusted.
+linux_desktop_xrdp_signer: metalefty
+# What the build needs, installed through apt-install.yml (guarded, and recorded for uninstall).
+linux_desktop_xrdp_build_packages: [gcc, make, pkg-config, nasm, libssl-dev, libpam0g-dev, libx11-dev, libxfixes-dev,
+                                    libxrandr-dev, libfreetype-dev, libx264-dev, libpixman-1-dev, xserver-xorg-dev]
+linux_desktop_xrdp_build_dir: /var/tmp/linux-desktop-xrdp
+# true: a switch or version change ends the running RDP sessions (unsaved work in them is lost) instead of waiting.
+linux_desktop_end_sessions_for_xrdp: false
+
+# Network settings for a desktop used from far away: BBR congestion control (with the fq queue), and no fall back to
+# a slow start after the link was idle (a screen update after a pause then goes out at full speed). sysctl only:
+# interfaces, routes and the firewall are not touched. Off: the file goes and the kernel's defaults are back at the
+# next boot.
+linux_desktop_network_tuning: false
+
+# The desktop's web traffic through the lab proxy (lab-us-proxy/: Squid on Oracle Cloud, KAN-114), so websites see the
+# proxy's address and not the node's German one. A Squid on the node's loopback forwards every request to it with its
+# password; the desktop session (GNOME's proxy setting, which Firefox follows, and http_proxy for the terminal) uses
+# 127.0.0.1 without a password, so the password stays in one root-only file. The node's own traffic (apt, k3s, SSH)
+# goes out directly as before. The address and password come from the proxy's Terraform state (the workflow reads
+# them; LAB_PROXY_SERVER, LAB_PROXY_USER, LAB_PROXY_PASSWORD): a run without them leaves the forwarder as it is.
+# The proxy lets only listed addresses in: its workflow adds linux-lab's (lab-us-proxy.yml, apply).
+linux_desktop_proxy: false
+linux_desktop_proxy_server: "{{ lookup('ansible.builtin.env', 'LAB_PROXY_SERVER') }}"
+linux_desktop_proxy_user: "{{ lookup('ansible.builtin.env', 'LAB_PROXY_USER') }}"
+linux_desktop_proxy_password: "{{ lookup('ansible.builtin.env', 'LAB_PROXY_PASSWORD') }}"
+linux_desktop_proxy_port: 3128
+# Never through the proxy: this machine, its private networks and the cluster's own names.
+linux_desktop_proxy_ignore_hosts: [localhost, 127.0.0.0/8, '::1', 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
+                                   '*.local', '*.svc', '*.cluster.local']
+
 # SSH key of the desktop user, for the tunnel (variable DESKTOP_SSH_PUBLIC_KEY of environment contabo-k3s). It sits
 # in a root-owned file, so the desktop user cannot add keys. With linux_desktop_ssh_tunnel_only the key may only
 # forward to the RDP port: no shell, no other port.
@@ -223,6 +266,22 @@ linux_desktop_rotate_password: false
 # Extra groups need a deliberate change here; these are refused whatever is listed.
 linux_desktop_user_extra_groups: []
 linux_desktop_privileged_groups: [root, sudo, admin, adm, wheel, docker, lxd, libvirt, kvm, disk, shadow, systemd-journal, k3s]
+# The owner's switch: the desktop user as the machine's administrator. It joins linux_desktop_user_admin_groups (the
+# ones that exist on the machine) and gets a sudoers rule for every command; GNOME's administrator prompts then take
+# its own password. The desktop password is then a root password: anyone who has it and reaches RDP (the allow-list,
+# the browser desktop) is root on the machine.
+linux_desktop_user_admin: false
+linux_desktop_user_admin_groups: [sudo]
+# With linux_desktop_user_admin: sudo without asking for the password.
+linux_desktop_user_sudo_nopasswd: false
+# The machine's own administrator account (cloud-init's default user). Its password is set from this crypt(3) hash on
+# rotate-password when the hash is given (on linux-lab: from the Contabo secret linux-lab-ubuntu); never created here.
+linux_desktop_system_user: ubuntu
+linux_desktop_system_user_password_hash: "{{ lookup('ansible.builtin.env', 'UBUNTU_PASSWORD_HASH') }}"
+# cloud-init's set_passwords module sets the passwords from the provider's user-data again whenever the instance id
+# changes (on Contabo: after some reboots), which undoes rotate-password. true: a cloud-init drop-in leaves that one
+# module out, everything else of cloud-init stays.
+linux_desktop_keep_passwords_on_boot: false
 # Paths the desktop user must not read (or, for sockets, write): the node's Kubernetes credentials, containerd and
 # the volumes of the pods (their Secrets among them). verify checks each one as that user.
 linux_desktop_protected_paths:
@@ -266,6 +325,11 @@ linux_desktop_disable_indexer: true
 # A lighter desktop for a machine with no GPU, far from its users: a solid background, no desktop icons (DING), no
 # hot corner and no external search providers. Defaults only: the user may turn any of them back on.
 linux_desktop_lightweight: true
+# With linux_desktop_lightweight: background programs that GNOME starts at every login and that only cost CPU and
+# screen updates in a remote session (Software Updater checking for updates and its admin prompt, the calendar's
+# alarm service). Hidden for every user through /etc/xdg/autostart overrides in a directory read first
+# (XDG_CONFIG_DIRS, startwm.sh); the packages stay installed and can still be started by hand.
+linux_desktop_hidden_autostart: [update-notifier.desktop, org.gnome.Evolution-alarm-notify.desktop]
 linux_desktop_sleep_targets: [sleep.target, suspend.target, hibernate.target, hybrid-sleep.target]
 
 # --- Optional developer tools (separate from the desktop; off by default) ---------------------------------------

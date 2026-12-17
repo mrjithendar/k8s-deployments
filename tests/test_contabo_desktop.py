@@ -3,6 +3,7 @@ that turn what the node and the Kubernetes API report into the preflight's decis
 and the workflow (one fixed worker, read-only state, no public RDP, nothing that reconciles the cluster)."""
 import importlib.util
 from pathlib import Path
+import json
 import re
 
 import pytest
@@ -414,12 +415,18 @@ def test_standalone_mode_leaves_kubernetes_out():
 def test_linux_lab_workflow_is_manual_and_separate_from_the_cluster():
     assert set(LAB[True]) == {'workflow_dispatch'}
     assert LAB['permissions'] == {'contents': 'read'}
-    assert LAB_JOB['permissions'] == {'contents': 'read'}
+    assert LAB_JOB['permissions'] == {'contents': 'read', 'id-token': 'write'}
     assert LAB_JOB['environment'] == 'contabo-k3s' and LAB_JOB['if'] == "github.ref == 'refs/heads/master'"
     assert LAB['concurrency'] == {'group': 'linux-lab-desktop', 'cancel-in-progress': False}
-    steps = yaml.safe_dump(LAB_JOB['steps'])
-    for forbidden in ('terraform', 'contabo-k3s-setup', 'aws-actions', 'id-token', ' desktop.yml', 'reconcile.sh',
-                      'k3s.orchestration', 'prepare.yml', 'drain'):
+    # AWS only to read the lab proxy's state: one object, read only, for install and configure.
+    aws = [s for s in LAB_JOB['steps'] if 'aws-actions' in s.get('uses', '')]
+    assert len(aws) == 1 and aws[0]['if'] == "inputs.action == 'install' || inputs.action == 'configure'"
+    policy = json.loads(aws[0]['with']['inline-session-policy'])
+    assert policy['Statement'] == [{'Effect': 'Allow', 'Action': 's3:GetObject',
+                                    'Resource': 'arn:aws:s3:::jithendardharmapuri/terraform/lab-us-proxy.tfstate'}]
+    steps = yaml.safe_dump([s for s in LAB_JOB['steps'] if s not in aws])
+    for forbidden in ('terraform apply', 'terraform init', 'contabo-k3s-setup', 'aws-actions', ' desktop.yml',
+                      'reconcile.sh', 'k3s.orchestration', 'prepare.yml', 'drain', 'aws s3 cp s3://jithendardharmapuri/terraform/contabo'):
         assert forbidden not in steps, forbidden
     runs = '\n'.join(s.get('run', '') for s in LAB_JOB['steps'])
     # Only the linux-lab playbooks, with linux-lab's own inventory.
@@ -1013,35 +1020,59 @@ LAB_PASSWORD = ROOT / 'contabo-k3s/lab-password.sh'
 
 
 def password_step():
-    return next(s for s in LAB_JOB['steps'] if s.get('name') == 'Password (Contabo secret)')
+    return next(s for s in LAB_JOB['steps'] if s.get('name') == 'Passwords (Contabo secrets)')
 
 
-def test_password_step_reads_the_contabo_secret_and_passes_on_only_masked_hashes():
+def test_password_step_reads_the_contabo_secrets_and_passes_on_only_masked_hashes():
     step = password_step()
     names = [s.get('name') for s in LAB_JOB['steps']]
-    assert names.index('Password (Contabo secret)') < names.index('Preflight (read only)')
+    assert names.index('Passwords (Contabo secrets)') < names.index('Preflight (read only)')
     assert step['if'] == ("contains(fromJSON('[\"install\",\"configure\",\"rotate-password\",\"web-install\"]'),"
                           " inputs.action)")
     assert step['env'] == {'CNTB_OAUTH2_CLIENT_ID': '${{ secrets.CONTABO_CLIENT_ID }}',
                            'CNTB_OAUTH2_CLIENT_SECRET': '${{ secrets.CONTABO_CLIENT_SECRET }}',
                            'CNTB_OAUTH2_USER': '${{ secrets.CONTABO_API_USER }}',
                            'CNTB_OAUTH2_PASS': '${{ secrets.CONTABO_API_PASSWORD }}',
-                           'HASH_SECRET_SET': "${{ secrets.DESKTOP_PASSWORD_HASH != '' }}"}
+                           'HASH_SECRET_SET': "${{ secrets.DESKTOP_PASSWORD_HASH != '' }}",
+                           'DESKTOP_SECRET': "${{ vars.LINUX_LAB_DESKTOP_PASSWORD_SECRET || 'linux-lab-desktop' }}",
+                           'UBUNTU_SECRET': "${{ vars.LINUX_LAB_UBUNTU_PASSWORD_SECRET || 'linux-lab-ubuntu' }}"}
     run = step['run']
-    # Only a real rotate-password saves a new password; check mode saves nothing.
-    assert 'if [[ "$ACTION" == rotate-password && "$CHECK_MODE" != true ]]; then mode="rotate"; fi' in run
-    assert 'lab-password.sh new "$pw"), not saved (check mode)' in run
-    # The password, and each hash made from it, is masked before anything else can print it, then deleted.
-    for value in ('$(cat "$pw")', '$(cat "$dir/desktop.hash")', '$(cat "$dir/web.sha256")'):
+    # The owner keeps the passwords: the workflow reads them and never rotates one in Contabo.
+    assert 'lab-password.sh rotate' not in run and 'lab-password.sh get "$1" "$pw"' in run
+    # Only a brand-new machine (install, no old hash, check mode off) gets a password made for it.
+    ensure = run.index('lab-password.sh ensure "$DESKTOP_SECRET"')
+    assert run.rindex('elif [[ "$ACTION" == install && "$HASH_SECRET_SET" != true && "$CHECK_MODE" != true ]]', 0,
+                      ensure) > 0
+    # rotate-password stops before any change when a secret is missing; ubuntu's is read for rotate-password only.
+    flat = re.sub(r'\s+', ' ', run)
+    assert flat.count('does not exist: create it in the Customer Control Panel > Secrets. Nothing was changed." exit 1') == 2
+    assert 'if [[ "$ACTION" == rotate-password ]]; then if read_secret "$UBUNTU_SECRET"' in flat
+    # Each password, and each hash made from it, is masked before anything else can print it, then deleted.
+    for value in ('$(cat "$pw")', '$(cat "$dir/desktop.hash")', '$(cat "$dir/web.sha256")',
+                  '$(cat "$dir/ubuntu.hash")'):
         assert f'echo "::add-mask::{value}"' in run
     assert run.index('::add-mask::$(cat "$pw")') < run.index('openssl passwd -6 -stdin < "$pw"')
     assert 'rm -f "$pw"' in run and 'install -d -m 700 "$dir"' in run
     desktop = next(s for s in LAB_JOB['steps'] if 'linux_desktop_action: $action' in s.get('run', ''))
-    assert 'lab-passwords/desktop.hash' in desktop['run']
+    assert 'lab-passwords/desktop.hash' in desktop['run'] and 'lab-passwords/ubuntu.hash' in desktop['run']
     assert desktop['env']['DESKTOP_PASSWORD_HASH'] == (
         "${{ contains(fromJSON('[\"install\",\"configure\"]'), inputs.action) && secrets.DESKTOP_PASSWORD_HASH || '' }}")
     assert 'lab-passwords/web.sha256' in web_step()['run']
     assert '"$RUNNER_TEMP/lab-passwords"' in LAB_JOB['steps'][-1]['run']
+
+
+def test_lab_proxy_settings_come_from_its_state_masked_and_are_removed():
+    step = next(s for s in LAB_JOB['steps'] if s.get('name') == 'Lab proxy (its Terraform state)')
+    run = step['run']
+    assert 'aws s3 cp --only-show-errors s3://jithendardharmapuri/terraform/lab-us-proxy.tfstate' in run
+    assert 'echo "::add-mask::$value"' in run and '(umask 077; printf' in run and 'rm -f "$dir/state"' in run
+    assert run.index('::add-mask::$value') < run.index("printf '%s' \"$value\"")
+    desktop = next(s for s in LAB_JOB['steps'] if 'linux_desktop_action: $action' in s.get('run', ''))
+    for name in ('LAB_PROXY_SERVER', 'LAB_PROXY_USER', 'LAB_PROXY_PASSWORD'):
+        assert f'export {name}' in desktop['run']
+    assert '"$RUNNER_TEMP/lab-proxy"' in LAB_JOB['steps'][-1]['run']
+    inputs = LAB[True]['workflow_dispatch']['inputs']
+    assert inputs['end_desktop_sessions']['default'] is False
 
 
 def test_lab_password_script_writes_the_value_only_to_a_private_file(tmp_path):
@@ -1072,3 +1103,115 @@ def test_rotate_password_changes_only_the_browser_login_on_the_web_side():
                 if 'password_sha256' in yaml.safe_dump(inner) or 'user-mapping' in yaml.safe_dump(inner):
                     assert inner.get('no_log') is True, inner['name']
     assert 'restart guacamole' in text and 'cloudflared' not in text and 'compose up' not in text
+
+
+# --- linux-lab: administrator, passwords, xrdp 0.10, network, lab proxy (2026-12-17) --------------------------------
+
+LINUX_LAB_VARS = next(p for p in yaml.safe_load((ANSIBLE / 'linux-lab.yml').read_text()) if 'roles' in p)['vars']
+
+
+def test_new_switches_are_off_by_default_and_on_for_linux_lab_only():
+    for switch in ('linux_desktop_user_admin', 'linux_desktop_user_sudo_nopasswd', 'linux_desktop_keep_passwords_on_boot',
+                   'linux_desktop_xrdp_source', 'linux_desktop_network_tuning', 'linux_desktop_proxy',
+                   'linux_desktop_end_sessions_for_xrdp'):
+        assert DEFAULTS[switch] is False, switch
+    for switch in ('linux_desktop_user_admin', 'linux_desktop_keep_passwords_on_boot', 'linux_desktop_xrdp_source',
+                   'linux_desktop_network_tuning', 'linux_desktop_proxy'):
+        assert LINUX_LAB_VARS[switch] is True, switch
+    assert LINUX_LAB_VARS['linux_desktop_user_sudo_nopasswd'] is False  # sudo asks for jithendar's password
+    assert 'sudo' in LINUX_LAB_VARS['linux_desktop_user_admin_groups']
+    # Worker 3's playbook keeps none of them.
+    worker = (ANSIBLE / 'desktop.yml').read_text()
+    for switch in ('linux_desktop_user_admin', 'linux_desktop_xrdp_source', 'linux_desktop_proxy'):
+        assert switch not in worker, switch
+
+
+def test_passwords_never_come_from_the_repository():
+    assert DEFAULTS['linux_desktop_system_user'] == 'ubuntu'
+    assert DEFAULTS['linux_desktop_system_user_password_hash'] == "{{ lookup('ansible.builtin.env', 'UBUNTU_PASSWORD_HASH') }}"
+    for name in ('server', 'user', 'password'):
+        assert DEFAULTS[f'linux_desktop_proxy_{name}'] == f"{{{{ lookup('ansible.builtin.env', 'LAB_PROXY_{name.upper()}') }}}}"
+
+
+def test_xrdp_units_no_longer_tie_sesman_to_xrdp():
+    for unit in ('xrdp.service.j2', 'xrdp-sesman.service.j2'):
+        text = (ROLE / 'templates' / unit).read_text()
+        body = '\n'.join(l for l in text.splitlines() if not l.startswith('#'))
+        assert 'BindsTo' not in body and 'StopWhenUnneeded' not in body, unit
+        assert '/usr/local/sbin/' in body and '/usr/sbin/' in body  # the built and the packaged xrdp
+
+
+def test_sudoers_file_is_checked_by_visudo_and_root_only():
+    users = (ROLE / 'tasks/users.yml').read_text()
+    assert 'validate: /usr/sbin/visudo -cf %s' in users
+    assert "mode: '0440'" in users or 'mode: "0440"' in users or 'mode: 0440' in users
+    sudoers = (ROLE / 'templates/sudoers-admin.j2').read_text()
+    assert "{{ linux_desktop_user }} ALL=(ALL:ALL) {{ 'NOPASSWD: ' if linux_desktop_user_sudo_nopasswd | bool else '' }}ALL" in sudoers
+
+
+def test_ubuntu_password_and_hashes_are_never_logged():
+    users = yaml.safe_load((ROLE / 'tasks/users.yml').read_text())
+
+    def walk(tasks):
+        for t in tasks:
+            yield t
+            for key in ('block', 'rescue', 'always'):
+                yield from walk(t.get(key, []))
+    for t in walk(users):
+        used = {k: v for k, v in t.items() if k not in ('when', 'name', 'block', 'rescue', 'always')}
+        if 'linux_desktop_system_user_password_hash' in yaml.safe_dump(used):
+            assert t.get('no_log') is True or 'block' in t, t.get('name')
+
+
+def test_polkit_stops_asking_for_the_locked_ubuntu_password():
+    rules = (ROLE / 'templates/polkit-rdp.rules.j2').read_text()
+    assert 'org.debian.apt.update-cache' in rules
+
+
+@pytest.mark.parametrize('modules, expected', [
+    (['migrator', 'set_passwords', 'users_groups'], ['migrator', 'users_groups']),
+    (['set-passwords', {'ssh': 'once'}], [{'ssh': 'once'}]),
+    ([['set_passwords', 'always'], 'growpart'], ['growpart']),
+    ([{'name': 'set-passwords', 'frequency': 'always'}, 'growpart'], ['growpart']),
+    (None, []),
+])
+def test_without_module(modules, expected):
+    assert F.without_module(modules, 'set_passwords') == expected
+    assert F.FilterModule().filters()['ld_without_module'] is F.without_module
+
+
+def test_xrdp_release_is_pinned_and_checked():
+    assert re.fullmatch(r'[0-9a-f]{64}', DEFAULTS['linux_desktop_xrdp_sha256'])
+    assert re.fullmatch(r'[0-9a-f]{64}', DEFAULTS['linux_desktop_xorgxrdp_sha256'])
+    assert DEFAULTS['linux_desktop_xrdp_version'].startswith('0.10.')
+    script = (ROLE / 'files/xrdp-build.sh').read_text()
+    assert 'sha256sum -c' in script and '--enable-x264' in script
+    check = yaml.safe_load((ROOT / '.github/workflows/xrdp-build-check.yml').read_text())
+    assert 'gpg' in yaml.safe_dump(check) and check['permissions'] == {'contents': 'read'}
+
+
+def test_xrdp_build_script_refuses_bad_input(tmp_path):
+    import subprocess
+    script = ROLE / 'files/xrdp-build.sh'
+    assert subprocess.run(['bash', '-n', str(script)]).returncode == 0
+    assert subprocess.run(['bash', str(script)], capture_output=True).returncode != 0
+    env = {'PATH': '/usr/bin:/bin', 'XRDP_VERSION': '0.10.7; rm -rf /', 'XRDP_SHA256': 'a' * 64,
+           'XORGXRDP_VERSION': '0.10.5', 'XORGXRDP_SHA256': 'b' * 64}
+    res = subprocess.run(['bash', str(script), 'build', str(tmp_path / 'w'), str(tmp_path / 's')], env=env,
+                         capture_output=True, text=True)
+    assert res.returncode != 0 and 'not a release number' in res.stderr
+
+
+def test_the_upgrade_waits_for_running_sessions():
+    tasks = (ROLE / 'tasks/xrdp-source.yml').read_text()
+    assert 'linux_desktop_end_sessions_for_xrdp' in tasks and 'xrdp_sessions' in tasks
+
+
+def test_proxy_forwarder_listens_on_loopback_and_holds_the_only_copy_of_the_password():
+    conf = (ROLE / 'templates/squid-forwarder.conf.j2').read_text()
+    assert 'http_port 127.0.0.1:' in conf and 'never_direct allow all' in conf and 'cache_peer' in conf
+    proxy = (ROLE / 'tasks/proxy.yml').read_text()
+    assert 'squid -k parse' in proxy and 'mode: "0640"' in proxy and 'no_log: true' in proxy
+    dconf = re.findall(r"host='([^']*)'", proxy)
+    assert set(dconf) <= {'127.0.0.1'}
+    assert 'linux_desktop_proxy_password' not in (ROLE / 'templates/startwm.sh.j2').read_text()

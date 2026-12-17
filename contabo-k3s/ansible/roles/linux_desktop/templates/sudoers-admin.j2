@@ -1,0 +1,3 @@
+# {{ ansible_managed }}: linux_desktop role (linux_desktop_user_admin). Checked with visudo before it is installed.
+# The desktop user is the machine's administrator: every command, as any user.
+{{ linux_desktop_user }} ALL=(ALL:ALL) {{ 'NOPASSWD: ' if linux_desktop_user_sudo_nopasswd | bool else '' }}ALL

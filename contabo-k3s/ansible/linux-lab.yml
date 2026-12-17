@@ -47,6 +47,17 @@
     linux_desktop_rdp_allowlist_proxy: >-
       {{ lookup('ansible.builtin.file', playbook_dir ~ '/../../linux-lab/rdp-allowed-ips.txt')
          | regex_replace('#[^\n]*', '') | trim | length > 0 }}
+    # The owner's choices for linux-lab (2026-12-17): jithendar is the machine's administrator (sudo for every
+    # command, with its password; adm for the logs, docker for Docker without sudo); both passwords from the Contabo
+    # secrets, kept across a new cloud-init instance id; xrdp built with H.264, the network tuned for a desktop used
+    # from far away, and the desktop's websites through the lab proxy (lab-us-proxy/).
+    linux_desktop_user_admin: true
+    linux_desktop_user_admin_groups: [sudo, adm, docker]
+    linux_desktop_user_sudo_nopasswd: false
+    linux_desktop_keep_passwords_on_boot: true
+    linux_desktop_xrdp_source: true
+    linux_desktop_network_tuning: true
+    linux_desktop_proxy: true
   pre_tasks:
     - name: Run on this one host only
       ansible.builtin.assert:

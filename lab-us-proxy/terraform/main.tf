@@ -13,6 +13,8 @@ locals {
   node_ips  = sort(distinct([for node in values(data.terraform_remote_state.cluster.outputs.nodes) : node.ipv4]))
   master_ip = one([for node in values(data.terraform_remote_state.cluster.outputs.nodes) : node.ipv4 if node.role == "server"])
   name      = "lab-us-proxy"
+  # The proxy's clients: the cluster's nodes, and the linux-lab desktop (outside the cluster: not in its state).
+  client_ips = sort(distinct(concat(local.node_ips, var.extra_client_ips)))
 }
 
 # Not every availability domain offers the micro shape: use the first that does.
@@ -64,7 +66,7 @@ resource "oci_core_route_table" "proxy" {
   }
 }
 
-# In: Squid's port from the cluster's nodes only, and the ICMP that path MTU discovery needs. No SSH: the VM is set up
+# In: Squid's port from the cluster's nodes and the linux-lab desktop only, and the ICMP that path MTU discovery needs. No SSH: the VM is set up
 # by cloud-init and replaced, never logged in to. Out: anything (websites, DNS, Ubuntu's updates).
 resource "oci_core_security_list" "proxy" {
   compartment_id = var.tenancy_ocid
@@ -72,11 +74,11 @@ resource "oci_core_security_list" "proxy" {
   display_name   = local.name
 
   dynamic "ingress_security_rules" {
-    for_each = local.node_ips
+    for_each = local.client_ips
     content {
       protocol    = "6"
       source      = "${ingress_security_rules.value}/32"
-      description = "Squid from a cluster node"
+      description = contains(local.node_ips, ingress_security_rules.value) ? "Squid from a cluster node" : "Squid from the linux-lab desktop"
       tcp_options {
         min = 3128
         max = 3128

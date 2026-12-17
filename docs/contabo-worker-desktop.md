@@ -193,6 +193,9 @@ Use the workflow for anything else, so the role's record stays right.
 
 ## Rotating the password
 
+On linux-lab, run `rotate-password` with `check_mode` unticked and read the new password in Contabo (see
+[The linux-lab password](#the-linux-lab-password)). On the worker desktop:
+
 1. Make a new hash and replace `DESKTOP_PASSWORD_HASH`.
 2. Run `rotate-password` with `check_mode` unticked.
 3. GNOME's keyring (saved passwords, Wi-Fi is not used) is still locked with the old password. At the next sign-in
@@ -288,10 +291,31 @@ has a name of its own, `lab-desktop.jithendar.com` (see [Browser access](#browse
    | `LINUX_LAB_SSH_PRIVATE_KEY` | Secret | The whole of `~/.ssh/linux-lab-ansible` (the private key, from `-----BEGIN` to `-----END`). |
    | `LINUX_LAB_SSH_HOST_KEY` | Variable (optional) | linux-lab's SSH host key as `type key`, no address: the output of `cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub` on the VPS (run it in your own SSH session). Set, both linux-lab workflows refuse a host that shows another key; not set, the first key seen is trusted and the run prints a warning. |
 
-   `DESKTOP_PASSWORD_HASH` and `DESKTOP_SSH_PUBLIC_KEY` are the worker desktop's (see
-   [Secrets and variables](#secrets-and-variables)); add them there too if they are not set yet.
+   `DESKTOP_SSH_PUBLIC_KEY` is the worker desktop's (see [Secrets and variables](#secrets-and-variables)); add it
+   there too if it is not set yet. The desktop password needs no secret of yours: see
+   [The linux-lab password](#the-linux-lab-password).
 
 3. Run "Linux Lab - Desktop Management" with `preflight` (read only), then `install` with check mode off.
+
+### The linux-lab password
+
+The workflow makes linux-lab's password itself and keeps it in Contabo: Customer Control Panel > Secrets, the secret
+`linux-lab-desktop` (type password). Read it there. It is one password for the desktop user `jithendar` (RDP and the
+screen lock) and the browser login, so one sign-in in the browser also opens the desktop.
+
+- `rotate-password` (check mode off) makes a new 24-character password, saves it in that secret (it creates the
+  secret the first time, and updates it after), sets it for `jithendar` and, if browser access is installed, for the
+  browser login. Nothing else changes. With check mode on, the new password is not saved anywhere.
+- A first `install` on a fresh VPS creates the secret if it is not there and `DESKTOP_PASSWORD_HASH` is not set.
+- `install`, `configure` and `web-install` read the secret; until it exists they fall back to the old
+  `DESKTOP_PASSWORD_HASH` and `DESKTOP_WEB_PASSWORD_SHA256` secrets. Once `rotate-password` has run, those two can be
+  deleted from GitHub.
+
+The workflow uses the Contabo API secrets of the `contabo-k3s` environment (`CONTABO_CLIENT_ID`,
+`CONTABO_CLIENT_SECRET`, `CONTABO_API_USER`, `CONTABO_API_PASSWORD`) for this. The password exists on the runner only
+in a private temporary file, is masked in the log and deleted before Ansible starts; Ansible gets only its hashes
+(`no_log`). It is never in Git, the log or an artifact. If a `rotate-password` run fails after the secret was updated,
+run it again: each run sets the password it has just saved.
 
 To connect from your Mac, start the tunnel with the desktop key (the one in `DESKTOP_SSH_PUBLIC_KEY`) and leave it
 running; it only allows this one forward, so `-N` is required:
@@ -358,14 +382,9 @@ One-time setup, in the Cloudflare dashboard and GitHub (only the account owner c
    `127.0.0.1:8080`. Write `127.0.0.1`, not `localhost`: Guacamole listens on 127.0.0.1 only, and cloudflared can
    read `localhost` as `::1`, which gives a 502 Bad Gateway after the Access sign-in. Cloudflare creates the DNS
    record. Leave the `linux-lab` A record as it is: it is SSH's.
-4. **Browser password**: the Guacamole login is user `jithendar` and a password whose SHA-256 is the secret
-   `DESKTOP_WEB_PASSWORD_SHA256`. Use the desktop password, and one sign-in opens the desktop too (Guacamole passes
-   it on to xrdp). The password itself is never stored, only its hash:
-
-   ```bash
-   read -rs p && printf %s "$p" | shasum -a 256 | cut -d' ' -f1 \
-     | gh secret set DESKTOP_WEB_PASSWORD_SHA256 --env contabo-k3s --repo mrjithendar/k8s-deployments; unset p
-   ```
+4. **Browser password**: the Guacamole login is user `jithendar` and the desktop password, from the Contabo secret
+   `linux-lab-desktop` (see [The linux-lab password](#the-linux-lab-password)); one sign-in opens the desktop too
+   (Guacamole passes it on to xrdp). Run `rotate-password` once first if that secret does not exist yet.
 
 5. Run "Linux Lab - Desktop Management" with `web-install`, check mode on, then again with check mode off. The run
    installs Docker (`docker.io`, `docker-compose-v2`, recorded for removal), pulls the pinned images and starts them,
@@ -375,7 +394,7 @@ Then open `https://lab-desktop.jithendar.com`: Cloudflare asks for your email an
 `jithendar` and the password, and the desktop opens in the tab. `web-status` reruns the checks read only;
 `web-remove` (with `confirm_uninstall` set to `web-remove linux-lab`) stops the containers and purges only what
 `web-install` installed. The tunnel, the Access app and the DNS record stay in Cloudflare until you delete them. To
-change the browser password, set a new `DESKTOP_WEB_PASSWORD_SHA256` and run `web-install` again.
+change the password, run `rotate-password`.
 
 The browser connection is set up for a long link: 16-bit colour, no sound and none of the visual extras (wallpaper,
 font smoothing, window contents while dragging). Each screen change still goes through Cloudflare to the VPS and

@@ -19,8 +19,8 @@
       - linux_desktop_password_hash | length > 0
       - linux_desktop_password_hash is match('^\$(y|gy|7|2b|6)\$[^:\s]+$')
     fail_msg: >-
-      DESKTOP_PASSWORD_HASH is missing or not a crypt(3) hash ($y$, $6$...): make one with
-      `mkpasswd -m yescrypt` and store it as a secret of the workflow's GitHub environment.
+      The password hash is missing or not a crypt(3) hash ($y$, $6$...). On linux-lab the workflow makes it from the
+      Contabo secret linux-lab-desktop; elsewhere set secret DESKTOP_PASSWORD_HASH (openssl passwd -6).
     quiet: true
   when: linux_desktop_set_password | bool
   no_log: true

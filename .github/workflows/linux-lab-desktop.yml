@@ -8,6 +8,11 @@ name: Linux Lab - Desktop Management
 # Actions: preflight (read only, the default) | install | configure | status (read only) | verify | restart-rdp |
 # rotate-password | uninstall (needs confirm_uninstall = "uninstall linux-lab"). check_mode (on by default) runs the
 # playbook with --check: nothing on the machine changes.
+# Password: the workflow makes it and keeps it in Contabo's secrets management (Customer Control Panel > Secrets),
+# secret "linux-lab-desktop" of type password. One password for the desktop user and the browser login (Guacamole
+# passes it on to the desktop). rotate-password makes a new one, saves it there before the machine changes, then sets
+# it for both; install makes the first one on a new machine. contabo-k3s/lab-password.sh does it; no password or hash
+# reaches a log.
 # Browser access (contabo-k3s/ansible/linux-lab-web.yml, role linux_lab_web): web-install | web-status (read only) |
 # web-remove (needs confirm_uninstall = "web-remove linux-lab"). Guacamole and cloudflared on loopback, reached only
 # through a Cloudflare Tunnel with Cloudflare Access in front; no port opens on the VPS.
@@ -24,10 +29,12 @@ name: Linux Lab - Desktop Management
 #     authorized_keys on the VPS. Not the cluster's SSH_PRIVATE_KEY, which this workflow never reads.
 #   LINUX_LAB_HOST (secret): linux-lab.jithendar.com (a grey-cloud A record) or the VPS's public address. A secret so
 #     that GitHub masks it. moks-cms connects to the same value (Secret linux-lab-ssh, key host).
-#   DESKTOP_PASSWORD_HASH (secret): the desktop user's password as a crypt(3) hash (mkpasswd -m yescrypt).
+#   CONTABO_CLIENT_ID, CONTABO_CLIENT_SECRET, CONTABO_API_USER, CONTABO_API_PASSWORD (secrets): the Contabo API, for
+#     the password secret only (install, configure, rotate-password, web-install).
+#   DESKTOP_PASSWORD_HASH and DESKTOP_WEB_PASSWORD_SHA256 (secrets, optional): only read while the Contabo secret
+#     linux-lab-desktop does not exist yet (install and configure; web-install).
 #   DESKTOP_SSH_PUBLIC_KEY (variable): the public key that may open the SSH tunnel to RDP as the desktop user.
 #   LINUX_LAB_TUNNEL_TOKEN (secret, web-install only): the token of the Cloudflare Tunnel "linux-lab".
-#   DESKTOP_WEB_PASSWORD_SHA256 (secret, web-install only): SHA-256 (hex) of the browser login password.
 #   MOKS_LAB_SSH_PUBLIC_KEY (variable) and MOKS_LAB_ALLOWED_FROM (secret: the k3s nodes' public addresses, comma
 #     separated), moks-lab-install only.
 #   LINUX_LAB_RDP_ALLOWED_FROM (secret, so that GitHub masks it): the IPv4 addresses or networks (at most /16) that
@@ -193,6 +200,52 @@ jobs:
             2>&1 | sed -u -E "$REDACT"
           ansible-playbook -i inventory/linux-lab.yml linux-lab.yml --limit "$TARGET" --list-hosts 2>&1 | sed -u -E "$REDACT"
 
+      # The password, from Contabo's secrets management (contabo-k3s/lab-password.sh, secret linux-lab-desktop). The
+      # value is masked the moment it exists and turned into what the machine needs (a crypt(3) hash for the desktop
+      # user, SHA-256 for the browser login) in 0600 files under RUNNER_TEMP; the value itself is deleted at once. A new
+      # password is saved in Contabo before the machine changes, so the secret always holds the newest one. Check mode
+      # saves nothing.
+      - name: Password (Contabo secret)
+        if: contains(fromJSON('["install","configure","rotate-password","web-install"]'), inputs.action)
+        env:
+          CNTB_OAUTH2_CLIENT_ID: ${{ secrets.CONTABO_CLIENT_ID }}
+          CNTB_OAUTH2_CLIENT_SECRET: ${{ secrets.CONTABO_CLIENT_SECRET }}
+          CNTB_OAUTH2_USER: ${{ secrets.CONTABO_API_USER }}
+          CNTB_OAUTH2_PASS: ${{ secrets.CONTABO_API_PASSWORD }}
+          HASH_SECRET_SET: ${{ secrets.DESKTOP_PASSWORD_HASH != '' }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/lab-passwords" name=linux-lab-desktop
+          install -d -m 700 "$dir"
+          pw="$dir/value"
+          mode="get"
+          if [[ "$ACTION" == rotate-password && "$CHECK_MODE" != true ]]; then mode="rotate"; fi
+          set +e
+          result="$(bash contabo-k3s/lab-password.sh "$mode" "$name" "$pw")"; status=$?
+          set -e
+          if [[ $status -ne 0 && $status -ne 3 ]]; then
+            echo "::error::Could not read or save the Contabo secret $name (Contabo API secrets CONTABO_*). Nothing was changed."
+            exit 1
+          fi
+          if [[ "$CHECK_MODE" == true && ( "$ACTION" == rotate-password || $status -eq 3 ) ]]; then
+            result="$(bash contabo-k3s/lab-password.sh new "$pw"), not saved (check mode)"
+          elif [[ $status -eq 3 && "$ACTION" == rotate-password ]]; then
+            exit 1  # rotate never answers "missing"
+          elif [[ $status -eq 3 && "$ACTION" == install && "$HASH_SECRET_SET" != true ]]; then
+            result="$(bash contabo-k3s/lab-password.sh ensure "$name" "$pw")"  # a new machine: its first password
+          elif [[ $status -eq 3 ]]; then
+            # The old hash secrets stay in use, and the password with them, until rotate-password.
+            echo "Contabo secret $name: not there yet; rotate-password makes it." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "::add-mask::$(cat "$pw")"
+          (umask 077; openssl passwd -6 -stdin < "$pw" > "$dir/desktop.hash")
+          echo "::add-mask::$(cat "$dir/desktop.hash")"
+          (umask 077; printf '%s' "$(sha256sum < "$pw" | cut -d' ' -f1)" > "$dir/web.sha256")
+          echo "::add-mask::$(cat "$dir/web.sha256")"
+          rm -f "$pw"
+          echo "Contabo secret $name (type password): $result." | tee -a "$GITHUB_STEP_SUMMARY"
+
       # Reports are written beside the checkout and read by the summary step; they hold no addresses.
       - name: Preflight (read only)
         if: inputs.action == 'preflight' || inputs.action == 'install'
@@ -212,10 +265,14 @@ jobs:
         env:
           LINUX_LAB_HOST: ${{ secrets.LINUX_LAB_HOST }}
           LINUX_LAB_RDP_ALLOWED_FROM: ${{ secrets.LINUX_LAB_RDP_ALLOWED_FROM }}
-          DESKTOP_PASSWORD_HASH: ${{ contains(fromJSON('["install","configure","rotate-password"]'), inputs.action) && secrets.DESKTOP_PASSWORD_HASH || '' }}
+          DESKTOP_PASSWORD_HASH: ${{ contains(fromJSON('["install","configure"]'), inputs.action) && secrets.DESKTOP_PASSWORD_HASH || '' }}
           DESKTOP_SSH_PUBLIC_KEY: ${{ vars.DESKTOP_SSH_PUBLIC_KEY }}
         run: |
           set -euo pipefail
+          # The password from the Contabo secret, when the step before made one.
+          if [[ -s "$RUNNER_TEMP/lab-passwords/desktop.hash" ]]; then
+            DESKTOP_PASSWORD_HASH="$(< "$RUNNER_TEMP/lab-passwords/desktop.hash")"; export DESKTOP_PASSWORD_HASH
+          fi
           extra="$(jq -cn --arg action "$ACTION" --arg confirm "$CONFIRM_UNINSTALL" --argjson dev "$DEV_TOOLS" \
             '{linux_desktop_action: $action, linux_desktop_install_developer_tools: $dev,
               linux_desktop_confirm_uninstall: $confirm}')"
@@ -223,9 +280,11 @@ jobs:
           if [[ "$CHECK_MODE" == true ]]; then args+=(--check --diff); fi
           ansible-playbook "${args[@]}" 2>&1 | sed -u -E "$REDACT"
 
-      # Browser access. The two web secrets reach this step only for web-install, and only through its environment.
+      # Browser access. The tunnel token reaches this step only for web-install. The login's SHA-256 comes from the
+      # password step (Contabo secret linux-lab-desktop), or else from DESKTOP_WEB_PASSWORD_SHA256. rotate-password runs
+      # it too (web-password): the browser login takes the new password, if browser access is installed.
       - name: ${{ inputs.action }} (browser access)${{ inputs.check_mode && ' (check mode)' || '' }}
-        if: startsWith(inputs.action, 'web-')
+        if: startsWith(inputs.action, 'web-') || inputs.action == 'rotate-password'
         working-directory: contabo-k3s/ansible
         env:
           LINUX_LAB_HOST: ${{ secrets.LINUX_LAB_HOST }}
@@ -233,7 +292,12 @@ jobs:
           DESKTOP_WEB_PASSWORD_SHA256: ${{ inputs.action == 'web-install' && secrets.DESKTOP_WEB_PASSWORD_SHA256 || '' }}
         run: |
           set -euo pipefail
-          extra="$(jq -cn --arg action "$ACTION" --arg confirm "$CONFIRM_UNINSTALL" \
+          action="$ACTION"
+          [[ "$action" == rotate-password ]] && action=web-password  # only the login's password, nothing else
+          if [[ -s "$RUNNER_TEMP/lab-passwords/web.sha256" ]]; then
+            DESKTOP_WEB_PASSWORD_SHA256="$(< "$RUNNER_TEMP/lab-passwords/web.sha256")"; export DESKTOP_WEB_PASSWORD_SHA256
+          fi
+          extra="$(jq -cn --arg action "$action" --arg confirm "$CONFIRM_UNINSTALL" \
             '{linux_lab_web_action: $action, linux_lab_web_confirm_remove: $confirm}')"
           args=(-i inventory/linux-lab.yml linux-lab-web.yml --limit "$TARGET" -e "$extra")
           if [[ "$CHECK_MODE" == true ]]; then args+=(--check --diff); fi
@@ -296,4 +360,4 @@ jobs:
 
       - name: Remove the key and the reports
         if: always()
-        run: rm -rf ~/.ssh/linux-lab "$DESKTOP_REPORT_DIR"
+        run: rm -rf ~/.ssh/linux-lab "$DESKTOP_REPORT_DIR" "$RUNNER_TEMP/lab-passwords"

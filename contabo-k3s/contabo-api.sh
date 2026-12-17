@@ -41,3 +41,11 @@ contabo_post() {
   curl -fsS -X POST "${CNTB_API:-https://api.contabo.com}$path" -H 'Content-Type: application/json' --data '{}' \
     -H @<(printf 'Authorization: Bearer %s\nx-request-id: %s\n' "$token" "$(uuidgen)")
 }
+
+# contabo_send <token> <method> <path>: a request with a JSON body read from stdin (so a secret's value is never on a
+# command line); prints the JSON answer.
+contabo_send() {
+  local token="$1" method="$2" path="$3"
+  curl -fsS -X "$method" "${CNTB_API:-https://api.contabo.com}$path" -H 'Content-Type: application/json' --data @- \
+    -H @<(printf 'Authorization: Bearer %s\nx-request-id: %s\n' "$token" "$(uuidgen)")
+}

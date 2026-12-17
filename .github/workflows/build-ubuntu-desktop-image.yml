@@ -69,10 +69,27 @@ jobs:
           echo "image=$repo:$want" >> "$GITHUB_OUTPUT"
           echo "### Ubuntu desktop image: \`$repo:$want\`" >> "$GITHUB_STEP_SUMMARY"
 
+      # Signed-in pulls of the base images: anonymous pulls from ghcr.io share a rate limit with every other runner and
+      # failed the build on master with "429 Too Many Requests". A 429 is retried; any other failure is not.
       - name: Build
         env:
           IMAGE: ${{ steps.tag.outputs.image }}
-        run: docker build --pull --platform linux/amd64 -t "$IMAGE" deploy/minikube/ubuntu-desktop/image
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for try in 1 2 3; do
+            if docker build --pull --platform linux/amd64 -t "$IMAGE" deploy/minikube/ubuntu-desktop/image 2>&1 \
+                | tee "$RUNNER_TEMP/build.log"; then
+              docker logout ghcr.io
+              exit 0
+            fi
+            grep -q '429 Too Many Requests' "$RUNNER_TEMP/build.log" || break
+            echo "::warning::ghcr.io rate-limited a pull (try $try of 3); retrying in 60 seconds"
+            sleep 60
+          done
+          docker logout ghcr.io
+          exit 1
 
       # The image as the chart runs it, with a real RDP client: login, apps, reconnect, persistence, password
       # rotation and the limits (deploy/minikube/ubuntu-desktop/tests/image-test.sh says what each check proves).

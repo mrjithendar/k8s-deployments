@@ -61,6 +61,8 @@ COPY xfwm4.xml /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml
 # no sound, drive or printer redirection. Sessions are kept when the client disconnects, with no time limit, and a
 # client reconnects to the same session whatever its window size (Policy=UB: one session per user and colour depth;
 # max_bpp keeps every client at 24). The clipboard channel is switched at start (DESKTOP_CLIPBOARD).
+# xrdp keeps its own ports: 3389 in [Globals], and -1 for the Xorg session, so xrdp asks sesman for the session's
+# X server (a port of 3389 there would make xrdp connect to itself).
 RUN set -eux; \
     ini=/etc/xrdp/xrdp.ini; ses=/etc/xrdp/sesman.ini; \
     sed -i -E \
@@ -68,7 +70,6 @@ RUN set -eux; \
       -e 's|^certificate=.*|certificate=/var/lib/desktop/tls/cert.pem|' \
       -e 's|^key_file=.*|key_file=/var/lib/desktop/tls/key.pem|' \
       -e 's|^ssl_protocols=.*|ssl_protocols=TLSv1.2, TLSv1.3|' \
-      -e 's|^port=.*|port=3389|' \
       -e 's|^max_bpp=.*|max_bpp=24|' \
       -e 's|^bitmap_cache=.*|bitmap_cache=true|' \
       -e 's|^bitmap_compression=.*|bitmap_compression=true|' \
@@ -81,6 +82,8 @@ RUN set -eux; \
                 'key_file=/var/lib/desktop/tls/key.pem' 'max_bpp=24' 'rdpdr=false' 'rdpsnd=false' 'cliprdr=true'; do \
       grep -qx "$line" "$ini"; \
     done; \
+    test "$(awk -F= '/^\[/ {section = $0} $1 == "port" {print section "=" $2}' "$ini" | grep -E '^\[(Globals|Xorg)\]=')" \
+      = "$(printf '[Globals]=3389\n[Xorg]=-1')"; \
     sed -i -E \
       -e 's|^AllowRootLogin=.*|AllowRootLogin=false|' \
       -e 's|^Policy=.*|Policy=UB|' \

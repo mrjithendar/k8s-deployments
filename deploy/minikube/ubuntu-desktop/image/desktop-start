@@ -21,6 +21,13 @@ id -u "$user" >/dev/null 2>&1 || { echo "No user $user in the image." >&2; exit 
 [[ -s "$password_file" ]] || { echo "No password: Secret key \"password\" is missing or empty ($password_file)." >&2; exit 1; }
 
 home="/home/$user"
+# /home is the volume's own folder, which Kubernetes or a test may make 0700 or give to someone else: then the user
+# cannot reach its home, and no session starts. Only /home itself is set, never what is in it.
+if [[ "$(stat -c %U:%G:%a /home)" != root:root:755 ]]; then
+  chown root:root /home
+  chmod 0755 /home
+  echo "Set /home to root:root 0755."
+fi
 if [[ ! -d "$home" ]]; then
   cp -rT /etc/skel "$home"
   chown -R "$user:$user" "$home"

@@ -6,7 +6,7 @@
 # chart refuses to render until it is set, so nothing runs an image that was never checked.
 image:
   repository: ghcr.io/mrjithendar/ubuntu-desktop
-  tag: noble-c942d5447123
+  tag: noble-c3b496eb3be6
   digest: ""
 
 # The node it runs on: the GUI label (worker-4: node_labels in contabo-k3s/terraform/nodes.auto.tfvars) and that node's

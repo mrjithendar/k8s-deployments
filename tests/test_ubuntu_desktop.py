@@ -211,5 +211,6 @@ def test_refuses_to_render_without_the_owners_numbers_or_a_digest():
     ):
         r = helm('-f', str(FIXTURE), *args)
         assert r.returncode != 0 and words in r.stderr, (args, r.stderr)
+    # The chart's own values carry the digest once the digest PR has set it, but never the owner's numbers.
     r = helm()
-    assert r.returncode != 0 and 'image.digest' in r.stderr
+    assert r.returncode != 0 and 'resources.requests.cpu' in r.stderr

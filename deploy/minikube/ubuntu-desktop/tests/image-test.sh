@@ -36,15 +36,19 @@ check() { local what="$1"; shift; if "$@"; then pass "$what"; else fail "$what";
 in_desktop() { docker exec desktop bash -c "$1"; }
 as_user() { docker exec -u desktop -e HOME=/home/desktop -w /home/desktop desktop bash -lc "$1"; }
 
+# A random password of letters and digits. The caller masks it in the job log: whatever this function prints becomes the
+# password, so the ::add-mask:: line must not come from here (it once made the password two lines long, and every
+# login failed).
 new_password() {
   local pw
   pw="$(openssl rand -base64 18 | tr -d '\n/+=')"
-  echo "::add-mask::$pw"
-  echo "$pw"
+  [[ "$pw" =~ ^[A-Za-z0-9]{16,}$ ]] || { echo "::error::could not make a test password" >&2; return 1; }
+  printf '%s' "$pw"
 }
 
 install -d -m 0700 "$work/secret" "$work/home" "$work/system"
 password1="$(new_password)"
+echo "::add-mask::$password1"
 (umask 077; printf '%s' "$password1" > "$work/secret/password")
 
 running() { [[ "$(docker inspect -f '{{.State.Running}}' desktop 2>/dev/null)" == true ]]; }
@@ -180,6 +184,7 @@ check "a shortcut the user deleted stays deleted" as_user '! test -e ~/Desktop/f
 
 # Rotation: a new password in the file, a restart (as rotate-password does); the old one no longer logs in.
 password2="$(new_password)"
+echo "::add-mask::$password2"
 (umask 077; printf '%s' "$password2" > "$work/secret/password")
 docker restart desktop >/dev/null
 ready

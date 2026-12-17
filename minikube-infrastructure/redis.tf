@@ -162,10 +162,12 @@ resource "helm_release" "redis" {
   ]
 
   # The chart's HAProxy closes a connection after 30 s without traffic, which would cut idle Pub/Sub subscribers and
-  # blocking reads (BRPOP queues). The post-renderer adds "timeout tunnel 1h" (Envoy's own TCP idle timeout) and
-  # fails if the chart's HAProxy config no longer has the line it expects.
+  # blocking reads (BRPOP queues): the post-renderer adds "timeout tunnel 1h" (Envoy's own TCP idle timeout). The
+  # chart's init container only appends to valkey.conf on an emptyDir that survives a sandbox restart, so a k3s restart
+  # duplicated the ACL users and Valkey refused to start: the post-renderer truncates the file first. It fails if the
+  # rendered chart no longer has either line it expects.
   postrender = {
-    binary_path = "${path.module}/../deploy/minikube/redis/postrender-haproxy.sh"
+    binary_path = "${path.module}/../deploy/minikube/redis/postrender.sh"
   }
 
   wait    = true

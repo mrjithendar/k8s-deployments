@@ -1,4 +1,5 @@
-# Values for istio-release istiod 1.30.7 (minikube-infrastructure/istio.tf). Same mesh settings as EKS
+# Values for Istio's istiod chart 1.30.7 (deploy/minikube/istio/charts/istiod, minikube-infrastructure/istio.tf).
+# Same mesh settings as EKS
 # (tools repository: deploy/eks/helm-values/istiod.yaml). Two replicas on different nodes, with the chart's
 # PodDisruptionBudget (rendered for replicaCount > 1): the injection webhook fails closed, so with istiod down no pod in
 # an injected namespace could start, and sidecars could not renew certificates.
@@ -30,6 +31,9 @@ sidecarInjectorWebhook:
     - matchExpressions:
         - {key: app.kubernetes.io/name, operator: In, values: [practice-sandbox]}
 global:
+  # Images from Docker Hub: registry.istio.io/release, the chart's default, refuses anonymous pulls (2026-12-17).
+  # istiod's own image, and the proxy it injects into every meshed pod and the ingress gateway.
+  hub: docker.io/istio
   proxy:
     resources:
       requests:

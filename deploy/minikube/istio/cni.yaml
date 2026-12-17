@@ -1,6 +1,10 @@
-# Values for istio-release cni 1.30.7 (minikube-infrastructure/istio.tf) on mk4, the k3s cluster on Hetzner Cloud.
+# Values for Istio's cni chart 1.30.7 (deploy/minikube/istio/charts/cni, minikube-infrastructure/istio.tf) on mk4,
+# the k3s cluster on Hetzner Cloud.
 # k3s keeps its CNI config and plugins under /var/lib/rancher/k3s, not /etc/cni/net.d and /opt/cni/bin (the chart
 # defaults, which matched minikube). Wrong paths leave the agent running while meshed pods get no traffic redirection.
 cni:
   cniConfDir: /var/lib/rancher/k3s/agent/etc/cni/net.d
   cniBinDir: /var/lib/rancher/k3s/data/cni
+# Images from Docker Hub: registry.istio.io/release, the chart's default, refuses anonymous pulls (2026-12-17).
+global:
+  hub: docker.io/istio

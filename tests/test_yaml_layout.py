@@ -7,7 +7,7 @@ import yaml
 
 ROOT=Path(__file__).resolve().parents[1]
 # Upstream charts copied unchanged (no Helm repository to pull them from): their own layout, not this repository's.
-VENDORED=(ROOT/'deploy/minikube/storage/local-path-provisioner',)
+VENDORED=(ROOT/'deploy/minikube/storage/local-path-provisioner',ROOT/'deploy/minikube/istio/charts')
 
 
 def active_yaml():

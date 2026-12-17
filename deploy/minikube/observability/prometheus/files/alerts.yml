@@ -709,6 +709,29 @@ groups:
       annotations:
         summary: 'Ask the Blog: more than 20% of answers fail (kill switch: ASK_BLOG_ENABLED=false)'
         runbook_url: https://github.com/moks-tech/moks-cms/blob/master/docs/seo/RAG.md#operations
+    - alert: SeoFlowNeedsReconciliation
+      expr: max(seo_flow_needs_reconciliation{job="seo-agent"}) > 0
+      for: 15m
+      labels:
+        severity: warning
+      annotations:
+        summary: '{{ $value }} flow stage(s) have an external effect that could not be confirmed: check it and resolve it in the run''s Reconcile action'
+        runbook_url: https://github.com/moks-tech/moks-cms/blob/master/docs/seo/decisions/D-411-flow-recovery-and-stage-replay.md#runbook
+    - alert: SeoLlmCircuitOpen
+      expr: max by (provider) (seo_llm_circuit_open{job="seo-agent"}) == 1
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: The LLM circuit for {{ $labels.provider }} has been open for 10 minutes (provider failing or throttling)
+        runbook_url: https://github.com/moks-tech/moks-cms/blob/master/docs/seo/decisions/D-411-flow-recovery-and-stage-replay.md#runbook
+    - alert: SeoFlowRetryBudgetExhausted
+      expr: sum(increase(seo_flow_retry_budget_exhausted_total{job="seo-agent"}[1h])) >= 3
+      labels:
+        severity: warning
+      annotations:
+        summary: '{{ $value }} runs used up their LLM retry budget in the last hour'
+        runbook_url: https://github.com/moks-tech/moks-cms/blob/master/docs/seo/decisions/D-411-flow-recovery-and-stage-replay.md#runbook
   - name: jithendar-com-seo-ml
     rules:
     - alert: SeoMlFlowFailing

@@ -399,8 +399,11 @@ jobs:
           [[ -n "$CERT_MANAGER_CLOUDFLARE_TOKEN$CLOUDFLARE_API_TOKEN" ]] || missing+=(CERT_MANAGER_CLOUDFLARE_TOKEN)
           [[ ${#missing[@]} -eq 0 ]] || { echo "::error::Not set in environment contabo-k3s: ${missing[*]} (TF_VAR_github_runners_app_*: secrets RUNNERS_GITHUB_APP_ID, RUNNERS_GITHUB_APP_INSTALLATION_ID, RUNNERS_GITHUB_APP_PRIVATE_KEY, the same values as in environment mk4)"; exit 1; }
           [[ -n "$CERT_MANAGER_CLOUDFLARE_TOKEN" ]] || echo "::warning::CERT_MANAGER_CLOUDFLARE_TOKEN is not set: cert-manager gets CLOUDFLARE_API_TOKEN, which can do more than DNS-01 needs (Zone DNS Edit and Zone Read)"
-          # /postgres and /redis allow the addresses that may reach the Kubernetes API.
-          cidrs="$(jq -cn --arg v "$ADMIN_CIDRS" '$v | gsub("\\s"; "") | split(",") | map(select(length > 0))')"
+          # /postgres and /redis allow the addresses that may reach the Kubernetes API. contabo-k3s/admin-cidrs.py reads
+          # the secret as a person writes it (commas or spaces; a bare address gets /32 or /128, which Terraform's
+          # "Each entry must be a CIDR" needs) and stops here, naming the entry's position, when one is not an address.
+          if ! cidrs="$(python3 -I contabo-k3s/admin-cidrs.py)"; then echo "$cidrs"; exit 1; fi
+          while IFS= read -r entry; do echo "::add-mask::$entry"; done < <(jq -r '.[]' <<<"$cidrs")
           {
             echo "TF_VAR_postgres_allowed_ips=$cidrs"
             echo "TF_VAR_redis_allowed_ips=$cidrs"

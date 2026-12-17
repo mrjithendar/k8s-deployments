@@ -23,8 +23,10 @@ pids=()
 failures=0
 cleanup() {
   pkill -f "xfreerdp.*:$port" 2>/dev/null || true
+  if docker inspect desktop >/dev/null 2>&1 && ! running; then report_stopped; fi
   docker rm -f desktop >/dev/null 2>&1 || true
-  rm -rf "$work"
+  # The container writes the home and the certificate as its own users, so the runner's user cannot remove them.
+  rm -rf "$work" 2>/dev/null || sudo rm -rf "$work"
 }
 trap cleanup EXIT
 
@@ -45,6 +47,26 @@ install -d -m 0700 "$work/secret" "$work/home" "$work/system"
 password1="$(new_password)"
 (umask 077; printf '%s' "$password1" > "$work/secret/password")
 
+running() { [[ "$(docker inspect -f '{{.State.Running}}' desktop 2>/dev/null)" == true ]]; }
+# Why the container stopped: its exit code, its own log and xrdp's logs (docker cp reads a stopped container).
+report_stopped() {
+  docker inspect -f 'The container stopped: exit code {{.State.ExitCode}}, OOM killed {{.State.OOMKilled}}, error "{{.State.Error}}"' desktop || true
+  echo "--- container log"; docker logs desktop 2>&1 || true
+  for log in /var/log/xrdp-sesman.log /var/log/xrdp.log; do
+    echo "--- $log"; docker cp "desktop:$log" - 2>/dev/null | tar -xO 2>/dev/null | tail -n 40 || true
+  done
+}
+# Ready when xrdp itself listens on 3389 inside the container. The published port alone proves nothing: Docker's proxy
+# accepts connections on it whether or not anything listens behind it.
+ready() {
+  for _ in $(seq 60); do
+    if ! running; then echo "::error::The container stopped while starting"; report_stopped; exit 1; fi
+    if in_desktop 'ss -Hltn "sport = :3389" | grep -q .' 2>/dev/null; then return 0; fi
+    sleep 2
+  done
+  docker logs desktop
+  echo "::error::Nothing listens on 3389"; exit 1
+}
 start() {
   docker run -d --name desktop --platform linux/amd64 \
     --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add SETUID --cap-add SETGID \
@@ -52,12 +74,7 @@ start() {
     --cpus 2 --memory 4g --shm-size 512m -e DESKTOP_CLIPBOARD=true \
     -v "$work/secret:/run/secrets/desktop:ro" -v "$work/home:/home" -v "$work/system:/var/lib/desktop" \
     -p "127.0.0.1:$port:3389" "$image" >/dev/null
-  for _ in $(seq 60); do
-    if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then return 0; fi
-    sleep 2
-  done
-  docker logs desktop
-  echo "::error::Nothing listens on 3389"; exit 1
+  ready
 }
 
 # The server's answer to RDP's negotiation request for protocol byte $1 (octal escape): "2 1" TLS selected, "3 x" refused.
@@ -165,7 +182,7 @@ check "a shortcut the user deleted stays deleted" as_user '! test -e ~/Desktop/f
 password2="$(new_password)"
 (umask 077; printf '%s' "$password2" > "$work/secret/password")
 docker restart desktop >/dev/null
-sleep 10
+ready
 connect "$password1" 1280x800
 sleep 20
 check "the old password is refused after rotation" test "$(sessions)" = 0

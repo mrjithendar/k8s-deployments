@@ -10,3 +10,4 @@
 # This repository is public, so every address here is public too.
 
 122.177.247.138   # Jithendar, Mac (last applied on 2026-12-16)
+167.103.27.33     # Jithendar (added on 2026-12-17)

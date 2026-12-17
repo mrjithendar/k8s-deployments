@@ -38,6 +38,8 @@
           Terraform manages. Stopping before anything runs.
         quiet: true
 
+    # A read-only action still looks at linux-lab before the first cluster apply that finds it: the report then lists
+    # it as a blocker. Every action that changes something stops here instead.
     - name: Terraform knows the lab worker by this name
       ansible.builtin.assert:
         that: hostvars[groups['server'][0]].lab_worker_node_name | default('') == lab_node
@@ -45,6 +47,7 @@
           Terraform's state has no lab worker named {{ lab_node }} (lab_worker in terraform/nodes.auto.tfvars, then a
           cluster apply). Nothing was changed.
         quiet: true
+      when: lab_action not in lab_read_only_actions
 
     - name: The confirm input, for an action that changes linux-lab or takes its work away
       ansible.builtin.assert:
@@ -280,6 +283,8 @@
         lab_blockers: >-
           {{ ([] if ansible_distribution | default('') == 'Ubuntu' and ansible_distribution_version | default('') == '24.04'
               else ['not Ubuntu 24.04'])
+             + ([] if hostvars[lab_server].lab_worker_node_name | default('') == lab_node
+                else ["Terraform's state does not know linux-lab yet (a cluster apply with lab_worker set)"])
              + ([] if lab_private_ip | length > 0
                 else ['no private address from Terraform yet (lab_worker.private_network, then a cluster apply)'])
              + (['the private network card has no address yet (action network)']

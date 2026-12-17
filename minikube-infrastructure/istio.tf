@@ -54,7 +54,20 @@ resource "helm_release" "istio_ingressgateway" {
   namespace        = "istio-ingress"
   create_namespace = true
   chart            = "${local.minikube}/istio/charts/gateway"
-  values           = [for f in var.ingressgateway_values_files : file("${local.minikube}/istio/${f}")]
+  values = concat(
+    [for f in var.ingressgateway_values_files : file("${local.minikube}/istio/${f}")],
+    # The gateway's proxy image is written into each pod by istiod's injection webhook when the pod is created, so a
+    # change to istiod's values or version (its hub, 2026-12-17) never reaches running gateway pods: they kept
+    # registry.istio.io/release, and once a node had to pull that image again the site went down (ImagePullBackOff).
+    # This annotation changes with istiod's values and chart, so the gateway rolls, one pod at a time, after istiod.
+    # Maps merge, so the chart's own podAnnotations (Prometheus) stay.
+    [yamlencode({ podAnnotations = {
+      "checksum/istiod" = sha1(join("\n", [
+        filesha1("${local.minikube}/istio/istiod.yaml"),
+        filesha1("${local.minikube}/istio/charts/istiod/Chart.yaml"),
+      ]))
+    } })],
+  )
 
   wait    = true
   timeout = var.helm_timeout

@@ -16,7 +16,7 @@ and administration). Follow-ups that are not in this chart yet are recorded ther
 | Image, built, tested and scanned in CI, pushed to `ghcr.io/mrjithendar/ubuntu-desktop` | `deploy/minikube/ubuntu-desktop/image`, `.github/workflows/build-ubuntu-desktop-image.yml` |
 | Image tests (FreeRDP under Xvfb) | `deploy/minikube/ubuntu-desktop/tests/image-test.sh` |
 | Release, namespace, sizes, node, allow-list | `minikube-infrastructure/ubuntu-desktop.tf`, `var.ubuntu_desktop` in `minikube-infrastructure/vars/contabo-k3s.tfvars` |
-| Who may connect directly | GitHub secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` (environment `contabo-k3s`), else the IPv4 entries of `ADMIN_CIDRS`; never in Git |
+| Who may connect directly | `"rdp"` in `contabo-k3s/ip-allow-list.json`, else GitHub secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` (environment `contabo-k3s`), else the IPv4 entries of the admin list (`"admin"` in the file, else `ADMIN_CIDRS`) |
 | Password | Contabo secret, copied into Secret `ubuntu-desktop/ubuntu-desktop-password` by **Ubuntu Desktop - Management** |
 | Operations | `.github/workflows/ubuntu-desktop-management.yml`, which runs `deploy/minikube/ubuntu-desktop/desktop-ctl.sh` |
 | Alerts | group `ubuntu-desktop` in `deploy/minikube/observability/prometheus/files/alerts.yml` |
@@ -91,7 +91,10 @@ kept on its volume. Clients that require Network Level Authentication (CredSSP) 
 - **Port-forward (the default, from anywhere with kubectl access):**
   `kubectl -n ubuntu-desktop port-forward pod/ubuntu-desktop-0 3389:3389`, then RDP to `localhost:3389`. User
   `desktop`, with the password from the Contabo secret.
-- **Direct RDP at `rdp.jithendar.com:3389`:** open to the IPv4 entries of `ADMIN_CIDRS` (the addresses allowed to
+- **Direct RDP at `rdp.jithendar.com:3389`:** the simple way is `contabo-k3s/ip-allow-list.json` (its `"rdp"` list,
+  else the IPv4 entries of its `"admin"` list; see contabo-k3s/README.md, "IP allow-list file"): merge a change and
+  **Update IP allow-list** applies it in about a minute. Without entries in the file, it is open to the IPv4 entries of
+  `ADMIN_CIDRS` (the addresses allowed to
   the Kubernetes API, /16 or narrower), or, when it is set, to GitHub secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` in
   environment `contabo-k3s` instead: a JSON list of IPv4 addresses or networks, /16 or narrower (for example
   `["203.0.113.4", "198.51.100.0/24"]`, or comma separated). Run **Create Contabo k3s** with scope cluster and infrastructure (the DNS
@@ -100,7 +103,8 @@ kept on its volume. Clients that require Network Level Authentication (CredSSP) 
   from where. After that, a changed list needs only **Update IP allow-list** (about a minute). With none, the gateway has no listener, route or Service, and the client's session ends at once
   (Windows App: error 0x4). Example addresses (192.0.2.x, 198.51.100.x, 203.0.113.x) in the secret fail the run.
 
-The allow-list is personal, so it lives only in the secret, Terraform's state and a Helm release Secret. The Terraform
+Kept in the secrets, the allow-list stays out of Git, in Terraform's state and a Helm release Secret only. Put in
+`contabo-k3s/ip-allow-list.json`, it is public, like the rest of this repository. The Terraform
 variable is sensitive, so plans and logs show it as hidden, and Terraform's checks name the secret without printing its
 entries.
 
@@ -207,8 +211,8 @@ desktop raises no alert: status says why it is not running.
 3. Make the package public once: GitHub, your profile, Packages, `ubuntu-desktop`, Package settings, Change
    visibility. worker-4 pulls it without credentials, like the other `ghcr.io/mrjithendar` images.
 4. Merge the digest pull request.
-5. Optional, for RDP at `rdp.jithendar.com` from addresses other than those in `ADMIN_CIDRS`: set secret
-   `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` (above).
+5. Optional, for RDP at `rdp.jithendar.com` from addresses other than the admin list: put them in `"rdp"` in
+   `contabo-k3s/ip-allow-list.json`, or set secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` (above).
 6. Run **Create Contabo k3s** with scope "infrastructure only". It makes namespace `ubuntu-desktop` and the release.
    The check after it reports "installed, not running" until step 7.
 7. Run **Ubuntu Desktop - Management** with `set-password`, then with `verify`.

@@ -196,7 +196,7 @@ gh api -X POST repos/$R/environments/contabo-k3s/deployment-branch-policies -f n
 | `CONTABO_API_USER`, `CONTABO_API_PASSWORD` | Same page: the API user (your login email) and the API password you set there. |
 | `K3S_TOKEN` | Any long random string. Keep a copy, and never change it once the cluster exists. |
 | `SSH_PRIVATE_KEY` | A private key **without a passphrase**. Servers taken over get its public half; Ansible logs in with it. |
-| `ADMIN_CIDRS` | Your addresses, as a JSON list (`["203.0.113.4/32", "198.51.100.7/32"]`) or comma separated (`203.0.113.4/32,198.51.100.7/32`); a bare address gets `/32`, or `/128` for IPv6, and a bad entry stops the infrastructure job before Terraform, by its position (`admin-cidrs.py`). After a change, **Update IP allow-list** puts it on `/postgres`, `/redis` and RDP in a minute; the API's firewall follows at the next Create Contabo k3s run. Unset, the Kubernetes API is open to the internet. The infrastructure requires it: it is also who may reach `/postgres` and `/redis`. |
+| `ADMIN_CIDRS` | Your addresses, as a JSON list (`["203.0.113.4/32", "198.51.100.7/32"]`) or comma separated (`203.0.113.4/32,198.51.100.7/32`); a bare address gets `/32`, or `/128` for IPv6, and a bad entry stops the infrastructure job before Terraform, by its position (`admin-cidrs.py`). After a change, **Update IP allow-list** puts it on `/postgres`, `/redis` and RDP in a minute; the API's firewall follows at the next Create Contabo k3s run. Unset, the Kubernetes API is open to the internet. The infrastructure requires it: it is also who may reach `/postgres` and `/redis`. The `"admin"` list of [`ip-allow-list.json`](ip-allow-list.json), when it has entries, is used in its place (see [IP allow-list file](#ip-allow-list-file)). |
 | `CLOUDFLARE_API_TOKEN` | Only with `cloudflare` set: see [Load balancer](#load-balancer) for its permissions. |
 | `RUNNERS_GITHUB_APP_ID`, `RUNNERS_GITHUB_APP_INSTALLATION_ID`, `RUNNERS_GITHUB_APP_PRIVATE_KEY` | For the infrastructure: the runners' GitHub App, the same values as the secrets of environment `mk4` (environment secrets are not shared). |
 | `CERT_MANAGER_CLOUDFLARE_TOKEN` | Optional, for the infrastructure: a Cloudflare token with Zone → DNS → Edit and Zone → Zone → Read on `jithendar.com`, for cert-manager's DNS-01 certificates. Unset, `CLOUDFLARE_API_TOKEN` is used, which can do more. |
@@ -216,6 +216,29 @@ R2's account is variable `CLOUDFLARE_ACCOUNT_ID`, or else `cloudflare.account_id
 Set one with `gh secret set NAME --env contabo-k3s -R $R` (it asks for the value), or in **Settings → Environments
 → contabo-k3s**. The AWS role for the state is the existing variable `MK4_TERRAFORM_ROLE_ARN`; the workflow limits
 its session to this cluster's state object.
+
+### IP allow-list file
+
+[`ip-allow-list.json`](ip-allow-list.json) is the simple way to change who may connect:
+
+```json
+{
+  "admin": ["203.0.113.4/32", "198.51.100.7/32"],
+  "rdp": []
+}
+```
+
+- `"admin"`: who may reach `/postgres`, `/redis` and the Kubernetes API. With entries, it replaces secret `ADMIN_CIDRS`.
+- `"rdp"`: who may reach the desktop at `rdp.<domain>:3389`. With entries, it replaces secret
+  `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS`; empty, RDP uses the IPv4 entries of the admin list.
+- A bare address is one host (`/32`, or `/128` for IPv6). Example addresses (192.0.2.x, 198.51.100.x, 203.0.113.x)
+  are refused. An empty list leaves that list to its secret.
+
+Merge a change to `master` and **Update IP allow-list** runs by itself: `/postgres`, `/redis` and RDP follow in about a
+minute. The Kubernetes API's firewall follows at the next **Create Contabo k3s** run (its cluster stage).
+
+This repository is public, so the addresses in the file are public too, and they stay in Git's history after you
+remove them. Keep them in the secrets instead if that matters.
 
 ### kubectl access
 

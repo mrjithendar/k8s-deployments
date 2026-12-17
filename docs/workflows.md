@@ -21,7 +21,7 @@ public, and so are its run logs.
 | Worker-3 desktop | `contabo-worker-desktop.yml` | Installs, checks or removes the desktop on worker-3. |
 | Contabo k3s CI access | `contabo-k3s-ci-access.yml` | The tunnel key and ServiceAccount tokens that other repositories use to reach the API. |
 | Lab secrets | `lab-secrets.yml` | The lab's two optional Secrets in namespace `jithendar`. |
-| Update IP allow-list | `update-ip-allow-list.yml` | Puts changed `ADMIN_CIDRS` and RDP addresses on the gateway's allow-lists in about a minute, without Terraform. |
+| Update IP allow-list | `update-ip-allow-list.yml` | Runs when `contabo-k3s/ip-allow-list.json` changes on master (or by hand for the secrets) and puts the admin and RDP addresses on the gateway's allow-lists in about a minute, without Terraform. |
 
 | Ubuntu Desktop - Management | `ubuntu-desktop-management.yml` | Status, health check, start, stop, restart and the password of the desktop on worker-4 (docs/contabo-worker-4-desktop.md). |
 

@@ -109,7 +109,14 @@ wait_ready() {
 }
 
 verify() {
-  installed || { note "Ubuntu desktop: not installed here"; return 0; }
+  if ! installed; then
+    if grep -q '^  digest: ""' "$(dirname -- "${BASH_SOURCE[0]}")/values.yaml"; then
+      echo "::warning::Ubuntu desktop NOT installed: no image digest yet. Merge the digest PR that \"Build Ubuntu desktop image\" opens, then apply again."
+    else
+      note "Ubuntu desktop: not installed here"
+    fi
+    return 0
+  fi
   if [[ "$(replicas)" == 0 ]]; then
     note "Ubuntu desktop: stopped (0 replicas), as left by the management workflow; not started by this apply"
     return 0

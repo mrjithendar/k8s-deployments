@@ -13,6 +13,11 @@
 # is sensitive, so plans and logs show "(sensitive value)" for it. It still reaches Terraform's state and the Helm
 # release's Secret in the cluster, both readable only by the cluster's administrators (docs/contabo-worker-4-desktop.md).
 locals {
+  # The chart refuses to render without the image digest, which the digest PR from "Build Ubuntu desktop image" sets.
+  # Until it is set, the desktop's release waits and the rest of the apply goes ahead; the namespace already exists, so
+  # the password can be set first.
+  ubuntu_desktop_digest = coalesce(var.ubuntu_desktop_image_digest, yamldecode(file("${local.minikube}/ubuntu-desktop/values.yaml")).image.digest, "none")
+  ubuntu_desktop_ready  = var.ubuntu_desktop != null && local.ubuntu_desktop_digest != "none"
   # A bare address is a /32.
   rdp_allowed_cidrs = [for entry in var.ubuntu_desktop_rdp_allowed_cidrs : strcontains(entry, "/") ? entry : "${entry}/32"]
 }
@@ -31,7 +36,7 @@ resource "kubernetes_namespace_v1" "ubuntu_desktop" {
 }
 
 resource "helm_release" "ubuntu_desktop" {
-  count     = var.ubuntu_desktop != null ? 1 : 0
+  count     = local.ubuntu_desktop_ready ? 1 : 0
   name      = "ubuntu-desktop"
   namespace = kubernetes_namespace_v1.ubuntu_desktop[0].metadata[0].name
   chart     = "${local.minikube}/ubuntu-desktop"

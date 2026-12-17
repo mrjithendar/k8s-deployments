@@ -1,5 +1,5 @@
-# One pod: the MCP server (Streamable HTTP at /mcp) and its Istio sidecar. It keeps no state (each MCP session lives in
-# the pod's memory; a restart makes Claude and ChatGPT open a new one), so one replica and Recreate are enough.
+# One pod: the MCP server (Streamable HTTP at /mcp) and its Istio sidecar. It keeps no state (stateless = true in
+# config.toml: no MCP session in memory), so one replica and Recreate are enough.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -37,12 +37,16 @@ spec:
           ports:
             - containerPort: {{ .Values.server.port }}
               name: http
+          # /healthz answers only once the server has loaded its config and is serving; the sidecar rewrites these
+          # probes to its own agent, so they need no mesh policy. /healthz is not routed at the gateway.
           readinessProbe:
-            tcpSocket:
+            httpGet:
+              path: /healthz
               port: http
             periodSeconds: 10
           livenessProbe:
-            tcpSocket:
+            httpGet:
+              path: /healthz
               port: http
             initialDelaySeconds: 15
             periodSeconds: 20

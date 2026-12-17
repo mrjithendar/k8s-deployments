@@ -52,6 +52,24 @@ def test_the_server_is_read_only_and_uses_its_own_service_account():
     assert pod['containers'][0]['securityContext']['readOnlyRootFilesystem'] is True
 
 
+def test_the_server_is_stateless_hides_tools_it_cannot_use_and_names_its_namespaces():
+    import tomllib
+    config = tomllib.loads(of(mcp(), 'ConfigMap', 'k8s-mcp')['data']['config.toml'])
+    assert config['stateless'] is True
+    # nodes/proxy is never granted, so the tools that need it are hidden rather than left to fail.
+    assert {'nodes_log', 'nodes_stats_summary'} <= set(config['disabled_tools'])
+    assert 'namespaces:' not in config['server_instructions']
+    named = helm(CHART, '--set-json', 'readableNamespaces=["jithendar","rag"]', namespace='k8s-mcp')
+    instructions = tomllib.loads(of(named, 'ConfigMap', 'k8s-mcp')['data']['config.toml'])['server_instructions']
+    assert 'these namespaces: jithendar, rag.' in instructions and 'pods_list_in_namespace' in instructions
+    container = of(mcp(), 'Deployment', 'k8s-mcp')['spec']['template']['spec']['containers'][0]
+    for probe in ('readinessProbe', 'livenessProbe'):
+        assert container[probe]['httpGet'] == {'path': '/healthz', 'port': 'http'}
+    terraform = (ROOT / 'minikube-infrastructure/k8s-mcp.tf').read_text()
+    assert 'yamlencode({ readableNamespaces = local.k8s_mcp_readable_namespaces })' in terraform
+    assert 'for_each = toset(local.k8s_mcp_readable_namespaces)' in terraform
+
+
 def test_rbac_only_reads_and_never_secrets_configmaps_exec_or_rbac():
     docs = mcp()
     roles = [d for d in docs if d['kind'] in ('ClusterRole', 'Role')]
@@ -88,7 +106,7 @@ def test_the_delegate_serves_only_the_prefix_and_drops_the_client_s_token():
     (http,) = route['http']
     assert http['match'] == [{'uri': {'exact': '/k3s-mcp'}}, {'uri': {'exact': '/k3s-mcp/'}}]
     assert http['rewrite'] == {'uri': '/mcp'}
-    assert http['headers']['request']['remove'] == ['authorization']
+    assert http['headers']['request']['remove'] == ['authorization', 'cf-access-jwt-assertion', 'cookie']
     assert 'timeout' not in http
 
 
@@ -137,7 +155,8 @@ def test_the_mcp_application_s_token_never_opens_the_admin_tools():
 
 def test_terraform_installs_it_only_with_cloudflare_access():
     text = (ROOT / 'minikube-infrastructure/k8s-mcp.tf').read_text()
-    assert text.count('count = var.k8s_mcp == null ? 0 : 1') == 2
+    # The namespace list read from the cluster, the namespace and the release: none while var.k8s_mcp is unset.
+    assert text.count('count = var.k8s_mcp == null ? 0 : 1') == 3
     assert 'var.cloudflare_access != null && var.cloudflare_proxied' in text
     assert '"k8s-mcp"' in (ROOT / 'minikube-infrastructure/_variables.tf').read_text().split('local_charts')[1].split(']')[0]
     assert '{ "k8s-mcp" = var.k8s_mcp.access_audience }' in (ROOT / 'minikube-infrastructure/istio.tf').read_text()

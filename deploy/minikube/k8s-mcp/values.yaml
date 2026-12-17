@@ -10,17 +10,22 @@ gatewayNamespace: istio-ingress
 gatewaySelector:
   istio: ingressgateway
 
-# containers/kubernetes-mcp-server, pinned. Check the tag exists on quay.io before changing it: Gatekeeper only warns
-# on :latest, and a missing tag leaves the pod in ImagePullBackOff.
+# containers/kubernetes-mcp-server, pinned to its newest release (v0.2.0; upstream's release-image workflow pushes the
+# multi-arch quay.io image under the git tag). Check a new tag exists on quay.io before changing it: Gatekeeper only
+# warns on :latest, and a missing tag leaves the pod in ImagePullBackOff. The config keys below are v0.2.0's.
 image: quay.io/containers/kubernetes_mcp_server:v0.2.0
 
 # The server's config.toml (templates/configmap.yaml). Write tools are never exposed: read_only keeps only tools
-# annotated readOnlyHint, and the ServiceAccount could not write anyway (templates/rbac.yaml).
+# annotated readOnlyHint, and the ServiceAccount could not write anyway (templates/clusterrole-*.yaml).
 server:
   port: 8080
   # core only: pods, resources, events, namespaces, nodes. Not config (it would show the server's kubeconfig), not helm
   # (helm reads release Secrets).
   toolsets: [core]
+  # Hidden from Claude and ChatGPT because they could only fail here: nodes_log and nodes_stats_summary go through the
+  # kubelet's nodes/proxy, which the ServiceAccount is never given (nodes/proxy also reaches exec on every pod), and
+  # projects_list is OpenShift's.
+  disabledTools: [nodes_log, nodes_stats_summary, projects_list]
   # The server's own copy of the rules below the RBAC: a tool asked for one of these kinds refuses before calling the
   # API server.
   deniedResources:
@@ -33,7 +38,9 @@ server:
   logLevel: 2
 
 # The namespaces it may read are minikube-infrastructure/k8s-mcp.tf's (a RoleBinding of k8s-mcp-namespace-read in
-# each), not this chart's: Terraform writes those RoleBindings.
+# each), not this chart's: Terraform writes those RoleBindings and passes the same list here, for the instructions the
+# server gives Claude and ChatGPT (configmap.yaml, server_instructions). Empty = the instructions name none.
+readableNamespaces: []
 
 resources:
   requests:

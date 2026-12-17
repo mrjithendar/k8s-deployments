@@ -18,8 +18,9 @@ spec:
         uri: /mcp
       headers:
         request:
-          # Whatever bearer token a client sent stays at the gateway: the server uses its own ServiceAccount.
-          remove: [authorization]
+          # Whatever bearer token a client sent stays at the gateway: the server uses its own ServiceAccount. So do
+          # the Cloudflare Access token the gateway has already checked and any cookies: the server needs neither.
+          remove: [authorization, cf-access-jwt-assertion, cookie]
         response:
           set:
             X-Robots-Tag: noindex, nofollow

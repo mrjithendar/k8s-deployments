@@ -3,6 +3,12 @@
 #   cluster_auth_mode   kubeconfig: always this pod's own ServiceAccount (in-cluster), never a token a client sends
 #   require_oauth       false: Cloudflare Access signs the user in and the gateway checks its token before this pod
 #                       sees the request (edge chart cloudflare.access.apps); the route also strips Authorization
+#   stateless           true: no MCP session in the pod's memory, so a restart (Recreate) does not break a client's
+#                       session, and no server-sent notifications that would hold a stream open through Cloudflare
+#   disable_localhost_protection stays false: the sidecar hands requests to the pod IP, not loopback, so the
+#                       go-sdk DNS-rebinding check never applies here
+#   server_instructions tell the client what it may read, so it uses the namespaced tools (pods_list_in_namespace)
+#                       and not the cluster-wide lists that RBAC refuses
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -16,10 +22,13 @@ data:
     read_only = true
     disable_destructive = true
     toolsets = {{ toJson .Values.server.toolsets }}
+    disabled_tools = {{ toJson .Values.server.disabledTools }}
     cluster_auth_mode = "kubeconfig"
     require_oauth = false
     log_level = {{ .Values.server.logLevel }}
     list_output = "table"
+    stateless = true
+    server_instructions = {{ include "k8s-mcp.instructions" . | toJson }}
     {{- range .Values.server.deniedResources }}
 
     [[denied_resources]]

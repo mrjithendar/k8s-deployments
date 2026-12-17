@@ -5,7 +5,9 @@
 
 locals {
   # The namespaces the server may read (a RoleBinding of the chart's ClusterRole k8s-mcp-namespace-read in each):
-  # var.k8s_mcp.namespaces, or these. Each must exist before the apply. Not kube-system, not k8s-mcp itself.
+  # var.k8s_mcp.namespaces, or these. Not kube-system, not k8s-mcp itself. Some are made outside this stack (jithendar,
+  # moks-sre and rag by their own repositories), so only those the cluster has get a RoleBinding: one missing now is
+  # skipped, not an apply error, and the next apply after it appears binds it.
   k8s_mcp_default_namespaces = [
     "jithendar", "moks-sre", "rag", "monitoring", "observability", "istio-ingress", "argocd", "postgres-db", "redis",
     "cert-manager",
@@ -13,6 +15,14 @@ locals {
   k8s_mcp_namespaces = var.k8s_mcp == null ? [] : (
     var.k8s_mcp.namespaces == null ? local.k8s_mcp_default_namespaces : var.k8s_mcp.namespaces
   )
+  k8s_mcp_readable_namespaces = var.k8s_mcp == null ? [] : sort(
+    setintersection(local.k8s_mcp_namespaces, data.kubernetes_all_namespaces.k8s_mcp[0].namespaces)
+  )
+}
+
+# The cluster's namespaces, read at plan time (only while var.k8s_mcp is set).
+data "kubernetes_all_namespaces" "k8s_mcp" {
+  count = var.k8s_mcp == null ? 0 : 1
 }
 
 resource "kubernetes_namespace_v1" "k8s_mcp" {
@@ -35,7 +45,13 @@ resource "helm_release" "k8s_mcp" {
   name      = "k8s-mcp"
   namespace = kubernetes_namespace_v1.k8s_mcp[0].metadata[0].name
   chart     = "${local.minikube}/k8s-mcp"
-  values    = [file("${local.minikube}/k8s-mcp/values.yaml"), local.chart_checksum["k8s-mcp"]]
+  # readableNamespaces: the server tells Claude and ChatGPT which namespaces it can read (its server_instructions), so
+  # they ask the namespaced tools and not the cluster-wide lists that RBAC refuses.
+  values = [
+    file("${local.minikube}/k8s-mcp/values.yaml"),
+    local.chart_checksum["k8s-mcp"],
+    yamlencode({ readableNamespaces = local.k8s_mcp_readable_namespaces }),
+  ]
 
   wait    = true
   timeout = var.helm_timeout
@@ -52,10 +68,10 @@ resource "helm_release" "k8s_mcp" {
   depends_on = [helm_release.istio_edge, helm_release.istiod]
 }
 
-# Read-only inside each of local.k8s_mcp_namespaces, through the chart's ClusterRole (get, list and watch; no Secrets,
+# Read-only inside each of local.k8s_mcp_readable_namespaces, through the chart's ClusterRole (get, list and watch; no Secrets,
 # ConfigMaps, exec or RBAC). Removing a namespace from the list removes its RoleBinding.
 resource "kubernetes_role_binding_v1" "k8s_mcp" {
-  for_each = toset(local.k8s_mcp_namespaces)
+  for_each = toset(local.k8s_mcp_readable_namespaces)
 
   metadata {
     name      = "k8s-mcp-read"

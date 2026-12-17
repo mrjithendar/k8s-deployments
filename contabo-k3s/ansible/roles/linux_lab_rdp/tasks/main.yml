@@ -1,4 +1,4 @@
-# rdp-allow: apply LINUX_LAB_RDP_ALLOWED_FROM. A list opens public RDP to those addresses only; an empty list closes
+# rdp-allow: apply linux-lab/rdp-allowed-ips.txt. A list opens public RDP to those addresses only; an empty list closes
 # it and removes everything this role put on the machine. The checks at the end run in both cases.
 - name: Check the allow-list before anything changes
   ansible.builtin.set_fact:
@@ -8,7 +8,7 @@
 - name: Stop on a bad allow-list
   ansible.builtin.assert:
     that: linux_lab_rdp_list.ok
-    fail_msg: "LINUX_LAB_RDP_ALLOWED_FROM: {{ linux_lab_rdp_list.error }}. Nothing was changed."
+    fail_msg: "linux-lab/rdp-allowed-ips.txt: {{ linux_lab_rdp_list.error }}. Nothing was changed."
     quiet: true
 
 - name: Keep the allow-list
@@ -16,6 +16,27 @@
     linux_lab_rdp_networks: "{{ linux_lab_rdp_list.networks }}"
     linux_lab_rdp_open: "{{ linux_lab_rdp_list.networks | length > 0 }}"
   no_log: true
+
+# Why the allow-list was or was not in force since the last boot: its unit's state and its lines in this boot's
+# journal (systemd's own lines name a dropped job or an ordering cycle). The workflow masks any address in the log.
+- name: The allow-list unit since the last boot
+  ansible.builtin.shell:
+    cmd: >-
+      systemctl show {{ linux_lab_rdp_firewall_unit }} {{ linux_lab_rdp_socket_unit }}
+      -p Id,LoadState,UnitFileState,ActiveState,SubState,Result --no-pager 2>&1 | paste -sd' ';
+      journalctl -b --no-pager -o short-monotonic -n 20 -u {{ linux_lab_rdp_firewall_unit }}
+      -u {{ linux_lab_rdp_socket_unit }} 2>&1 | tail -n 20;
+      journalctl -b --no-pager -o cat 2>/dev/null | grep -iE 'ordering cycle|linux-lab-rdp' | grep -v 'Started\|Finished'
+      | tail -n 10 || true
+    executable: /bin/bash
+  register: linux_lab_rdp_boot
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Show the allow-list unit since the last boot
+  ansible.builtin.debug:
+    msg: "{{ linux_lab_rdp_boot.stdout_lines }}"
 
 - name: Listening sockets before (TCP and UDP)
   ansible.builtin.shell:

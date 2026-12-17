@@ -1,11 +1,13 @@
 # {{ ansible_managed }}: linux_lab_rdp role. The RDP allow-list (nftables table inet {{ linux_lab_rdp_nft_table }}),
-# loaded before the network comes up and before the public RDP socket may listen.
+# loaded early at boot and before the public RDP socket may listen. Nothing listens on the public port without it (the
+# socket has BindsTo= on this unit), so it needs no ordering against the network: an ordering on network-pre.target
+# could be dropped by systemd at boot to break a cycle, which left the port closed after a restart (Dec 17, 2026).
 [Unit]
 Description=linux-lab: RDP port {{ linux_lab_rdp_port }} from the allow-list only
 DefaultDependencies=no
-Before=network-pre.target {{ linux_lab_rdp_socket_unit }}
-Wants=network-pre.target
 After=local-fs.target
+Before={{ linux_lab_rdp_socket_unit }} sockets.target shutdown.target
+Conflicts=shutdown.target
 
 [Service]
 Type=oneshot
@@ -14,4 +16,4 @@ ExecStart=/usr/sbin/nft -f {{ linux_lab_rdp_config_dir }}/rdp-firewall.nft
 ExecStop=/usr/sbin/nft delete table inet {{ linux_lab_rdp_nft_table }}
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=sockets.target multi-user.target

@@ -41,10 +41,12 @@
     linux_desktop_io_weight: 100
     # The moks-lab account on linux-lab belongs to role moks_lab (linux-lab-moks.yml): leave it alone here.
     linux_desktop_moks_lab_external: true
-    # Direct RDP from LINUX_LAB_RDP_ALLOWED_FROM (linux-lab-rdp.yml, action rdp-allow): TLS only, and the checks
+    # Direct RDP from linux-lab/rdp-allowed-ips.txt (linux-lab-rdp.yml, action rdp-allow): TLS only, and the checks
     # accept that role's one public socket in front of xrdp, which itself stays on loopback.
     linux_desktop_rdp_security_layer: tls
-    linux_desktop_rdp_allowlist_proxy: "{{ lookup('ansible.builtin.env', 'LINUX_LAB_RDP_ALLOWED_FROM') | trim | length > 0 }}"
+    linux_desktop_rdp_allowlist_proxy: >-
+      {{ lookup('ansible.builtin.file', playbook_dir ~ '/../../linux-lab/rdp-allowed-ips.txt')
+         | regex_replace('#[^\n]*', '') | trim | length > 0 }}
   pre_tasks:
     - name: Run on this one host only
       ansible.builtin.assert:

@@ -89,6 +89,12 @@
     daemon_reload: true
   when: linux_lab_rdp_units is changed  # noqa: no-handler
 
+# A changed [Install] section takes effect only when the unit is enabled again (enabled: true alone sees it enabled).
+- name: Enable the allow-list unit again for its boot targets
+  ansible.builtin.command: systemctl reenable {{ linux_lab_rdp_firewall_unit }}
+  when: linux_lab_rdp_units is changed and not ansible_check_mode
+  changed_when: true
+
 # The firewall first: the socket is bound to it and must never listen without it.
 - name: Load the allow-list
   ansible.builtin.systemd_service:

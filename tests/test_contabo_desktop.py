@@ -734,7 +734,7 @@ def test_rdp_allow_list_is_parsed_merged_and_sorted():
     ('203.0.113.7;rm', 'entry 1 is not an IPv4'),
     ('0.0.0.0', 'not a usable address'),
     ('127.0.0.1', 'not a usable address'),
-    (','.join(f'203.0.113.{i}' for i in range(21)), 'at most 20'),
+    (','.join(f'203.0.{i // 250}.{i % 250 + 1}' for i in range(201)), 'at most 200'),
 ])
 def test_rdp_allow_list_refuses_what_would_open_too_much(text, error):
     with pytest.raises(ValueError, match=error):
@@ -788,24 +788,73 @@ def test_rdp_role_leaves_ufw_and_other_rules_alone():
     assert 'autoremove' not in tasks
 
 
-def test_rdp_action_gets_only_the_allow_list_and_no_diff():
+def test_rdp_action_reads_the_file_and_no_diff():
     step = rdp_step()
-    assert step['env'] == {'LINUX_LAB_HOST': '${{ secrets.LINUX_LAB_HOST }}',
-                           'LINUX_LAB_RDP_ALLOWED_FROM': '${{ secrets.LINUX_LAB_RDP_ALLOWED_FROM }}'}
+    assert step['env'] == {'LINUX_LAB_HOST': '${{ secrets.LINUX_LAB_HOST }}'}
     assert 'linux-lab-rdp.yml --limit "$TARGET"' in step['run'] and '--diff' not in step['run']
     assert 'sed -u -E "$REDACT"' in step['run']
 
 
-def test_rdp_allow_list_is_a_secret_never_a_variable_value():
-    # A variable's value is printed in each step's env block of the public log; a secret's is masked.
-    workflow = (Path(__file__).parents[1] / '.github/workflows/linux-lab-desktop.yml').read_text()
-    assert '${{ vars.LINUX_LAB_RDP_ALLOWED_FROM }}' not in workflow
-    assert workflow.count('${{ secrets.LINUX_LAB_RDP_ALLOWED_FROM }}') == 2
-    steps = yaml.safe_load(workflow)['jobs']['desktop']['steps']
-    check = next(s for s in steps if s.get('name') == 'Check the inputs')
-    assert check['env'] == {'RDP_LIST_SECRET_SET': "${{ secrets.LINUX_LAB_RDP_ALLOWED_FROM != '' }}",
-                            'RDP_LIST_VARIABLE_SET': "${{ vars.LINUX_LAB_RDP_ALLOWED_FROM != '' }}"}
-    assert '"$RDP_LIST_VARIABLE_SET" == true && "$RDP_LIST_SECRET_SET" != true' in check['run']
+REPO = Path(__file__).parents[1]
+ALLOW_FILE = REPO / 'linux-lab/rdp-allowed-ips.txt'
+
+
+def test_rdp_allow_list_lives_in_the_repository_not_in_a_variable_or_secret():
+    for workflow in ('linux-lab-desktop.yml', 'linux-lab-rdp-allowlist.yml'):
+        assert 'LINUX_LAB_RDP_ALLOWED_FROM' not in (REPO / '.github/workflows' / workflow).read_text()
+    defaults = yaml.safe_load((RDP / 'defaults/main.yml').read_text())
+    assert defaults['linux_lab_rdp_allow_file'] == '{{ playbook_dir }}/../../linux-lab/rdp-allowed-ips.txt'
+    assert (ANSIBLE / '../../linux-lab/rdp-allowed-ips.txt').resolve() == ALLOW_FILE.resolve()
+    assert "lookup('ansible.builtin.file', linux_lab_rdp_allow_file)" in defaults['linux_lab_rdp_allowed_from']
+
+
+def test_the_committed_allow_list_is_valid():
+    result = RDP_F.rdp_allow_check(ALLOW_FILE.read_text())
+    assert result['ok'], result['error']
+    assert result['networks']  # direct RDP stays open to someone
+
+
+def test_rdp_allow_list_file_takes_comments_and_many_entries():
+    text = '# whose\n203.0.113.7   # Mac\n\n198.51.100.0/24 # office\n'
+    assert RDP_F.rdp_allow_list(text) == ['198.51.100.0/24', '203.0.113.7/32']
+    assert len(RDP_F.rdp_allow_list('\n'.join(f'203.0.{i // 250}.{i % 250 + 1}' for i in range(200)))) >= 1
+    with pytest.raises(ValueError, match='at most 200'):
+        RDP_F.rdp_allow_list('\n'.join(f'203.0.{i // 250}.{i % 250 + 1}' for i in range(201)))
+
+
+def test_allow_list_change_applies_itself_and_runs_nothing_else():
+    workflow = yaml.safe_load((REPO / '.github/workflows/linux-lab-rdp-allowlist.yml').read_text())
+    on = workflow[True]
+    assert on['push'] == {'branches': ['master'], 'paths': ['linux-lab/rdp-allowed-ips.txt']}
+    assert 'workflow_dispatch' in on
+    assert workflow['concurrency'] == {'group': 'linux-lab-desktop', 'cancel-in-progress': False}
+    job = workflow['jobs']['rdp-allow']
+    assert job['environment'] == 'contabo-k3s' and job['if'] == "github.ref == 'refs/heads/master'"
+    runs = '\n'.join(step.get('run', '') for step in job['steps'])
+    assert 'ansible-playbook "${args[@]}"' in runs and 'linux-lab-rdp.yml --limit "$TARGET"' in runs
+    for other in (' linux-lab.yml ', 'linux-lab-web.yml', 'linux-lab-moks.yml', 'terraform', 'docker', 'kubectl'):
+        assert other not in runs
+    # No other workflow starts for that file: every push or pull_request trigger is limited to other paths.
+    for path in (REPO / '.github/workflows').glob('*.yml'):
+        if path.name == 'linux-lab-rdp-allowlist.yml':
+            continue
+        triggers = yaml.safe_load(path.read_text()).get(True) or {}
+        if not isinstance(triggers, dict):
+            continue
+        push = triggers.get('push')
+        assert not push or push.get('paths'), path.name
+        assert not any(p.startswith('linux-lab/') for p in (push or {}).get('paths', [])), path.name
+
+
+def test_allow_list_unit_starts_at_boot_without_network_ordering():
+    unit = (RDP / 'templates/linux-lab-rdp-firewall.service.j2').read_text()
+    assert 'network-pre.target' not in unit.split('[Unit]')[1]
+    assert 'DefaultDependencies=no' in unit and 'After=local-fs.target' in unit
+    assert 'Before={{ linux_lab_rdp_socket_unit }} sockets.target shutdown.target' in unit
+    assert 'WantedBy=sockets.target multi-user.target' in unit
+    opening = yaml.safe_load((RDP / 'tasks/open.yml').read_text())
+    names = [t['name'] for t in opening]
+    assert names.index('Enable the allow-list unit again for its boot targets') < names.index('Load the allow-list')
 
 
 def test_desktop_checks_accept_the_allow_list_socket_only_on_linux_lab():
@@ -814,7 +863,7 @@ def test_desktop_checks_accept_the_allow_list_socket_only_on_linux_lab():
     plays = yaml.safe_load((ANSIBLE / 'linux-lab.yml').read_text())
     lab_vars = plays[1]['vars']
     assert lab_vars['linux_desktop_rdp_security_layer'] == 'tls'
-    assert 'LINUX_LAB_RDP_ALLOWED_FROM' in lab_vars['linux_desktop_rdp_allowlist_proxy']
+    assert 'linux-lab/rdp-allowed-ips.txt' in lab_vars['linux_desktop_rdp_allowlist_proxy']
     assert 'security_layer={{ linux_desktop_rdp_security_layer }}' in (ROLE / 'templates/xrdp.ini.j2').read_text()
     # xrdp itself never leaves loopback for this: the role's own assert on the bind address is unchanged.
     access = (ROLE / 'tasks/remote-access.yml').read_text()

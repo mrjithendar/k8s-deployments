@@ -123,6 +123,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       git gh python3 python3-pip python3-venv golang-go ansible \
       wget jq vim nano unzip zip xz-utils htop tmux tree ffmpeg asciinema \
+      libatomic1 \
  && curl -fsSL https://packages.microsoft.com/keys/microsoft.asc -o /etc/apt/keyrings/packages.microsoft.asc \
  && test "$(gpg --show-keys --with-colons /etc/apt/keyrings/packages.microsoft.asc | awk -F: '$1 == "fpr" {print $10; exit}')" = "$MICROSOFT_KEY_FINGERPRINT" \
  && echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/packages.microsoft.asc] https://packages.microsoft.com/repos/code stable main" > /etc/apt/sources.list.d/vscode.list \

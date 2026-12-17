@@ -88,7 +88,17 @@ ADMIN_CIDRS='' play prepare.yml -e node_tcp_mss=1300
   || { echo "A new node_tcp_mss did not replace the old clamp." >&2; exit 1; }
 ADMIN_CIDRS='' play prepare.yml -e node_tcp_mss=
 [[ "$(clamps)" == 0 ]] || { echo "An empty node_tcp_mss left the clamp on." >&2; exit 1; }
-ADMIN_CIDRS='' play prepare.yml
+ADMIN_CIDRS='' play prepare.yml | tee "$work/prepare.log"
+# An enabled firewall that already denies incoming traffic is not enabled (reloaded) again.
+grep -A1 -F 'TASK [Deny other incoming traffic and enable the firewall]' "$work/prepare.log" | grep -qF 'skipping: [this]' \
+  || { echo "prepare.yml reloaded a firewall that was already on." >&2; exit 1; }
+# kube-router's restore emptied ufw's own chain while the INPUT policy stayed DROP: ufw-guarded loads it again.
+user_rules() { sudo iptables -S ufw-user-input | grep -c '^-A ' || true; }
+want_rules="$(user_rules)"
+[[ "$want_rules" -gt 0 ]] || { echo "ufw-user-input is empty after prepare.yml." >&2; exit 1; }
+sudo iptables -F ufw-user-input
+sudo /usr/local/sbin/ufw-guarded check
+[[ "$(user_rules)" == "$want_rules" ]] || { echo "ufw-guarded did not load ufw's rules again." >&2; exit 1; }
 
 # The same machine as the HAProxy server: the cluster's rules go, 80 and 443 open, HAProxy sends to both workers.
 inventory lb 192.0.2.2 192.0.2.3

@@ -404,14 +404,16 @@ jobs:
           [[ -n "$CERT_MANAGER_CLOUDFLARE_TOKEN$CLOUDFLARE_API_TOKEN" ]] || missing+=(CERT_MANAGER_CLOUDFLARE_TOKEN)
           [[ ${#missing[@]} -eq 0 ]] || { echo "::error::Not set in environment contabo-k3s: ${missing[*]} (TF_VAR_github_runners_app_*: secrets RUNNERS_GITHUB_APP_ID, RUNNERS_GITHUB_APP_INSTALLATION_ID, RUNNERS_GITHUB_APP_PRIVATE_KEY, the same values as in environment mk4)"; exit 1; }
           [[ -n "$CERT_MANAGER_CLOUDFLARE_TOKEN" ]] || echo "::warning::CERT_MANAGER_CLOUDFLARE_TOKEN is not set: cert-manager gets CLOUDFLARE_API_TOKEN, which can do more than DNS-01 needs (Zone DNS Edit and Zone Read)"
-          # /postgres and /redis allow the addresses that may reach the Kubernetes API (ADMIN_CIDRS). The desktop's RDP at
-          # rdp.<domain>:3389 allows secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS when set, else the IPv4 entries of
-          # ADMIN_CIDRS; empty, the gateway has no RDP listener (port-forward still works). Either secret is a JSON list
-          # or comma separated (contabo-k3s/allow-list.py). Each entry is masked: these logs are public.
-          # "Update IP allow-list" (update-ip-allow-list.yml) puts a changed list on the cluster without this job.
-          cidrs="$(python3 -I contabo-k3s/allow-list.py admin "$ADMIN_CIDRS")"
-          rdp="$(python3 -I contabo-k3s/allow-list.py rdp "$RDP_ALLOWED_CIDRS" "$cidrs")"
+          # /postgres and /redis allow the addresses that may reach the Kubernetes API (ADMIN_CIDRS). contabo-k3s/admin-cidrs.py
+          # reads the secret as a person writes it (a JSON list, commas or spaces; a bare address gets /32 or /128, which
+          # Terraform's "Each entry must be a CIDR" needs) and stops here, naming the entry's position, when one is not an
+          # address. The desktop's RDP at rdp.<domain>:3389 allows secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS when set, else
+          # the IPv4 entries of ADMIN_CIDRS (contabo-k3s/allow-list.py); empty, the gateway has no RDP listener
+          # (port-forward still works). Each entry is masked: these logs are public. "Update IP allow-list"
+          # (update-ip-allow-list.yml) puts a changed list on the cluster without this job.
+          if ! cidrs="$(python3 -I contabo-k3s/admin-cidrs.py)"; then echo "$cidrs"; exit 1; fi
           while IFS= read -r entry; do echo "::add-mask::$entry"; done < <(jq -r '.[] | ., sub("/.*"; "")' <<<"$cidrs")
+          rdp="$(python3 -I contabo-k3s/allow-list.py rdp "$RDP_ALLOWED_CIDRS" "$cidrs")"
           while IFS= read -r entry; do echo "::add-mask::$entry"; done < <(jq -r '.[] | ., sub("/.*"; "")' <<<"$rdp")
           {
             echo "TF_VAR_postgres_allowed_ips=$cidrs"

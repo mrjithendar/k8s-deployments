@@ -11,6 +11,9 @@ locals {
   k3s_args = { for name, node in local.nodes : name => join(" ", concat(
     ["--node-name=${name}", "--node-external-ip=${local.ipv4[name]}"],
     var.private_network ? ["--node-ip=${local.private_ip[name].ip}"] : [],
+    # var.node_labels (nodes.auto.tfvars): worker-4's moks.io/gui=true, which the desktop chart selects. k3s applies them
+    # when the node registers only.
+    [for key, value in lookup(var.node_labels, name, {}) : "--node-label=${key}=${value}"],
     node.role == "server" ? concat(
       ["--tls-san=${local.ipv4[name]}"],
       var.private_network ? ["--tls-san=${local.private_ip[name].ip}"] : [
@@ -29,6 +32,16 @@ locals {
       ],
     ) : [],
   )) if node.role != "lb" }
+}
+
+# A warning, not an error: worker-4's labels are in nodes.auto.tfvars before the server is bought or found, and the plan
+# that takes it over must still run. The name a new server gets is the lowest free one (../discover-nodes.sh), so this
+# says when the labels would land nowhere.
+check "node_labels_name_k3s_nodes" {
+  assert {
+    condition     = alltrue([for name in keys(var.node_labels) : contains(keys(local.k3s_args), name)])
+    error_message = "node_labels names ${join(", ", [for name in keys(var.node_labels) : name if !contains(keys(local.k3s_args), name)])}, which is not a k3s node in this plan: those labels are not set anywhere."
+  }
 }
 
 resource "ansible_host" "node" {

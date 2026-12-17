@@ -1,0 +1,55 @@
+# {{ ansible_managed }}: linux_desktop role. Defaults for every desktop user (each user may change them).
+
+# A server never sleeps, and a remote session is not a laptop.
+[org/gnome/settings-daemon/plugins/power]
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'
+power-button-action='nothing'
+
+[org/gnome/desktop/session]
+idle-delay=uint32 0
+
+[org/gnome/desktop/screensaver]
+lock-enabled=false
+
+# Less to draw over RDP: GNOME has no GPU here and draws every frame with the CPU (llvmpipe), and every changed pixel
+# crosses the network.
+[org/gnome/desktop/interface]
+enable-animations=false
+enable-hot-corners=false
+# A blinking cursor is a screen update twice a second, for nothing.
+cursor-blink=false
+{% if linux_desktop_lightweight | bool %}
+
+# A plain, solid background: no picture to scale and send.
+[org/gnome/desktop/background]
+picture-uri=''
+picture-uri-dark=''
+picture-options='none'
+color-shading-type='solid'
+primary-color='#2c2c2c'
+
+# Desktop icons (DING) run a second GNOME process that redraws the whole screen: off. The dock stays.
+[org/gnome/shell]
+disabled-extensions=['ding@rastersoft.com']
+
+# No web or app search providers working in the background when the overview opens.
+[org/gnome/desktop/search-providers]
+disable-external=true
+{% endif %}
+
+# Disks of the node are not the user's business.
+[org/gnome/shell/extensions/ding]
+show-volumes=false
+
+[org/gnome/shell/extensions/dash-to-dock]
+show-mounts=false
+{% if linux_desktop_disable_indexer | bool %}
+
+# No file indexing: it reads the whole home directory, in the background.
+[org/freedesktop/tracker/miner/files]
+index-recursive-directories=@as []
+index-single-directories=@as []
+crawling-interval=-2
+enable-monitors=false
+{% endif %}

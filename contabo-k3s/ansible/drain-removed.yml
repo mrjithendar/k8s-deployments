@@ -6,6 +6,8 @@
 # current_addresses (reconcile.sh, optional): node name -> public address as Contabo reports it now (the plan's
 # refreshed state). The inventory has the addresses of the last apply, and this runs before the apply that updates
 # them.
+# Every worker in the cluster that is not in desired_nodes is drained and deleted, a node that joined by hand included:
+# delete such a node yourself first (kubectl delete node <name>) if it is NotReady, or its drain can stop the run at its timeout.
 - name: Drain workers that left the cluster
   hosts: server
   become: true

@@ -1,0 +1,41 @@
+name: contabo-k3s kubeconfig
+description: >-
+  The Kubernetes API of the Contabo cluster for the rest of the job. The API only answers ADMIN_CIDRS, not a GitHub
+  runner, so this opens an SSH tunnel to the control-plane node (contabo-k3s/download-kubeconfig.sh --tunnel 6443) and
+  copies its admin kubeconfig. Run it after ./.github/actions/contabo-k3s-setup, which installs Terraform, the SSH key
+  (~/.ssh/k3s) and read access to the cluster's state. The job must set env REDACT (the log masking that every
+  workflow here shares). Afterwards KUBECONFIG and MASTER (the control-plane node's address, masked) are set. The job's
+  last step removes the kubeconfig and closes the tunnel (pkill -f 'L 127.0.0.1:6443:').
+
+inputs:
+  kubeconfig:
+    description: Where to write the kubeconfig (default $RUNNER_TEMP/kubeconfig).
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Kubernetes API through SSH
+      shell: bash
+      env:
+        KUBECONFIG_PATH: ${{ inputs.kubeconfig }}
+      run: |
+        set -euo pipefail
+        KUBECONFIG_PATH="${KUBECONFIG_PATH:-$RUNNER_TEMP/kubeconfig}"
+        [[ -n "${REDACT:-}" ]] || { echo "::error::env REDACT is not set: the address would reach the log"; exit 1; }
+        # A job that already knows the control-plane node sets MASTER first (lab-us-proxy.yml, from its own state).
+        master="${MASTER:-}"
+        if [[ -z "$master" ]]; then
+          terraform -chdir=contabo-k3s/terraform init -input=false -no-color >/dev/null
+          nodes="$(terraform -chdir=contabo-k3s/terraform output -json nodes)"
+          while IFS= read -r ip; do echo "::add-mask::$ip"; done < <(jq -r '.[].ipv4 // empty' <<<"$nodes")
+          master="$(jq -r '[to_entries[] | select(.value.role == "server") | .value.ipv4] | first // empty' <<<"$nodes")"
+        fi
+        [[ -n "$master" ]] || {
+          echo "::error::The cluster's state names no control-plane node: run Create Contabo k3s with scope \"cluster and infrastructure\" first"
+          exit 1
+        }
+        echo "::add-mask::$master"
+        bash contabo-k3s/download-kubeconfig.sh -i ~/.ssh/k3s -o "$KUBECONFIG_PATH" --tunnel 6443 "$master" 2>&1 \
+          | sed -u -E "$REDACT"
+        printf 'KUBECONFIG=%s\nMASTER=%s\n' "$KUBECONFIG_PATH" "$master" >> "$GITHUB_ENV"

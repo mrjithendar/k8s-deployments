@@ -50,6 +50,9 @@ def test_squid_carries_websites_only_and_names_nobody():
 def test_the_firewall_lets_in_only_the_cluster_nodes_on_squids_port():
     ingress = MAIN.split('resource "oci_core_security_list" "proxy"')[1].split("\nresource ")[0]
     assert 'for_each = local.node_ips' in ingress
+    variables = (TF / "_variables.tf").read_text()
+    assert "extra_client_ips" not in variables + MAIN
+    assert "LINUX_LAB_HOST" not in (ROOT / ".github/workflows/lab-us-proxy.yml").read_text()
     assert '"${ingress_security_rules.value}/32"' in ingress
     assert re.findall(r"min = (\d+)", ingress) == ["3128", "22"] and re.findall(r"max = (\d+)", ingress) == ["3128", "22"]
 

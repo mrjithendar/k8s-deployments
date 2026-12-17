@@ -1,0 +1,37 @@
+# Ubuntu GNOME over private RDP on one k3s worker, which stays a worker: roles/linux_desktop (its README explains it).
+# Run by .github/workflows/contabo-worker-desktop.yml with -e linux_desktop_action=<action>; nothing else runs it.
+# The target is written here, not taken from the run: the inventory (Terraform state) must have exactly this one host,
+# as a k3s agent and nothing else, or nothing runs.
+- name: Check the target
+  hosts: localhost
+  gather_facts: false
+  vars:
+    desktop_host: worker-3  # its node name; the Contabo panel shows it as jithendar-worker-3
+  tasks:
+    - name: Exactly one k3s agent with this name, and not a server or load balancer
+      ansible.builtin.assert:
+        that:
+          - groups['agent'] | default([]) | select('equalto', desktop_host) | list | length == 1
+          - desktop_host not in groups['server'] | default([])
+          - desktop_host not in groups['lb'] | default([])
+          - groups['server'] | default([]) | length >= 1
+          - hostvars[desktop_host].ansible_host | default('') | length > 0
+        fail_msg: >-
+          The inventory does not have {{ desktop_host }} as exactly one k3s agent (with a control-plane node to ask
+          the Kubernetes API): stopping before anything runs.
+        quiet: true
+
+- name: Worker desktop
+  hosts: "agent:&worker-3"
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Run on this one host only
+      ansible.builtin.assert:
+        that: ansible_play_hosts_all == ['worker-3']
+        fail_msg: "This play must run on worker-3 alone, not {{ ansible_play_hosts_all | length }} host(s)."
+        quiet: true
+      run_once: true  # noqa: run-once[task]
+  roles:
+    - linux_desktop

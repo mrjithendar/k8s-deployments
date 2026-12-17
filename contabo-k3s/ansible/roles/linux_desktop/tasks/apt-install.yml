@@ -1,0 +1,91 @@
+# Installs linux_desktop_install_names without recommends, after apt's own simulation says it removes nothing and
+# touches no protected package (apt-guard.yml). While apt runs, policy-rc.d keeps every package from starting or
+# restarting a service, and needrestart from restarting any: nothing of the running node restarts mid-install.
+# Packages that were not installed before are added to the role's record (installed-packages), which is the only
+# list uninstall removes.
+- name: Start with no findings
+  ansible.builtin.set_fact:
+    linux_desktop_blockers: []
+
+- name: Check what apt would do
+  ansible.builtin.include_tasks: apt-guard.yml
+  vars:
+    linux_desktop_guard_packages: "{{ linux_desktop_install_names }}"
+
+- name: Stop if apt would do anything unsafe
+  ansible.builtin.fail:
+    msg: "Not installing {{ linux_desktop_install_names | join(' ') }}: {{ linux_desktop_blockers | join('; ') }}"
+  when: linux_desktop_blockers | length > 0
+
+- name: Install only if something is missing
+  when: linux_desktop_apt.installs | length > 0
+  block:
+    - name: List the installed packages before
+      ansible.builtin.shell:
+        cmd: set -o pipefail; dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 == "ii" { print $2 }' | sort -u
+        executable: /bin/bash
+      register: linux_desktop_dpkg_before
+      changed_when: false
+
+    - name: Is there a policy-rc.d already
+      ansible.builtin.stat:
+        path: /usr/sbin/policy-rc.d
+      register: linux_desktop_policy_rc
+
+    - name: Stop if another policy-rc.d is in place (this role would remove it)
+      ansible.builtin.assert:
+        that: not linux_desktop_policy_rc.stat.exists
+        fail_msg: /usr/sbin/policy-rc.d exists already; remove it or install by hand.
+        quiet: true
+
+    - name: Install the packages with service starts held back
+      block:
+        - name: Hold back service starts and restarts
+          ansible.builtin.copy:
+            content: "#!/bin/sh\n# linux_desktop: no service starts while apt installs the desktop\nexit 101\n"
+            dest: /usr/sbin/policy-rc.d
+            mode: "0755"
+
+        - name: Install the packages
+          ansible.builtin.apt:
+            name: "{{ linux_desktop_install_names }}"
+            state: present
+            install_recommends: false
+            update_cache: false
+            dpkg_options: force-confdef,force-confold
+          environment:
+            DEBIAN_FRONTEND: noninteractive
+            NEEDRESTART_SUSPEND: "1"
+            NEEDRESTART_MODE: l
+      always:
+        - name: Allow service starts again
+          ansible.builtin.file:
+            path: /usr/sbin/policy-rc.d
+            state: absent
+
+    - name: List the installed packages after
+      ansible.builtin.shell:
+        cmd: set -o pipefail; dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 == "ii" { print $2 }' | sort -u
+        executable: /bin/bash
+      register: linux_desktop_dpkg_after
+      changed_when: false
+
+    - name: Read the role's record of what it installed
+      ansible.builtin.slurp:
+        src: "{{ linux_desktop_state_dir }}/installed-packages"
+      register: linux_desktop_installed_record
+      failed_when: false
+
+    - name: Add the new packages to the record
+      ansible.builtin.copy:
+        # One name per line; written as a list so YAML, not a string escape, makes the line breaks.
+        content: |
+          {% for name in ((linux_desktop_installed_record.content | default('') | b64decode).split()
+                          + (linux_desktop_dpkg_after.stdout_lines | difference(linux_desktop_dpkg_before.stdout_lines)))
+                         | select | unique | sort %}
+          {{ name }}
+          {% endfor %}
+        dest: "{{ linux_desktop_state_dir }}/installed-packages"
+        owner: root
+        group: root
+        mode: "0600"

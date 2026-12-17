@@ -1,0 +1,62 @@
+; {{ ansible_managed }}: linux_desktop role. Copy of the package's version in {{ linux_desktop_backup_dir }}/etc/xrdp.
+[Globals]
+ini_version=1
+fork=true
+; Listen on {{ linux_desktop_rdp_bind_address }} only{{ ' (loopback: reach it through an SSH tunnel)' if linux_desktop_rdp_bind_address == '127.0.0.1' else '' }}.
+port=tcp://{{ '.' if linux_desktop_rdp_bind_address == '127.0.0.1' else linux_desktop_rdp_bind_address }}:{{ linux_desktop_rdp_port }}
+use_vsock=false
+tcp_nodelay=true
+tcp_keepalive=true
+; TLS{{ ' only' if linux_desktop_rdp_security_layer == 'tls' else ' (Windows App asks for it)' }}; the package's self-signed certificate unless replaced.
+security_layer={{ linux_desktop_rdp_security_layer }}
+crypt_level=high
+certificate=
+key_file=
+ssl_protocols=TLSv1.2, TLSv1.3
+autorun=Xorg
+allow_channels=true
+allow_multimon=true
+bitmap_cache=true
+bitmap_compression=true
+bulk_compression=true
+max_bpp={{ linux_desktop_max_bpp }}
+new_cursors=true
+use_fastpath=both
+require_credentials=false
+ls_title=Desktop on {{ inventory_hostname }}
+ls_top_window_bg_color=303030
+ls_width=350
+ls_height=230
+ls_bg_color=dedede
+ls_btn_ok_x_pos=142
+ls_btn_ok_y_pos=180
+ls_btn_ok_width=85
+ls_btn_ok_height=30
+ls_btn_cancel_x_pos=237
+ls_btn_cancel_y_pos=180
+ls_btn_cancel_width=85
+ls_btn_cancel_height=30
+
+[Logging]
+LogFile=xrdp.log
+LogLevel=INFO
+EnableSyslog=true
+
+[Channels]
+rdpdr={{ linux_desktop_drive_redirection | bool | lower }}
+rdpsnd=true
+drdynvc=true
+cliprdr={{ linux_desktop_clipboard | bool | lower }}
+rail=true
+xrdpvr=true
+tcutils=true
+
+; The only session type: a GNOME session on Xorg (xorgxrdp). No VNC back end.
+[Xorg]
+name=Xorg
+lib=libxup.so
+username=ask
+password=ask
+ip=127.0.0.1
+port=-1
+code=20

@@ -1,0 +1,47 @@
+# Copies of what the role may change, and of the network setup it must not change, taken on the first install only
+# and never overwritten (cp -n): uninstall restores from them.
+- name: Make the role's state and backup directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - "{{ linux_desktop_state_dir }}"
+    - "{{ linux_desktop_backup_dir }}"
+
+- name: Back up configuration (first copy kept)
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      # Once only: on later runs the paths hold what the role or its packages wrote, not the node's originals.
+      done_marker={{ (linux_desktop_state_dir ~ '/backup-done') | quote }}
+      [ -e "$done_marker" ] && { echo no; exit 0; }
+      for path in {{ linux_desktop_backup_paths | map('quote') | join(' ') }}; do
+        [ -e "$path" ] || continue
+        target={{ linux_desktop_backup_dir | quote }}"$path"
+        [ -e "$target" ] && continue
+        mkdir -p "$(dirname "$target")"
+        cp -a -n "$path" "$target"
+      done
+      touch "$done_marker"
+      echo yes
+    executable: /bin/bash
+  register: linux_desktop_backup
+  changed_when: linux_desktop_backup.stdout == 'yes'
+
+- name: Record the boot target as it was (first time only)
+  ansible.builtin.copy:
+    content: "{{ linux_desktop_before.node.default_target }}\n"
+    dest: "{{ linux_desktop_state_dir }}/default-target"
+    force: false
+    mode: "0600"
+
+# The renderer every interface had before the desktop: the health checks hold the node to it on every later run.
+- name: Record the netplan renderers as they were (first time only)
+  ansible.builtin.copy:
+    content: "{{ linux_desktop_before.node.netplan.renderers | join(' ') or 'none' }}\n"
+    dest: "{{ linux_desktop_state_dir }}/netplan-renderers"
+    force: false
+    mode: "0600"

@@ -1,0 +1,57 @@
+# Adds one vendor APT repository, after checking its signing key against the fingerprint the vendor publishes.
+# A key that does not match stops the run before apt trusts anything. Vars: linux_desktop_repo_name,
+# linux_desktop_repo_key_url, linux_desktop_repo_fingerprint, linux_desktop_repo_line. Records the files it adds.
+- name: Fetch the vendor's signing key
+  ansible.builtin.get_url:
+    url: "{{ linux_desktop_repo_key_url }}"
+    dest: "/tmp/linux-desktop-{{ linux_desktop_repo_name }}.key"
+    mode: "0600"
+    force: true
+  changed_when: false
+
+- name: Read the key's fingerprints
+  ansible.builtin.shell:
+    cmd: >-
+      set -o pipefail;
+      gpg --batch --no-default-keyring --show-keys --with-colons /tmp/linux-desktop-{{ linux_desktop_repo_name }}.key
+      | awk -F: '$1 == "fpr" { print $10 }'
+    executable: /bin/bash
+  register: linux_desktop_repo_key
+  changed_when: false
+
+- name: Check the key against the published fingerprint
+  ansible.builtin.assert:
+    that: linux_desktop_repo_fingerprint | replace(' ', '') | upper in linux_desktop_repo_key.stdout_lines | map('upper')
+    fail_msg: >-
+      The {{ linux_desktop_repo_name }} signing key does not have the expected fingerprint
+      {{ linux_desktop_repo_fingerprint }}: not trusting it.
+    quiet: true
+
+- name: Install the key
+  ansible.builtin.copy:
+    src: "/tmp/linux-desktop-{{ linux_desktop_repo_name }}.key"
+    remote_src: true
+    dest: "/etc/apt/keyrings/linux-desktop-{{ linux_desktop_repo_name }}.asc"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Add the repository
+  ansible.builtin.copy:
+    content: "{{ linux_desktop_repo_line }}\n"
+    dest: "/etc/apt/sources.list.d/linux-desktop-{{ linux_desktop_repo_name }}.list"
+    owner: root
+    group: root
+    mode: "0644"
+  register: linux_desktop_repo_added
+
+- name: Refresh the package lists for the new repository  # noqa: no-handler
+  ansible.builtin.apt:
+    update_cache: true
+  when: linux_desktop_repo_added is changed
+
+- name: Remove the downloaded key
+  ansible.builtin.file:
+    path: "/tmp/linux-desktop-{{ linux_desktop_repo_name }}.key"
+    state: absent
+  changed_when: false

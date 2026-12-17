@@ -1,0 +1,6 @@
+# The image's build context (built by .github/workflows/build-ubuntu-desktop-image.yml), not part of the chart.
+image/
+# Run by the workflows with kubectl, not part of the chart.
+desktop-ctl.sh
+# Test scripts, run by CI, not part of the chart.
+tests/

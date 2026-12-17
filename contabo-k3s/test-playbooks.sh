@@ -41,7 +41,7 @@ inventory() {
 inventory server 192.0.2.2 192.0.2.3
 ansible-playbook -i "$work/hosts.yml" --syntax-check \
   prepare.yml drain-removed.yml load-balancer.yml edge.yml private-network.yml flannel-backend.yml k3s-rejoin.yml \
-  verify.yml api-tunnel.yml admission-guard.yml server-ready.yml k3s.orchestration.site
+  verify.yml api-tunnel.yml admission-guard.yml server-ready.yml desktop.yml k3s.orchestration.site
 
 play() { ansible-playbook -i "$work/hosts.yml" --limit this "$@"; }
 
@@ -88,7 +88,17 @@ ADMIN_CIDRS='' play prepare.yml -e node_tcp_mss=1300
   || { echo "A new node_tcp_mss did not replace the old clamp." >&2; exit 1; }
 ADMIN_CIDRS='' play prepare.yml -e node_tcp_mss=
 [[ "$(clamps)" == 0 ]] || { echo "An empty node_tcp_mss left the clamp on." >&2; exit 1; }
-ADMIN_CIDRS='' play prepare.yml
+ADMIN_CIDRS='' play prepare.yml | tee "$work/prepare.log"
+# An enabled firewall that already denies incoming traffic is not enabled (reloaded) again.
+grep -A1 -F 'TASK [Deny other incoming traffic and enable the firewall]' "$work/prepare.log" | grep -qF 'skipping: [this]' \
+  || { echo "prepare.yml reloaded a firewall that was already on." >&2; exit 1; }
+# kube-router's restore emptied ufw's own chain while the INPUT policy stayed DROP: ufw-guarded loads it again.
+user_rules() { sudo iptables -S ufw-user-input | grep -c '^-A ' || true; }
+want_rules="$(user_rules)"
+[[ "$want_rules" -gt 0 ]] || { echo "ufw-user-input is empty after prepare.yml." >&2; exit 1; }
+sudo iptables -F ufw-user-input
+sudo /usr/local/sbin/ufw-guarded check
+[[ "$(user_rules)" == "$want_rules" ]] || { echo "ufw-guarded did not load ufw's rules again." >&2; exit 1; }
 
 # The same machine as the HAProxy server: the cluster's rules go, 80 and 443 open, HAProxy sends to both workers.
 inventory lb 192.0.2.2 192.0.2.3
@@ -130,7 +140,15 @@ systemctl is-active --quiet haproxy || { echo "HAProxy (edge) is not running." >
 for want in 'bind :80' 'bind :443' 'server gateway 127.0.0.1:31080 send-proxy-v2' 'server gateway 127.0.0.1:31443 send-proxy-v2'; do
   grep -q -- "$want" /etc/haproxy/haproxy.cfg || { echo "edge haproxy.cfg lacks: $want" >&2; exit 1; }
 done
-curl -s -o /dev/null --max-time 5 -H 'Host: jithendar.com' http://127.0.0.1/ || true
+# The handler's reload only signals HAProxy and returns: for a moment the old process, still running
+# load-balancer.yml's config (servers at 192.0.2.x that never answer), can take the request. So ask again until the
+# stand-in has the first bytes, within its own 120 s. Only edge.yml's config sends anything to 127.0.0.1:31080, so the
+# check below still proves the new config is the one serving.
+for _ in $(seq 30); do
+  [[ -s "$work/received" ]] && break
+  curl -s -o /dev/null --max-time 3 -H 'Host: jithendar.com' http://127.0.0.1/ || true
+  sleep 1
+done
 wait "$gateway" || { echo "The stand-in gateway got nothing." >&2; exit 1; }
 # The PROXY protocol v2 signature: \r\n\r\n\0\r\nQUIT\n.
 [[ "$(head -c 12 "$work/received" | od -An -tx1 | tr -d ' \n')" == 0d0a0d0a000d0a515549540a ]] \

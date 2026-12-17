@@ -1,0 +1,93 @@
+{# Markdown report of one run, on the machine running Ansible. No addresses: see tasks/report.yml. #}
+{% set node = linux_desktop_node | default({}) %}
+{% set k8s = linux_desktop_k8s | default({}) %}
+{% set history = (linux_desktop_kube | default({})).history | default({}) %}
+### Desktop: {{ linux_desktop_report_name }} on {{ inventory_hostname }}{{ ' (check mode)' if ansible_check_mode else '' }}
+
+{% if linux_desktop_blockers is defined %}
+{% if linux_desktop_blockers %}
+**{{ linux_desktop_blockers | length }} blocker(s): nothing was changed.**
+
+{% for item in linux_desktop_blockers %}
+- {{ item }}
+{% endfor %}
+{% else %}
+No blockers.
+{% endif %}
+
+{% endif %}
+{% if linux_desktop_warnings | default([]) %}
+Warnings:
+
+{% for item in linux_desktop_warnings %}
+- {{ item }}
+{% endfor %}
+
+{% endif %}
+{% if linux_desktop_checks is defined %}
+| Check | Result | Detail |
+| --- | --- | --- |
+{% for check in linux_desktop_checks %}
+| {{ check.name }} | {{ 'ok' if check.ok else ('not run' if check.ok is none else '**failed**') }} | {{ check.detail | default('') | replace('|', '/') }} |
+{% endfor %}
+
+{% endif %}
+{% if node %}
+| Node | Now |
+| --- | --- |
+| OS | {{ node.os.id }} {{ node.os.version_id }} ({{ node.architecture }}, {{ node.cpus }} CPUs) |
+| Memory | {{ node.memory.available | ld_gib }} GiB available of {{ node.memory.total | ld_gib }} GiB |
+| Disk `/` | {{ node.root_fs.available | ld_gib }} GiB free of {{ node.root_fs.size | ld_gib }} GiB, {{ (100 * node.root_fs.inodes_free / [node.root_fs.inodes, 1] | max) | round(1) }}% inodes free |
+| Load (1, 5, 15 min) | {{ node.load | map('round', 2) | join(', ') }} |
+| k3s-agent | {{ node.services['k3s-agent.service'].ActiveState | default('missing') }} |
+| xrdp | {{ node.services['xrdp.service'].ActiveState | default('not installed') }} |
+| Default boot target | {{ node.default_target }} |
+| Network | renderer {{ node.netplan.renderers | join(', ') or 'networkd (default)' }}; NetworkManager {{ node.services['NetworkManager.service'].ActiveState | default('not installed') }}; interfaces {{ node.interfaces | list | join(', ') }} |
+| DNS | {{ 'resolves' if node.dns_ok else '**fails**' }} |
+| Firewall | {{ node.ufw.status | first | default('unknown') }}, {{ node.ufw.added | length }} rules |
+| Kubelet reservations | {{ node.kubelet_reservations | dict2items | map(attribute='value') | flatten | join(', ') or 'none set' }} |
+| Desktop user | {{ ('exists, ' ~ node.user.sessions | length ~ ' session(s)' ~ (', GNOME running' if node.user.gnome_shell else '')) if node.user.exists else 'does not exist' }} |
+{% set load = node.user.load | default(none) if node.user.exists else none %}
+{% if load %}
+| Desktop held back by its limits | CPU throttled in {{ load.cpu_throttled }} of {{ load.cpu_periods }} periods ({{ (load.cpu_throttled_usec / 1000000) | round(1) }} s); memory over MemoryHigh {{ load.memory_high_events }} times, at MemoryMax {{ load.memory_max_events }}, {{ load.oom_kills }} OOM kills; stalls (some, avg 60 s): CPU {{ (load.cpu_pressure.avg60 ~ '%') if load.cpu_pressure else 'n/a' }}, memory {{ (load.memory_pressure.avg60 ~ '%') if load.memory_pressure else 'n/a' }} |
+{% endif %}
+{% set gfx = node.user.rendering | default(none) if node.user.exists else none %}
+{% if gfx %}
+| Desktop rendering | {{ 'GPU present' if gfx.gpu else 'no GPU: GNOME draws with the CPU' }}{{ (', gnome-shell uses ' ~ ('llvmpipe (software GL)' if gfx.llvm else 'no LLVM') ~ (' via ' ~ gfx.gl_driver | join(', ') if gfx.gl_driver else '')) if gfx.shell_running else ', gnome-shell not running' }} |
+{% endif %}
+{% endif %}
+{% if k8s %}
+
+| Kubernetes | {{ k8s.name }} |
+| --- | --- |
+| Ready | {{ k8s.ready }}{{ ', cordoned' if k8s.unschedulable else '' }} |
+| Pressure | {{ k8s.pressure | join(', ') or 'none' }} |
+| Allocatable | {{ k8s.allocatable.cpu | round(2) }} CPU, {{ k8s.allocatable.memory | ld_gib }} GiB (capacity {{ k8s.capacity.cpu | round(2) }} CPU, {{ k8s.capacity.memory | ld_gib }} GiB) |
+| Requested by its pods | {{ k8s.requests.cpu | round(2) }} CPU, {{ k8s.requests.memory | ld_gib }} GiB ({{ k8s.pods }} pods) |
+| Pods not ready | {{ k8s.unhealthy_pods | join(', ') or 'none' }} |
+| Pods with volumes or StatefulSets | {{ k8s.stateful_pods | map(attribute='name') | join(', ') or 'none' }} |
+| Local persistent volumes | {{ k8s.local_volumes | map(attribute='claim') | join(', ') or 'none' }} |
+| Pods' memory now | {{ ((node.kubepods_memory | ld_gib) ~ ' GiB') if node.kubepods_memory else 'unknown' }} |
+{% if history.node_memory_max is defined %}
+| Last {{ history.window }} (Prometheus) | node memory max {{ ((history.node_memory_max | ld_gib) ~ ' GiB') if history.node_memory_max is not none else 'no data' }}, pods max {{ ((history.pods_memory_max | ld_gib) ~ ' GiB') if history.pods_memory_max is not none else 'no data' }}, CPU max {{ history.node_cpu_max | round(2) if history.node_cpu_max is not none else 'no data' }} / avg {{ history.node_cpu_avg | round(2) if history.node_cpu_avg is not none else 'no data' }} cores |
+{% endif %}
+{% elif linux_desktop_kube_error | default('') %}
+The Kubernetes API could not be asked: {{ linux_desktop_kube_error }}
+{% endif %}
+{% if linux_desktop_apt is defined %}
+
+Packages: apt would install {{ linux_desktop_apt.installs | length }} new package(s), upgrade {{ linux_desktop_apt.upgrades | length }}, remove {{ linux_desktop_apt.removals | length }}.
+{% if linux_desktop_apt.upgrades %}
+Upgraded as dependencies: {{ linux_desktop_apt.upgrades | join(', ') }}
+{% endif %}
+{% endif %}
+{% if linux_desktop_purge is defined and linux_desktop_report_name == 'uninstall' %}
+
+Removal: {{ linux_desktop_purge | length }} package(s) the role's record says it installed and are still there; packages that were on the node before the role stay.
+{% endif %}
+{% if linux_desktop_reservation_plan is defined %}
+
+Reservation plan: allocatable would go from {{ linux_desktop_reservation_plan.allocatable_now.cpu | round(2) }} CPU / {{ linux_desktop_reservation_plan.allocatable_now.memory | ld_gib }} GiB to {{ linux_desktop_reservation_plan.allocatable_after.cpu | round(2) }} CPU / {{ linux_desktop_reservation_plan.allocatable_after.memory | ld_gib }} GiB. {{ 'It fits.' if linux_desktop_reservation_plan.ok else 'It does not fit: ' ~ linux_desktop_reservation_plan.problems | join('; ') }}
+{% endif %}
+
+A single reading proves little about capacity: compare with the node's memory history in Grafana before installing.

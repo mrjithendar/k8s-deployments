@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Entry point of the desktop container (tini runs it as PID 1's child). Safe to run any number of times: it makes what
+# is missing and never replaces a file of the user's. At every start:
+#   1. the user's home on the volume (/home), made from /etc/skel the first time; after that only its own owner and
+#      mode are checked (never a recursive chown of the user's files), and the usual folders are made if missing;
+#   2. the desktop shortcuts, copied once per home (a shortcut the user deletes stays deleted);
+#   3. the user's password, from the Secret mounted at /run/secrets/desktop/password (never logged);
+#   4. the TLS certificate on the volume (/var/lib/desktop/tls), made the first time; its fingerprint and expiry are
+#      logged so a client can check it;
+#   5. the clipboard channel, on or off (DESKTOP_CLIPBOARD);
+#   6. the system D-Bus, xrdp-sesman and xrdp, in the foreground. When either xrdp process ends, the container ends
+#      and Kubernetes starts it again.
+set -euo pipefail
+user="${DESKTOP_USER:-desktop}"
+password_file=/run/secrets/desktop/password
+tls=/var/lib/desktop/tls
+shortcuts=/usr/local/share/ubuntu-desktop/shortcuts
+shortcuts_version=1
+
+id -u "$user" >/dev/null 2>&1 || { echo "No user $user in the image." >&2; exit 1; }
+[[ -s "$password_file" ]] || { echo "No password: Secret key \"password\" is missing or empty ($password_file)." >&2; exit 1; }
+
+home="/home/$user"
+if [[ ! -d "$home" ]]; then
+  cp -rT /etc/skel "$home"
+  chown -R "$user:$user" "$home"
+  echo "Made $home."
+fi
+# The home itself only: a new image or a restored volume may leave it owned by someone else.
+if [[ "$(stat -c %U:%G "$home")" != "$user:$user" ]]; then
+  chown "$user:$user" "$home"
+  echo "Gave $home back to $user."
+fi
+chmod 0750 "$home"
+for dir in Desktop Documents Downloads workspace .config; do
+  [[ -e "$home/$dir" ]] || install -d -m 0750 -o "$user" -g "$user" "$home/$dir"
+done
+marker="$home/.config/ubuntu-desktop/shortcuts-$shortcuts_version"
+if [[ -d "$shortcuts" && ! -e "$marker" ]]; then
+  for file in "$shortcuts"/*.desktop; do
+    [[ -e "$file" ]] || continue
+    [[ -e "$home/Desktop/${file##*/}" ]] || install -m 0750 -o "$user" -g "$user" "$file" "$home/Desktop/"
+  done
+  install -d -m 0750 -o "$user" -g "$user" "$home/.config/ubuntu-desktop"
+  install -m 0640 -o "$user" -g "$user" /dev/null "$marker"
+fi
+
+# chpasswd reads "user:password" from stdin: the password is never on a command line or in the environment.
+{ printf '%s:' "$user"; tr -d '\n' < "$password_file"; printf '\n'; } | chpasswd
+echo "Password of $user set from the Secret."
+
+install -d -m 0750 -o root -g ssl-cert "$tls"
+if [[ ! -s "$tls/key.pem" || ! -s "$tls/cert.pem" ]]; then
+  (umask 027; openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj "/CN=ubuntu-desktop" \
+    -keyout "$tls/key.pem" -out "$tls/cert.pem" 2>/dev/null)
+  echo "Made a TLS certificate."
+fi
+chown root:ssl-cert "$tls/key.pem" "$tls/cert.pem"
+chmod 0640 "$tls/key.pem"
+chmod 0644 "$tls/cert.pem"
+echo "RDP certificate $(openssl x509 -in "$tls/cert.pem" -noout -fingerprint -sha256)"
+echo "RDP certificate expires $(openssl x509 -in "$tls/cert.pem" -noout -enddate | cut -d= -f2)"
+openssl x509 -in "$tls/cert.pem" -noout -checkend $((30 * 86400)) >/dev/null \
+  || echo "WARNING: the RDP certificate expires within 30 days: delete $tls/cert.pem and $tls/key.pem and restart." >&2
+
+case "${DESKTOP_CLIPBOARD:-true}" in
+  true)  sed -i -E 's|^cliprdr=.*|cliprdr=true|' /etc/xrdp/xrdp.ini ;;
+  false) sed -i -E 's|^cliprdr=.*|cliprdr=false|' /etc/xrdp/xrdp.ini ;;
+  *) echo "DESKTOP_CLIPBOARD must be true or false." >&2; exit 1 ;;
+esac
+echo "Clipboard: ${DESKTOP_CLIPBOARD:-true}"
+
+install -d -m 0755 /run/dbus
+rm -f /run/dbus/pid /var/run/xrdp/xrdp.pid /var/run/xrdp/xrdp-sesman.pid
+dbus-daemon --system --fork
+
+xrdp-sesman --nodaemon &
+sesman=$!
+xrdp --nodaemon &
+xrdp=$!
+# On SIGTERM (stop, a drain or a new image): the user's programs first, so they can save their files, then xrdp.
+stop() {
+  pkill -TERM -u "$user" 2>/dev/null || true
+  for _ in $(seq 10); do pgrep -u "$user" >/dev/null || break; sleep 1; done
+  kill -TERM "$sesman" "$xrdp" 2>/dev/null || true
+  wait
+}
+trap 'stop; exit 0' TERM INT
+wait -n
+echo "An xrdp process ended; stopping." >&2
+stop
+exit 1

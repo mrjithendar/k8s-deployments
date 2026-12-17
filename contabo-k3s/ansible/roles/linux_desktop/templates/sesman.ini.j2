@@ -1,0 +1,54 @@
+; {{ ansible_managed }}: linux_desktop role. Copy of the package's version in {{ linux_desktop_backup_dir }}/etc/xrdp.
+[Globals]
+ListenAddress=127.0.0.1
+ListenPort=3350
+EnableUserWindowManager=false
+UserWindowManager=startwm.sh
+DefaultWindowManager=startwm.sh
+ReconnectScript=reconnectwm.sh
+
+[Security]
+AllowRootLogin=false
+MaxLoginRetry=4
+; Only members of {{ linux_desktop_rdp_group }} get a session.
+TerminalServerUsers={{ linux_desktop_rdp_group }}
+TerminalServerAdmins=tsadmins
+AlwaysGroupCheck=true
+RestrictOutboundClipboard={{ 'none' if linux_desktop_clipboard | bool else 'all' }}
+RestrictInboundClipboard={{ 'none' if linux_desktop_clipboard | bool else 'all' }}
+
+[Sessions]
+X11DisplayOffset=10
+MaxSessions={{ linux_desktop_max_sessions }}
+; A disconnected session keeps running; reconnecting picks it up again.
+KillDisconnected=false
+DisconnectedTimeLimit={{ linux_desktop_disconnected_timeout }}
+IdleTimeLimit={{ linux_desktop_idle_timeout }}
+Policy=Default
+
+[Logging]
+LogFile=xrdp-sesman.log
+LogLevel=INFO
+EnableSyslog=1
+
+[Xorg]
+param=/usr/lib/xorg/Xorg
+param=-config
+param=xrdp/xorg.conf
+param=-noreset
+param=-nolisten
+param=tcp
+param=-logfile
+param=.xorgxrdp.%s.log
+
+[Chansrv]
+FuseMountName=thinclient_drives
+FileUmask=077
+EnableFuseMount={{ linux_desktop_drive_redirection | bool | lower }}
+
+[ChansrvLogging]
+LogLevel=INFO
+EnableSyslog=true
+
+[SessionVariables]
+PULSE_SCRIPT=/etc/xrdp/pulse/default.pa

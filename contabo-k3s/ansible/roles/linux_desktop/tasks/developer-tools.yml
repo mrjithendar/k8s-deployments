@@ -1,0 +1,88 @@
+# Optional developer tools (linux_desktop_install_developer_tools). From Ubuntu's archive where it has them, else from
+# each vendor's own repository after its key is checked, or (Helm, AWS CLI) the vendor's release after its checksum or
+# signature is checked. No credentials or kubeconfig go anywhere: the desktop user configures its own.
+- name: Tools from Ubuntu
+  ansible.builtin.include_tasks: apt-install.yml
+  vars:
+    linux_desktop_install_names: "{{ linux_desktop_dev_packages }}"
+
+- name: Vendor repositories
+  ansible.builtin.include_tasks: apt-repository.yml
+  vars:
+    linux_desktop_repo_name: "{{ item.key }}"
+    linux_desktop_repo_key_url: "{{ item.value.key_url }}"
+    linux_desktop_repo_fingerprint: "{{ item.value.fingerprint }}"
+    linux_desktop_repo_line: "{{ item.value.repo }}"
+  loop: "{{ linux_desktop_dev_repositories | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Tools from the vendor repositories
+  ansible.builtin.include_tasks: apt-install.yml
+  vars:
+    linux_desktop_install_names: "{{ linux_desktop_dev_repositories.values() | map(attribute='packages') | flatten }}"
+
+- name: Release architecture
+  ansible.builtin.set_fact:
+    linux_desktop_release_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[linux_desktop_node.architecture] }}"
+    linux_desktop_aws_arch: "{{ linux_desktop_node.architecture }}"
+
+- name: Helm or AWS CLI there already
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: [/usr/local/bin/helm, /usr/local/bin/aws]
+  register: linux_desktop_release_tools
+
+- name: Helm
+  when: not linux_desktop_release_tools.results[0].stat.exists
+  ansible.builtin.get_url:
+    url: "https://get.helm.sh/helm-{{ linux_desktop_helm_version }}-linux-{{ linux_desktop_release_arch }}.tar.gz"
+    checksum: "sha256:https://get.helm.sh/helm-{{ linux_desktop_helm_version }}-linux-{{ linux_desktop_release_arch }}.tar.gz.sha256sum"
+    dest: /tmp/linux-desktop-helm.tar.gz
+    mode: "0600"
+
+- name: Unpack Helm
+  when: not linux_desktop_release_tools.results[0].stat.exists
+  register: linux_desktop_helm
+  ansible.builtin.unarchive:
+    src: /tmp/linux-desktop-helm.tar.gz
+    remote_src: true
+    dest: /usr/local/bin
+    extra_opts: [--strip-components=1, --wildcards, "*/helm"]
+    creates: /usr/local/bin/helm
+
+- name: AWS CLI, checked against Amazon's signature
+  when: not linux_desktop_release_tools.results[1].stat.exists
+  register: linux_desktop_awscli
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      work=$(mktemp -d)
+      trap 'rm -rf "$work"' EXIT
+      export GNUPGHOME="$work/gnupg"
+      mkdir -m 700 "$GNUPGHOME"
+      gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys {{ linux_desktop_awscli_fingerprint }}
+      gpg --batch --with-colons --fingerprint {{ linux_desktop_awscli_fingerprint }} | grep -q '^fpr:::::::::{{ linux_desktop_awscli_fingerprint }}:$'
+      url=https://awscli.amazonaws.com/awscli-exe-linux-{{ linux_desktop_aws_arch }}.zip
+      curl -fsSLo "$work/awscli.zip" "$url"
+      curl -fsSLo "$work/awscli.zip.sig" "$url.sig"
+      gpg --batch --status-fd 1 --verify "$work/awscli.zip.sig" "$work/awscli.zip" | grep -q '^\[GNUPG:\] VALIDSIG {{ linux_desktop_awscli_fingerprint }} '
+      cd "$work" && unzip -q awscli.zip && ./aws/install --bin-dir /usr/local/bin --install-dir /usr/local/aws-cli
+    executable: /bin/bash
+    creates: /usr/local/bin/aws
+
+- name: Remove the Helm download
+  ansible.builtin.file:
+    path: /tmp/linux-desktop-helm.tar.gz
+    state: absent
+
+# Only what this role put there: a Helm or AWS CLI that was there before stays when the desktop is uninstalled.
+- name: Record the tools installed outside apt (uninstall removes them)
+  ansible.builtin.lineinfile:
+    path: "{{ linux_desktop_state_dir }}/installed-files"
+    line: "{{ item }}"
+    create: true
+    mode: "0600"
+  loop: >-
+    {{ (['/usr/local/bin/helm'] if linux_desktop_helm is changed else [])
+       + (['/usr/local/bin/aws', '/usr/local/bin/aws_completer', '/usr/local/aws-cli'] if linux_desktop_awscli is changed else []) }}

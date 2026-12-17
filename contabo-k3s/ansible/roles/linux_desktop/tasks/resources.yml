@@ -1,0 +1,52 @@
+# Limits on everything the desktop user runs (the RDP session, Xorg, GNOME, the browser): systemd's user-<uid>.slice.
+# Above MemoryMax the kernel kills the desktop's processes, never the pods. No restart of anything: the limits apply
+# to a running session at once.
+- name: The desktop user's id
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ linux_desktop_user }}"
+  register: linux_desktop_user_uid_lookup
+  check_mode: false
+
+- name: Keep the id
+  ansible.builtin.set_fact:
+    linux_desktop_uid: "{{ linux_desktop_user_uid_lookup.ansible_facts.getent_passwd[linux_desktop_user][1] }}"
+    linux_desktop_slice_properties:
+      MemoryHigh: "{{ linux_desktop_memory_high }}"
+      MemoryMax: "{{ linux_desktop_memory_max }}"
+      MemorySwapMax: "0"
+      CPUQuota: "{{ linux_desktop_cpu_quota }}"
+      CPUWeight: "{{ linux_desktop_cpu_weight }}"
+      IOWeight: "{{ linux_desktop_io_weight }}"
+      TasksMax: "{{ linux_desktop_tasks_max }}"
+
+- name: Slice drop-in directory
+  ansible.builtin.file:
+    path: "/etc/systemd/system/user-{{ linux_desktop_uid }}.slice.d"
+    state: directory
+    mode: "0755"
+
+- name: Desktop limits
+  ansible.builtin.copy:
+    content: |
+      # Managed by Ansible: linux_desktop role. Limits of everything {{ linux_desktop_user }} runs.
+      [Slice]
+      {% for key, value in linux_desktop_slice_properties.items() %}
+      {{ key }}={{ value }}
+      {% endfor %}
+    dest: "/etc/systemd/system/user-{{ linux_desktop_uid }}.slice.d/50-linux-desktop.conf"
+    mode: "0644"
+  register: linux_desktop_slice_dropin
+  notify: Reload systemd
+
+- name: Load the limits
+  ansible.builtin.meta: flush_handlers
+
+- name: Apply them to a session that is running now
+  ansible.builtin.command:
+    argv: "{{ ['systemctl', 'set-property', '--runtime', 'user-' ~ linux_desktop_uid ~ '.slice']
+              + linux_desktop_slice_properties.items() | map('join', '=') | list }}"
+  when:
+    - linux_desktop_slice_dropin is changed
+    - linux_desktop_node.user.sessions | default([]) | length > 0
+  changed_when: true

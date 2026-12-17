@@ -1,0 +1,225 @@
+# After every change (and for verify): the node is compared with how it was before this run. A check that fails
+# fails the run, after the report is written. A real graphical login is a separate step of the workflow
+# (contabo-k3s/desktop-session-test.sh): a running service proves the listener, not a working desktop.
+- name: Look at the node again
+  ansible.builtin.include_tasks: facts.yml
+
+- name: Effective SSH settings for root
+  ansible.builtin.command: /usr/sbin/sshd -T -C user=root,host=localhost,addr=127.0.0.1
+  register: linux_desktop_sshd_root
+  changed_when: false
+  check_mode: false
+
+# A new connection, not the one Ansible keeps open: proves SSH still lets root in after the change.
+- name: SSH to the node over a separate connection
+  ansible.builtin.command:
+    argv:
+      - ssh
+      - -o
+      - BatchMode=yes
+      - -o
+      - ControlMaster=no
+      - -o
+      - ControlPath=none
+      - -o
+      - ConnectTimeout=20
+      - -o
+      - StrictHostKeyChecking=accept-new
+      - -o
+      - >-
+        IdentityFile={{ hostvars[inventory_hostname].ansible_ssh_private_key_file
+                        | default(lookup('ansible.builtin.env', 'ANSIBLE_PRIVATE_KEY_FILE'), true)
+                        | default('~/.ssh/id_ed25519', true) }}
+      - -p
+      - "{{ hostvars[inventory_hostname].ansible_port | default(22) }}"
+      - "{{ hostvars[inventory_hostname].ansible_user | default('root') }}@{{ hostvars[inventory_hostname].ansible_host }}"
+      - "true"
+  environment:
+    SSH_AUTH_SOCK: ""
+  delegate_to: localhost
+  become: false
+  register: linux_desktop_ssh_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true  # the command line holds the node's address
+
+- name: Desktop user's access to the node's credentials
+  ansible.builtin.command:
+    argv: [runuser, -u, "{{ linux_desktop_user }}", --, test, -r, "{{ item }}"]
+  loop: "{{ linux_desktop_protected_paths }}"
+  register: linux_desktop_path_access
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: linux_desktop_node.user.exists
+
+- name: Netplan renderers before the first install
+  ansible.builtin.slurp:
+    src: "{{ linux_desktop_state_dir }}/netplan-renderers"
+  register: linux_desktop_renderers_record
+  failed_when: false
+  check_mode: false
+
+- name: Network settings in force
+  ansible.builtin.command: sysctl -n net.ipv4.tcp_congestion_control net.ipv4.tcp_slow_start_after_idle
+  register: linux_desktop_sysctl_now
+  changed_when: false
+  check_mode: false
+  when: linux_desktop_network_tuning | bool
+
+- name: Judge the checks
+  vars:
+    before: "{{ linux_desktop_before | default({'node': linux_desktop_node, 'k8s': linux_desktop_k8s, 'listeners': linux_desktop_listeners}) }}"
+    after: "{{ linux_desktop_node }}"
+    k8s: "{{ linux_desktop_k8s }}"
+    removing: "{{ linux_desktop_action == 'uninstall' and not ansible_check_mode }}"
+    reserving: "{{ linux_desktop_action == 'apply-resource-reservations' and not ansible_check_mode }}"
+    rdp_sockets: >-
+      {{ linux_desktop_listeners | selectattr('port', 'in', [linux_desktop_rdp_port | string, '3350']) | list }}
+    rdp_allowed: "{{ ['127.0.0.1', '::1', linux_desktop_rdp_bind_address] }}"
+    new_exposed: "{{ before.listeners | ld_new_exposed(linux_desktop_listeners) }}"
+    new_unhealthy: "{{ (k8s.unhealthy_pods | default([])) | difference(before.k8s.unhealthy_pods | default([])) }}"
+    readable: >-
+      {{ linux_desktop_path_access.results | default([]) | selectattr('rc', 'defined')
+         | selectattr('rc', 'equalto', 0) | map(attribute='item') | list }}
+    slice: "{{ after.user.slice | default({}) }}"
+    slice_wrong: >-
+      {{ slice | ld_slice_mismatches({
+           'MemoryHigh': linux_desktop_memory_high | human_to_bytes,
+           'MemoryMax': linux_desktop_memory_max | human_to_bytes,
+           'MemorySwapMax': 0,
+           'CPUQuota': linux_desktop_cpu_quota,
+           'CPUWeight': linux_desktop_cpu_weight,
+           'IOWeight': linux_desktop_io_weight,
+           'TasksMax': linux_desktop_tasks_max}) }}
+    admin_groups: "{{ linux_desktop_user_admin_groups if linux_desktop_user_admin | bool else [] }}"
+    privileged: >-
+      {{ after.user.groups | default([]) | intersect(linux_desktop_privileged_groups) | difference(admin_groups) }}
+    renderers_first: >-
+      {{ ((linux_desktop_renderers_record.content | default('') | b64decode | trim) or 'none').split() | reject('equalto', 'none') | list
+         if linux_desktop_renderers_record.content is defined else before.node.netplan.renderers }}
+    reservations_now: >-
+      {{ after.kubelet_reservations | dict2items | rejectattr('key', 'equalto', linux_desktop_reservation_file) | list }}
+    reservations_before: >-
+      {{ before.node.kubelet_reservations | dict2items | rejectattr('key', 'equalto', linux_desktop_reservation_file) | list }}
+  ansible.builtin.set_fact:
+    linux_desktop_checks:
+      - name: SSH (new connection as {{ hostvars[inventory_hostname].ansible_user | default('root') }})
+        ok: "{{ linux_desktop_ssh_check.rc == 0 }}"
+        detail: "{{ 'connected' if linux_desktop_ssh_check.rc == 0 else 'failed, exit ' ~ linux_desktop_ssh_check.rc }}"
+      - name: k3s-agent
+        ok: "{{ after.services['k3s-agent.service'].ActiveState | default('') == 'active' }}"
+        detail: "{{ after.services['k3s-agent.service'].ActiveState | default('missing') }}"
+      - name: Node Ready, no pressure
+        ok: "{{ k8s.ready | default(false) and not k8s.pressure | default(['unknown']) }}"
+        detail: >-
+          {{ ('Ready' if k8s.ready | default(false) else 'not Ready or unknown')
+             ~ (('; ' ~ k8s.pressure | join(', ')) if k8s.pressure | default([]) else '') }}
+      - name: Pods on the node
+        ok: "{{ k8s | length > 0 and new_unhealthy | length == 0 }}"
+        detail: >-
+          {{ k8s.pods | default('?') }} pods; {{ 'newly not ready: ' ~ new_unhealthy | join(', ') if new_unhealthy
+             else 'none newly unhealthy' }}
+      - name: Network interfaces and routes unchanged
+        ok: "{{ after.interfaces == before.node.interfaces and after.routes == before.node.routes }}"
+        detail: "{{ after.interfaces | list | join(', ') }}"
+      - name: Netplan renderer as before the desktop
+        ok: "{{ after.netplan.renderers | sort == renderers_first | sort }}"
+        detail: "{{ after.netplan.renderers | join(', ') or 'networkd (default)' }}"
+      - name: Netplan, NetworkManager and DNS unchanged
+        ok: >-
+          {{ after.netplan == before.node.netplan and after.networkmanager_conf == before.node.networkmanager_conf
+             and after.resolv_conf == before.node.resolv_conf and after.dns_ok
+             and (after.services['NetworkManager.service'].ActiveState | default('inactive') != 'active'
+                  or before.node.services['NetworkManager.service'].ActiveState | default('inactive') == 'active') }}
+        detail: "DNS {{ 'resolves' if after.dns_ok else 'fails' }}"
+      - name: Firewall unchanged
+        ok: "{{ after.ufw == before.node.ufw }}"
+        detail: "{{ after.ufw.status | first | default('unknown') }}, {{ after.ufw.added | length }} rules"
+      - name: Kubelet settings unchanged (other than this role's reservation)
+        ok: "{{ reservations_now == reservations_before }}"
+        detail: "{{ after.kubelet_reservations | dict2items | map(attribute='value') | flatten | join(', ') or 'none' }}"
+      - name: No new ports open to the network
+        ok: "{{ new_exposed | length == 0 }}"
+        detail: "{{ new_exposed | map(attribute='port') | map('string') | unique | join(', ') or 'none' }}"
+      - name: RDP listens on {{ 'nothing (removed)' if removing else (linux_desktop_rdp_bind_address | ld_address_kind) ~ ' only' }}
+        ok: >-
+          {{ (rdp_sockets | length == 0) if removing
+             else (rdp_sockets | length > 0
+                   and rdp_sockets | map(attribute='address') | difference(rdp_allowed) | length == 0
+                   and after.services['xrdp.service'].ActiveState | default('') == 'active'
+                   and after.services['xrdp-sesman.service'].ActiveState | default('') == 'active') }}
+        detail: >-
+          xrdp {{ after.services['xrdp.service'].ActiveState | default('not installed') }},
+          {{ rdp_sockets | map(attribute='address') | map('ld_address_kind') | unique | join(', ') or 'not listening' }}
+      - name: GNOME and xrdp{{ ' removed' if removing else '' }}
+        ok: >-
+          {{ (after.installed | intersect(linux_desktop_purge | default([])) | length == 0) if removing
+             else ('gnome-shell' in after.installed
+                   and after.installed | intersect(['xrdp', 'xorgxrdp']) | length == 2) }}
+        detail: >-
+          {{ after.installed | intersect(['ubuntu-desktop-minimal', 'gnome-shell', 'xrdp', 'xorgxrdp', 'firefox']) | join(', ') or 'none' }}{{
+             ('; xrdp ' ~ after.xrdp.version) if after.xrdp.version | default('') else '' }}
+      - name: No display manager, boot target unchanged
+        ok: >-
+          {{ after.default_target == before.node.default_target
+             and after.display_managers.values() | selectattr('ActiveState', 'defined')
+                 | selectattr('ActiveState', 'equalto', 'active') | list | length == 0 }}
+        detail: "{{ after.default_target }}"
+      - name: Desktop user {{ linux_desktop_user }}{{ ' (administrator)' if linux_desktop_user_admin | bool else '' }}
+        ok: >-
+          {{ removing or (after.user.exists and privileged | length == 0 and linux_desktop_rdp_group in after.user.groups
+                          and (not linux_desktop_user_admin | bool or 'sudo' in after.user.groups
+                               or 'sudo' not in linux_desktop_user_admin_groups)) }}
+        detail: >-
+          {{ ('groups ' ~ after.user.groups | join(', ')) if after.user.exists else 'no such user' }}{{
+             ('; sudo for every command' ~ (' without a password' if linux_desktop_user_sudo_nopasswd | bool else ''))
+             if linux_desktop_user_admin | bool and after.user.exists else '' }}
+      - name: Desktop user cannot read the node's credentials{{ ' (without sudo)' if linux_desktop_user_admin | bool else '' }}
+        ok: "{{ readable | length == 0 }}"
+        detail: "{{ ('readable: ' ~ readable | join(', ')) if readable else linux_desktop_protected_paths | length ~ ' paths checked' }}"
+      # Every limit the role sets, not only two: a MemoryHigh or CPUQuota that did not apply leaves the desktop able
+      # to take the whole machine.
+      - name: Desktop limits
+        ok: "{{ removing or not after.user.exists or slice_wrong | length == 0 }}"
+        detail: >-
+          MemoryMax {{ slice.MemoryMax | default('?') }}, MemoryHigh {{ slice.MemoryHigh | default('?') }},
+          CPU {{ slice.CPUQuotaPerSecUSec | default('?') }}/s, TasksMax {{ slice.TasksMax | default('?') }}{{
+          ('; not in force: ' ~ slice_wrong | join(', ')) if slice_wrong and after.user.exists and not removing else '' }}
+      - name: Memory and disk left
+        ok: >-
+          {{ after.memory.available >= 2 * 1073741824 and after.root_fs.available >= 10 * 1073741824 }}
+        detail: >-
+          {{ after.memory.available | ld_gib }} GiB memory available (before {{ before.node.memory.available | ld_gib }}),
+          {{ after.root_fs.available | ld_gib }} GiB free on / (before {{ before.node.root_fs.available | ld_gib }})
+      - name: Network settings (BBR)
+        network_tuning: true
+        ok: "{{ removing or ansible_check_mode or (linux_desktop_sysctl_now.stdout_lines | default([])) == ['bbr', '0'] }}"
+        detail: "{{ linux_desktop_sysctl_now.stdout_lines | default([]) | join(', ') or 'not read' }}"
+      - name: Graphical RDP login
+        ok: ~
+        detail: "{{ 'not applicable' if removing else 'separate workflow step (desktop-session-test.sh)' }}"
+
+- name: Leave out the network check when it is off
+  ansible.builtin.set_fact:
+    linux_desktop_checks: "{{ linux_desktop_checks | rejectattr('network_tuning', 'defined') | list }}"
+  when: not linux_desktop_network_tuning | bool or linux_desktop_action == 'uninstall'
+
+- name: Kubelet reservation in place (apply-resource-reservations only)
+  ansible.builtin.set_fact:
+    linux_desktop_checks: >-
+      {{ linux_desktop_checks + [{'name': 'Kubelet reservation', 'detail': 'checked against allocatable',
+                                  'ok': linux_desktop_reservation_file in linux_desktop_node.kubelet_reservations}] }}
+  when: linux_desktop_action == 'apply-resource-reservations' and not ansible_check_mode
+
+- name: Write the health report
+  ansible.builtin.include_tasks: report.yml
+  vars:
+    linux_desktop_report_name: health
+
+- name: Stop on failed checks
+  ansible.builtin.fail:
+    msg: >-
+      Failed: {{ linux_desktop_checks | selectattr('ok', 'equalto', false) | map(attribute='name') | join('; ') }}
+  when: linux_desktop_checks | selectattr('ok', 'equalto', false) | list | length > 0

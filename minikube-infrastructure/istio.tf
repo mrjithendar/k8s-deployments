@@ -2,13 +2,17 @@
 # for all four, plus the gateway's public routing (istio-edge) and the mesh-wide policies (istio-mesh). The host's
 # HAProxy sends every public connection to the gateway. Sidecars are injected only into namespaces labelled
 # istio-injection=enabled.
+#
+# Charts: Istio's own, unchanged, copied from the release tarball on GitHub into deploy/minikube/istio/charts/
+# (scripts/istio/vendor-charts.sh; version and checksum in its RELEASE file). Istio's chart repositories refuse
+# anonymous downloads: GCS since 2026-12-13, oci://gcr.io/istio-release/charts since 2026-12-17. Images: docker.io/istio
+# (global.hub in cni.yaml and istiod.yaml): registry.istio.io/release refuses anonymous pulls too, so a new node
+# (2026-12-17) could not pull install-cni.
 resource "helm_release" "istio_base" {
   name             = "istio-base"
   namespace        = "istio-system"
   create_namespace = true
-  repository       = "oci://gcr.io/istio-release/charts" # GCS chart repo returns 403 since 2026-12-13
-  chart            = "base"
-  version          = "1.30.7"
+  chart            = "${local.minikube}/istio/charts/base"
 
   wait    = true
   timeout = var.helm_timeout
@@ -18,12 +22,10 @@ resource "helm_release" "istio_base" {
 # container with NET_ADMIN and NET_RAW. Without it Pod Security "baseline" (namespace moks-sre) rejects every injected pod.
 # Chained to k3s's flannel; k3s's CNI paths are in deploy/minikube/istio/cni.yaml.
 resource "helm_release" "istio_cni" {
-  name       = "istio-cni"
-  namespace  = "istio-system"
-  repository = "oci://gcr.io/istio-release/charts" # GCS chart repo returns 403 since 2026-12-13
-  chart      = "cni"
-  version    = "1.30.7"
-  values     = [file("${local.minikube}/istio/cni.yaml")]
+  name      = "istio-cni"
+  namespace = "istio-system"
+  chart     = "${local.minikube}/istio/charts/cni"
+  values    = [file("${local.minikube}/istio/cni.yaml")]
 
   wait    = true
   timeout = var.helm_timeout
@@ -32,12 +34,10 @@ resource "helm_release" "istio_cni" {
 }
 
 resource "helm_release" "istiod" {
-  name       = "istiod"
-  namespace  = "istio-system"
-  repository = "oci://gcr.io/istio-release/charts" # GCS chart repo returns 403 since 2026-12-13
-  chart      = "istiod"
-  version    = "1.30.7"
-  values     = [file("${local.minikube}/istio/istiod.yaml")]
+  name      = "istiod"
+  namespace = "istio-system"
+  chart     = "${local.minikube}/istio/charts/istiod"
+  values    = [file("${local.minikube}/istio/istiod.yaml")]
 
   wait    = true
   timeout = var.helm_timeout
@@ -53,9 +53,7 @@ resource "helm_release" "istio_ingressgateway" {
   name             = "istio-ingressgateway"
   namespace        = "istio-ingress"
   create_namespace = true
-  repository       = "oci://gcr.io/istio-release/charts" # GCS chart repo returns 403 since 2026-12-13
-  chart            = "gateway"
-  version          = "1.30.7"
+  chart            = "${local.minikube}/istio/charts/gateway"
   values           = [for f in var.ingressgateway_values_files : file("${local.minikube}/istio/${f}")]
 
   wait    = true

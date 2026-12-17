@@ -16,6 +16,23 @@ istioMetrics:
 remoteWrite:
   enabled: true
   secretName: prometheus-remote-write-auth
+# Alertmanager (templates/alertmanager.yaml): delivers the firing rules of files/alerts.yml. One receiver, a webhook
+# to the jithendar.com web app (moks-cms POST /api/alerts/alertmanager, D-374), which emails them to the site's alert
+# recipients through the site's own mail provider: no SMTP credentials here. The bearer token is in Secret
+# monitoring/<webhook.secretName> (key token), made by a person, never in Git; the same value is the site's
+# ALERTMANAGER_WEBHOOK_TOKEN (jithendar.com kubernetes/30-jithendar-com.yaml). README "Alertmanager".
+# enabled: false removes Alertmanager and Prometheus's alerting block (the rules still show under Alerts).
+alertmanager:
+  enabled: true
+  image: prom/alertmanager:v0.35.1
+  webhook:
+    url: http://jithendar-com.jithendar.svc.cluster.local/api/alerts/alertmanager
+    secretName: alertmanager-webhook
+  # Grouping and repeats: one email per alert name and severity, at most every 5 minutes for changes, a reminder
+  # every 12 hours while it keeps firing, and one when it resolves. severity="info" rules are not sent.
+  groupWait: 30s
+  groupInterval: 5m
+  repeatInterval: 12h
 # Add Kubernetes-reachable scrape jobs here. Use Kubernetes service DNS names.
 # Only services whose /metrics endpoint answers are listed; files/alerts.yml uses these job names.
 extraScrapeConfigs:

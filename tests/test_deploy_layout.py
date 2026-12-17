@@ -7,6 +7,14 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 MINIKUBE = ROOT / 'deploy/minikube'
+# Upstream charts copied unchanged (scripts/istio/vendor-charts.sh): Istio's own layout, profiles and examples.
+VENDORED = (MINIKUBE / 'istio/charts',)
+
+
+def own_yaml():
+    for path in MINIKUBE.rglob('*.yaml'):
+        if not any(v in path.parents for v in VENDORED):
+            yield path
 
 
 def documents(path):
@@ -15,7 +23,7 @@ def documents(path):
 
 def test_no_duplicate_resource_identities():
     seen = set()
-    for path in MINIKUBE.rglob('*.yaml'):
+    for path in own_yaml():
         if 'templates' in path.parts or 'examples' in path.parts:
             continue
         for doc in documents(path):
@@ -42,7 +50,7 @@ def test_no_command_applies_a_parent_directory():
 
 
 def minikube_objects():
-    for path in MINIKUBE.rglob('*.yaml'):
+    for path in own_yaml():
         if 'templates' in path.parts:
             continue
         for doc in documents(path):

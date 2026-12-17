@@ -1,0 +1,35 @@
+# Read-only: what `apt-get install` of linux_desktop_guard_packages would do (apt's own simulation, -s), and stop on
+# anything a production node must not get from it: a removal, an upgrade or new install of a protected package
+# (systemd, the kernel, SSH, the network stack, containerd...), or a package that is never part of the desktop
+# (NetworkManager, CUPS, a second remote desktop...). Sets linux_desktop_apt (ld_apt_simulation) and adds blockers.
+- name: Simulate the package install (apt-get -s, changes nothing)
+  ansible.builtin.command:
+    argv: "{{ ['apt-get', '-s', '-q', '-o', 'Debug::NoLocking=true', 'install', '--no-install-recommends']
+              + linux_desktop_guard_packages }}"
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+  register: linux_desktop_apt_simulation
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Sort the simulation's packages
+  ansible.builtin.set_fact:
+    linux_desktop_apt: >-
+      {{ linux_desktop_apt_simulation.stdout
+         | ld_apt_simulation(linux_desktop_protected_packages, linux_desktop_forbidden_packages) }}
+
+- name: Record what apt would do that a production node must not get
+  ansible.builtin.set_fact:
+    linux_desktop_blockers: >-
+      {{ linux_desktop_blockers | default([])
+         + (['apt cannot resolve the packages (' ~ (linux_desktop_apt_simulation.stderr | trim)[-300:] ~ ')']
+            if linux_desktop_apt_simulation.rc != 0 else [])
+         + (['apt would REMOVE: ' ~ linux_desktop_apt.removals | join(', ')] if linux_desktop_apt.removals else [])
+         + (['apt would upgrade protected packages: ' ~ linux_desktop_apt.protected_upgrades | join(', ')
+             ~ ' (patch the node in a maintenance window first; this role never upgrades them)']
+            if linux_desktop_apt.protected_upgrades else [])
+         + (['apt would install protected packages: ' ~ linux_desktop_apt.protected_installs | join(', ')]
+            if linux_desktop_apt.protected_installs else [])
+         + (['apt would install packages that are never part of the desktop: '
+             ~ linux_desktop_apt.forbidden_installs | join(', ')] if linux_desktop_apt.forbidden_installs else []) }}

@@ -1,0 +1,8 @@
+# status: what the node and the desktop look like now. Changes nothing.
+- name: Look at the node
+  ansible.builtin.include_tasks: facts.yml
+
+- name: Write the status report
+  ansible.builtin.include_tasks: report.yml
+  vars:
+    linux_desktop_report_name: status

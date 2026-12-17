@@ -1,0 +1,216 @@
+# GNOME and xrdp settings. Safe to run again: every file is templated, every change goes through a handler. The
+# package's own xrdp files are copied once to the backup directory before the first change.
+- name: Keep the package's xrdp files (first time only)
+  ansible.builtin.copy:
+    src: "/etc/xrdp/{{ item }}"
+    remote_src: true
+    dest: "{{ linux_desktop_backup_dir }}/etc/xrdp/"
+    force: false
+    mode: preserve
+  loop: [xrdp.ini, sesman.ini, startwm.sh]
+  when: not ansible_check_mode
+
+# Ubuntu's xrdp uses the ssl-cert snakeoil key, readable by group ssl-cert only. Without the group xrdp falls back to
+# plain RDP security, which Windows App refuses or warns about.
+- name: Let xrdp read its TLS key
+  ansible.builtin.user:
+    name: xrdp
+    groups: [ssl-cert]
+    append: true
+  notify: Restart xrdp
+
+- name: Xrdp listener
+  ansible.builtin.template:
+    src: xrdp.ini.j2
+    dest: /etc/xrdp/xrdp.ini
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart xrdp
+
+- name: Xrdp sessions
+  ansible.builtin.template:
+    src: sesman.ini.j2
+    dest: /etc/xrdp/sesman.ini
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart xrdp-sesman
+
+# The role's own units: xrdp-sesman no longer stops whenever xrdp restarts.
+- name: Xrdp's systemd units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [xrdp.service, xrdp-sesman.service]
+  register: linux_desktop_xrdp_units
+  notify: Restart xrdp
+
+- name: Record the units as the role's (uninstall removes them)
+  ansible.builtin.lineinfile:
+    path: "{{ linux_desktop_state_dir }}/installed-files"
+    line: "/etc/systemd/system/{{ item }}"
+    create: true
+    mode: "0600"
+  loop: [xrdp.service, xrdp-sesman.service]
+
+- name: Systemd reads the units now
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: linux_desktop_xrdp_units is changed  # noqa: no-handler
+
+- name: GNOME session start
+  ansible.builtin.template:
+    src: startwm.sh.j2
+    dest: /etc/xrdp/startwm.sh
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: No administrator prompts for RDP users
+  ansible.builtin.template:
+    src: polkit-rdp.rules.j2
+    dest: /etc/polkit-1/rules.d/50-linux-desktop.rules
+    owner: root
+    group: root
+    mode: "0644"
+
+# Autostart entries in a directory read before the packages' (startwm.sh puts it first in XDG_CONFIG_DIRS).
+- name: Autostart overrides directory
+  ansible.builtin.file:
+    path: /etc/xdg/linux-desktop/autostart
+    state: directory
+    mode: "0755"
+
+- name: Background programs a remote session does without
+  ansible.builtin.copy:
+    content: |
+      # Ansible managed: linux_desktop role (linux_desktop_hidden_autostart).
+      [Desktop Entry]
+      Type=Application
+      Name={{ item }}
+      Hidden=true
+    dest: "/etc/xdg/linux-desktop/autostart/{{ item }}"
+    mode: "0644"
+  loop: "{{ linux_desktop_hidden_autostart if linux_desktop_lightweight | bool else [] }}"
+
+- name: Record the overrides directory as the role's (uninstall removes it)
+  ansible.builtin.lineinfile:
+    path: "{{ linux_desktop_state_dir }}/installed-files"
+    line: /etc/xdg/linux-desktop
+    create: true
+    mode: "0600"
+
+- name: Network settings for a far-away desktop (linux_desktop_network_tuning)
+  ansible.builtin.template:
+    src: sysctl-network.conf.j2
+    dest: /etc/sysctl.d/60-linux-desktop-network.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: linux_desktop_network_tuning | bool
+  register: linux_desktop_sysctl
+
+- name: BBR's module at boot
+  ansible.builtin.copy:
+    content: "# Ansible managed: linux_desktop role (linux_desktop_network_tuning)\ntcp_bbr\n"
+    dest: /etc/modules-load.d/linux-desktop-bbr.conf
+    mode: "0644"
+  when: linux_desktop_network_tuning | bool
+
+- name: BBR's module now
+  ansible.builtin.command: modprobe tcp_bbr
+  when: linux_desktop_sysctl is changed and not ansible_check_mode  # noqa: no-handler
+  changed_when: true
+
+- name: Apply the network settings now
+  ansible.builtin.command: sysctl --load /etc/sysctl.d/60-linux-desktop-network.conf
+  when: linux_desktop_sysctl is changed and not ansible_check_mode  # noqa: no-handler
+  changed_when: true
+
+- name: No network settings while the switch is off
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: [/etc/sysctl.d/60-linux-desktop-network.conf, /etc/modules-load.d/linux-desktop-bbr.conf]
+  when: not linux_desktop_network_tuning | bool
+
+- name: Record the network settings as the role's (uninstall removes them)
+  ansible.builtin.lineinfile:
+    path: "{{ linux_desktop_state_dir }}/installed-files"
+    line: "{{ item }}"
+    create: true
+    mode: "0600"
+  loop: [/etc/sysctl.d/60-linux-desktop-network.conf, /etc/modules-load.d/linux-desktop-bbr.conf]
+  when: linux_desktop_network_tuning | bool
+
+- name: Dconf directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - /etc/dconf/profile
+    - /etc/dconf/db/local.d
+
+- name: Dconf profile (user settings over the defaults below)
+  ansible.builtin.copy:
+    content: "user-db:user\nsystem-db:local\n"
+    dest: /etc/dconf/profile/user
+    force: false
+    mode: "0644"
+  register: linux_desktop_dconf_profile
+
+- name: Record the dconf profile as the role's (uninstall removes it)
+  ansible.builtin.lineinfile:
+    path: "{{ linux_desktop_state_dir }}/installed-files"
+    line: /etc/dconf/profile/user
+    create: true
+    mode: "0600"
+  when: linux_desktop_dconf_profile is changed  # noqa: no-handler
+
+- name: Desktop defaults (no sleep, no indexing)
+  ansible.builtin.template:
+    src: dconf-defaults.j2
+    dest: /etc/dconf/db/local.d/00-linux-desktop
+    mode: "0644"
+  notify: Update dconf
+
+# What `systemctl --global mask` does: a link to /dev/null in the user units of every user.
+- name: File indexer off for every desktop user  # noqa: risky-file-permissions
+  ansible.builtin.file:
+    path: /etc/systemd/user/tracker-miner-fs-3.service
+    src: /dev/null
+    state: "{{ 'link' if linux_desktop_disable_indexer | bool else 'absent' }}"
+    force: true
+
+- name: Which sleep targets are masked already
+  ansible.builtin.command: systemctl is-enabled {{ item }}  # noqa: command-instead-of-module
+  loop: "{{ linux_desktop_sleep_targets }}"
+  register: linux_desktop_sleep_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: The node never sleeps (sleep, suspend, hibernate masked)
+  ansible.builtin.systemd_service:
+    name: "{{ item.item }}"
+    masked: true
+  loop: "{{ linux_desktop_sleep_state.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stdout | trim != 'masked'
+
+- name: Record the sleep targets this role masked (uninstall unmasks only these)
+  ansible.builtin.lineinfile:
+    path: "{{ linux_desktop_state_dir }}/masked-units"
+    line: "{{ item.item }}"
+    create: true
+    mode: "0600"
+  loop: "{{ linux_desktop_sleep_state.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stdout | trim != 'masked'

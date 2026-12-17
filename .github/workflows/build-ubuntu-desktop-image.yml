@@ -1,0 +1,181 @@
+name: Build Ubuntu desktop image
+
+# The GUI node's desktop image (deploy/minikube/ubuntu-desktop/image): Ubuntu 24.04, Xfce, xrdp with TLS only, and the
+# engineering tools. Pull requests build, test and scan it; master also pushes it to ghcr.io/mrjithendar/ubuntu-desktop
+# and opens a pull request that pins its digest in the chart's values.yaml (image.digest). Terraform
+# (create-contabo-k3s.yml) installs the chart once that pull request is merged and the owner applies.
+#
+# No loop: the digest pull request changes values.yaml, so merging it runs this workflow again, but the tag is the same,
+# the image is already published, the digest matches, and the pin job stops without a change.
+#
+# Runs on a GitHub-hosted amd64 runner: the Contabo nodes are amd64, and the image is built for linux/amd64 only.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'deploy/minikube/ubuntu-desktop/image/**'
+      - 'deploy/minikube/ubuntu-desktop/tests/**'
+      - 'deploy/minikube/ubuntu-desktop/values.yaml'
+      - '.github/workflows/build-ubuntu-desktop-image.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'deploy/minikube/ubuntu-desktop/image/**'
+      - 'deploy/minikube/ubuntu-desktop/tests/**'
+      - 'deploy/minikube/ubuntu-desktop/values.yaml'
+      - '.github/workflows/build-ubuntu-desktop-image.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ubuntu-desktop-image-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Trivy and its vulnerability database, both from ghcr.io (amd64 image, pinned by digest).
+  TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.77.0@sha256:2549d88efbca87517ad102cbd43e741624b5ecd04cb86fa17798774f5a80844c
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The tag is a hash of every file in image/, and values.yaml must already name it: what is pushed is exactly what
+      # the chart runs, and a changed file can never reuse a tag that worker-4 has cached.
+      - name: Image tag
+        id: tag
+        working-directory: deploy/minikube/ubuntu-desktop
+        run: |
+          set -euo pipefail
+          hash="$(find image -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-12)"
+          want="noble-$hash"
+          have="$(yq -r '.image.tag' values.yaml)"
+          repo="$(yq -r '.image.repository' values.yaml)"
+          [[ "$repo" == ghcr.io/mrjithendar/ubuntu-desktop ]] || { echo "::error file=deploy/minikube/ubuntu-desktop/values.yaml::image.repository must be ghcr.io/mrjithendar/ubuntu-desktop"; exit 1; }
+          [[ "$have" == "$want" ]] || { echo "::error file=deploy/minikube/ubuntu-desktop/values.yaml::image.tag must be $want (image/ changed), not $have"; exit 1; }
+          echo "image=$repo:$want" >> "$GITHUB_OUTPUT"
+          echo "### Ubuntu desktop image: \`$repo:$want\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build
+        env:
+          IMAGE: ${{ steps.tag.outputs.image }}
+        run: docker build --pull --platform linux/amd64 -t "$IMAGE" deploy/minikube/ubuntu-desktop/image
+
+      # The image as the chart runs it, with a real RDP client: login, apps, reconnect, persistence, password
+      # rotation and the limits (deploy/minikube/ubuntu-desktop/tests/image-test.sh says what each check proves).
+      - name: Test with FreeRDP
+        env:
+          IMAGE: ${{ steps.tag.outputs.image }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends freerdp2-x11 xvfb xauth > /dev/null
+          echo "## Image tests" >> "$GITHUB_STEP_SUMMARY"
+          bash deploy/minikube/ubuntu-desktop/tests/image-test.sh "$IMAGE"
+
+      # Fails on a CRITICAL vulnerability in an Ubuntu package that has a fix (a rebuild picks it up); every other HIGH
+      # or CRITICAL finding, in packages or in the pinned tools, is listed in the summary for the owner to judge.
+      - name: Scan and SBOM
+        env:
+          IMAGE: ${{ steps.tag.outputs.image }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/trivy" "$RUNNER_TEMP/sbom"
+          trivy() {
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$RUNNER_TEMP/trivy:/root/.cache/trivy" \
+              -v "$RUNNER_TEMP/sbom:/sbom" "$TRIVY_IMAGE" image --quiet \
+              --db-repository ghcr.io/aquasecurity/trivy-db:2 --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1 "$@"
+          }
+          trivy --scanners vuln --severity HIGH,CRITICAL --format table "$IMAGE" > "$RUNNER_TEMP/report.txt" || true
+          {
+            echo "## Vulnerabilities (HIGH and CRITICAL)"
+            echo '```'
+            head -c 60000 "$RUNNER_TEMP/report.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          trivy --format cyclonedx --output /sbom/ubuntu-desktop.cdx.json "$IMAGE"
+          trivy --scanners vuln --pkg-types os --severity CRITICAL --ignore-unfixed --exit-code 1 "$IMAGE"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ubuntu-desktop-sbom
+          path: ${{ runner.temp }}/sbom/ubuntu-desktop.cdx.json
+          retention-days: 90
+
+      - name: Push
+        id: push
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        env:
+          IMAGE: ${{ steps.tag.outputs.image }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if docker manifest inspect "$IMAGE" > /dev/null 2>&1; then
+            echo "::notice::$IMAGE is already published"
+          else
+            docker push "$IMAGE"
+          fi
+          digest="$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' | jq -r .digest)"
+          docker logout ghcr.io
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::No digest for $IMAGE"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Digest: \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+
+  # Opens a pull request that sets image.digest, unless values.yaml already names it or the branch exists. The owner
+  # merges it; the chart refuses to render without a digest, so nothing deploys an image that was never tested.
+  # Needs "Allow GitHub Actions to create and approve pull requests" (Settings > Actions > General). GitHub starts no
+  # workflows for a pull request opened with this token, so its checks run when the owner pushes to it or reopens it.
+  pin:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.build.outputs.digest != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Pull request for the digest
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          values=deploy/minikube/ubuntu-desktop/values.yaml
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Bad digest"; exit 1; }
+          if [[ "$(yq -r '.image.digest' "$values")" == "$DIGEST" ]]; then
+            echo "::notice::values.yaml already pins $DIGEST"; exit 0
+          fi
+          branch="ubuntu-desktop-digest-${DIGEST:7:12}"
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "::notice::$branch already exists"; exit 0
+          fi
+          sed -i -E "s/^  digest: .*/  digest: \"$DIGEST\"/" "$values"
+          [[ "$(yq -r '.image.digest' "$values")" == "$DIGEST" ]] || { echo "::error::Could not set image.digest"; exit 1; }
+          tag="$(yq -r '.image.tag' "$values")"
+          git switch -c "$branch"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -qm "Pin the Ubuntu desktop image $tag to its digest" -- "$values"
+          git push -q origin "HEAD:refs/heads/$branch"
+          body="Sets image.digest for \`$tag\` to the digest that run $GITHUB_RUN_ID built, tested and pushed."
+          body+=$'\n\n'"After merging, run Create Contabo k3s (apply) to roll it out."
+          gh api "repos/$GITHUB_REPOSITORY/pulls" -f title="Pin the Ubuntu desktop image $tag" -f head="$branch" \
+            -f base=master -f body="$body" --jq '"::notice::Opened " + .html_url'

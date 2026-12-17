@@ -1,0 +1,241 @@
+# GNOME desktop on Contabo K3s worker 3
+
+A private Ubuntu GNOME desktop on worker 3, node name `worker-3` (`jithendar-worker-3` in the Contabo control panel,
+which shows `<cluster>-<node name>`; Contabo Cloud VPS 6 NVMe: 6 vCPU, 12 GB, Ubuntu 24.04), which
+stays a production k3s worker. The desktop is reached with RDP through an SSH tunnel; nothing new listens on the
+internet and the firewall is not changed.
+
+| Part | Path |
+| --- | --- |
+| Playbook (pins the host) | [`contabo-k3s/ansible/desktop.yml`](../contabo-k3s/ansible/desktop.yml) |
+| Role | [`contabo-k3s/ansible/roles/linux_desktop`](../contabo-k3s/ansible/roles/linux_desktop/README.md) (design and task files) |
+| Workflow | [`.github/workflows/contabo-worker-desktop.yml`](../.github/workflows/contabo-worker-desktop.yml), "Worker-3 desktop" |
+| Login test | [`contabo-k3s/desktop-session-test.sh`](../contabo-k3s/desktop-session-test.sh) |
+
+## Architecture
+
+```
+ Mac / iPhone (Windows App)                      worker-3
+ ─────────────────────────                       ─────────────────────────────────────────────────────────
+ RDP to localhost:13389 ──► ssh -L 13389:127.0.0.1:3389 ──► sshd :22 (key only, forward to 127.0.0.1:3389 only)
+                                                               │
+                                                               ▼
+                                                  xrdp 127.0.0.1:3389 ─► xrdp-sesman ─► Xorg (xorgxrdp)
+                                                                                         └► GNOME (Xorg session)
+                                                  user-<uid>.slice: MemoryMax 5G, CPUQuota 200%
+                                                  k3s-agent, containerd, pods: unchanged
+```
+
+- Only the workflow runs the playbook. It reads the cluster's Terraform state for the inventory (read only: no plan,
+  no apply, no reconcile) and stops unless the inventory has `worker-3` as exactly one k3s agent that is
+  not a server or the load balancer. The playbook checks the same again.
+- It shares the queue `terraform-contabo-k3s` with the cluster workflow, so it never runs while the cluster is
+  reconciled.
+- No display manager runs (gdm3 is masked), the boot target stays `multi-user.target`, the node never suspends.
+- The node's Kubernetes credentials, containerd's socket and the pods' volumes stay unreadable by the desktop user;
+  `verify` checks that as that user.
+
+## Secrets and variables
+
+In the GitHub environment `contabo-k3s` (the one the cluster uses). The workflow also uses its existing
+`SSH_PRIVATE_KEY` and `MK4_TERRAFORM_ROLE_ARN`.
+
+| Name | Kind | Value |
+| --- | --- | --- |
+| `DESKTOP_PASSWORD_HASH` | Secret | The desktop password as a crypt(3) hash, never the password. On Ubuntu: `mkpasswd -m yescrypt` (package `whois`). On macOS: `openssl passwd -6`. Paste the line that starts with `$y$` or `$6$`. |
+| `DESKTOP_SSH_PUBLIC_KEY` | Variable | The public half of a key on your Mac or iPhone, used only for the tunnel (for example `ssh-keygen -t ed25519 -f ~/.ssh/worker3-desktop`, then the `.pub` file). |
+
+The password is set when the account is created and changed only by `rotate-password`; other runs leave it alone.
+It is used for the RDP sign-in and unlocking the screen, never for SSH (the account has no SSH password login).
+
+## Resources
+
+| | Desktop and OS | Kubernetes pods |
+| --- | --- | --- |
+| Memory | about 5 GB: the desktop is capped at 5G (`MemoryMax`), throttled above 4G | about 7 GB |
+| CPU | at most 2 cores (`CPUQuota=200%`), half the weight of pods under contention | the rest |
+
+- The caps on the desktop apply with `install` and `configure` and need no restart.
+- The node's allocatable is lowered by `apply-resource-reservations` only (kubelet `system-reserved=cpu=2,memory=5Gi`,
+  through `/etc/rancher/k3s/config.yaml.d/50-linux-desktop.yaml`). Its report shows the allocatable before and after
+  and the pods' requests against it; it stops if the requests would no longer fit.
+- That action restarts k3s-agent. Running pods keep running, but for about a minute the node does not report status
+  and nothing new is scheduled on it. Pick a quiet moment, such as a weekend evening, when no deployment is running.
+  If the agent does not come back Ready, the role takes the reservation out and restarts it again.
+- Preflight asks Prometheus for the last 7 days of the node's memory (`linux_desktop_history_window`). A
+  point-in-time reading alone is not enough: if Prometheus does not answer, the report says so.
+
+Thresholds (each a variable in `defaults/main.yml`): 5 GiB available memory, 25 GiB free on `/`, 10% free inodes,
+no node pressure, a Ready node and a running agent, no other remote desktop or display manager.
+
+## Install
+
+1. Add the secret and variable above.
+2. Merge the pull request. The workflow runs from `master` only.
+3. Run the workflow with `action: preflight`. It changes nothing. Read the run's summary: node, Kubernetes,
+   resources, the APT simulation (what would be installed, nothing removed, no protected package touched), and the
+   blockers, if any.
+4. Run `action: install` with `check_mode` unticked. It runs the preflight again and stops on any blocker, installs,
+   then runs the health checks and a real RDP login with a throwaway user (deleted afterwards). (`install` in check
+   mode stops after the preflight: the steps after the packages need the packages.)
+5. Optional, in a quiet moment: `action: apply-resource-reservations` with `allow_k3s_agent_restart` ticked.
+
+The packages come from Ubuntu's archive (about 700 on a minimal server, the preflight lists them) plus Firefox from
+Mozilla's repository. Nothing already installed is upgraded.
+
+## Workflow actions
+
+Run from Actions → "Worker-3 desktop" → Run workflow. `target` has one choice.
+
+| Action | Changes the node | Notes |
+| --- | --- | --- |
+| `preflight` | No | The default. |
+| `install` | Yes | Preflight first; stops on blockers. `install_developer_tools` adds VS Code, Terraform, Node.js, kubectl, Helm and AWS CLI. |
+| `configure` | Yes | Re-applies settings (users, xrdp, session, limits, SSH tunnel rule); installs no desktop packages. |
+| `status` | No | Services, sessions, limits, listeners. |
+| `verify` | No | The health checks and the login test. |
+| `restart-rdp` | Yes | Restarts xrdp; connected clients drop and can reconnect. |
+| `apply-resource-reservations` | Yes | Needs `allow_k3s_agent_restart`. See Resources. |
+| `rotate-password` | Yes | Sets the password from `DESKTOP_PASSWORD_HASH`. |
+| `uninstall` | Yes | Needs `confirm_uninstall` set to `uninstall worker-3`. See Rollback. |
+
+`check_mode` (ticked by default) runs any action with `--check --diff`: nothing changes. Untick it to act. The
+summary of every run holds the reports; node addresses are masked because the repository's logs are public.
+
+## Connect from a Mac
+
+1. Start the tunnel (the key only allows this forward; there is no shell, so `-N` is required):
+
+   ```bash
+   ssh -N -i ~/.ssh/worker3-desktop -L 13389:127.0.0.1:3389 jithendar@<worker-3 public address>
+   ```
+
+   The address is in the Contabo control panel. Leave the command running. To keep it in `~/.ssh/config`:
+
+   ```
+   Host worker3-desktop
+     HostName <worker-3 public address>
+     User jithendar
+     IdentityFile ~/.ssh/worker3-desktop
+     IdentitiesOnly yes
+     LocalForward 13389 127.0.0.1:3389
+     ServerAliveInterval 30
+     SessionType none
+   ```
+
+   then `ssh worker3-desktop`.
+2. In Windows App: Add PC, PC name `localhost:13389`, user account `jithendar` with the desktop password. In the
+   PC's display settings, turn on dynamic resolution and leave "use all monitors" off. Clipboard is on.
+3. Close the window to disconnect: GNOME keeps running. Connect again to get the same session back. A disconnected
+   session ends after 24 hours (`linux_desktop_disconnected_timeout`).
+
+The first sign-in may show a certificate warning: xrdp uses the node's own self-signed certificate. Check the
+fingerprint once and accept it.
+
+## Connect from an iPhone or iPad
+
+Windows App for iOS cannot open an SSH tunnel itself, so a second app holds it:
+
+1. An SSH app with port forwarding (for example Termius): a host with the worker's address, user `jithendar` and the
+   private key (generate it in the app and put its public key in `DESKTOP_SSH_PUBLIC_KEY`, then run `configure`).
+   Add a local port forward: local port 13389 → `127.0.0.1:3389`. Start it.
+2. In Windows App, add a PC `localhost:13389` with user `jithendar`.
+3. iOS suspends apps in the background after a while; if Windows App loses the connection, open the SSH app to
+   restart the forward, then reconnect. The GNOME session is still there.
+
+This path was not tested on a phone before the first install.
+
+## Private RDP (no tunnel)
+
+Only for a private network both ends are on (for example the Contabo private network, or a VPN you run yourself;
+the role sets up no VPN). Change these in the role's `defaults/main.yml` through a pull request, then run
+`configure`:
+
+```
+linux_desktop_rdp_bind_address: <a private address of worker 3>
+linux_desktop_allow_private_bind: true
+```
+
+The role refuses public addresses and addresses that are not on the node. On the Contabo private network every node
+and every pod can reach that address (`prepare.yml` lets them in), so the RDP password is then the only gate. Port
+3389 is never opened in the firewall by this role; 3390 and VNC are never used. The tunnel is the safer choice.
+
+Apache Guacamole can use the same xrdp later: it is a normal RDP server with TLS and clipboard on.
+
+## Service management
+
+On the node, as root:
+
+```bash
+systemctl status xrdp xrdp-sesman          # the RDP services
+ss -ltnp | grep -E ':3389|:3350'           # 127.0.0.1 only
+loginctl list-sessions                     # desktop sessions
+systemctl status user-$(id -u jithendar).slice   # the limits and what the desktop uses
+loginctl terminate-user jithendar          # end the desktop session (files kept)
+```
+
+Use the workflow for anything else, so the role's record stays right.
+
+## Troubleshooting
+
+| Symptom | Look at |
+| --- | --- |
+| Windows App: can't connect | Is the tunnel running? `nc -z localhost 13389` on the Mac. On the node: `systemctl status xrdp`, `ss -ltn` shows `127.0.0.1:3389`. |
+| Sign-in fails | `journalctl -u xrdp-sesman -n 100` and `/var/log/xrdp-sesman.log`. The user must be in `rdp-users`; the password is the one from the last `rotate-password` or the first install. |
+| Black screen or the session closes at once | `~jithendar/.xsession-errors` and `~jithendar/.xorgxrdp.*.log`. Another session of the same user signed in at the console or on SSH with a display can block GNOME; `loginctl terminate-user jithendar` and retry. |
+| "Security layer" or TLS error | xrdp must read `/etc/ssl/private/ssl-cert-snakeoil.key`: `id xrdp` must show `ssl-cert`. Run `configure`. |
+| Slow or frozen desktop | The `status` report's rows "Desktop held back by its limits" and "Desktop rendering" say whether its CPU or memory cap is holding it back. A VPS has no GPU, so GNOME always draws with the CPU (llvmpipe): the role keeps GNOME light (no animations, solid background, no desktop icons). From far away, the Windows App over the SSH tunnel is smoother than the browser. On a k3s worker, pods are not affected. |
+| Network changed after a reboot | Should not happen: the role diverts `/lib/netplan/00-network-manager-all.yaml` (see the role README). `dpkg-divert --list | grep netplan` shows the diversion while the desktop is installed; `verify` checks the renderer. |
+| Run stops at "Check the inputs" | `check_mode` off for `uninstall` or `apply-resource-reservations` needs the confirmation or the restart flag. |
+
+## Rotating the password
+
+1. Make a new hash and replace `DESKTOP_PASSWORD_HASH`.
+2. Run `rotate-password` with `check_mode` unticked.
+3. GNOME's keyring (saved passwords, Wi-Fi is not used) is still locked with the old password. At the next sign-in
+   GNOME asks for the old one; or open "Passwords and Keys" and change the "Login" keyring's password.
+
+The hash never appears in logs (`no_log`), and only the actions that need it receive the secret.
+
+## Rollback and uninstall
+
+Run `uninstall` with `confirm_uninstall` = `uninstall worker-3` (dry run first with `check_mode`). If the
+kubelet reservation is in place, also tick `allow_k3s_agent_restart`; without it the uninstall stops and changes
+nothing.
+
+It:
+
+- purges only the packages the role's record says it installed (packages that were on the node before stay), with
+  an APT simulation first; never a plain `apt autoremove`;
+- removes the files, SSH rule, repositories and diversions it added, restores xrdp's settings from the first backup
+  where xrdp was there before, unmasks the units it masked and puts the boot target back;
+- removes the kubelet reservation (restarting k3s-agent) if allowed;
+- keeps `/home/jithendar` and locks the account; keeps `/var/backups/linux-desktop`;
+- leaves the node's cordon state as it found it and never drains;
+- then runs the health checks: SSH, k3s, network, firewall.
+
+## MOKS Lab
+
+`linux_desktop_moks_lab_enabled: false` (the default) creates nothing; if a `moks-lab` account already exists it is
+locked. Set it true to create a locked `moks-lab` account (no password, no shell, no privileged groups), ready for future
+MOKS Lab automation. It gets no Kubernetes access.
+
+## Observability
+
+Nothing is added to the monitoring stack. Suggestions, using the Prometheus and Grafana already in the cluster:
+
+- A Grafana panel of
+  `container_memory_working_set_bytes{job="kubernetes-cadvisor",node="worker-3",id=~"/user.slice/user-.*"}`
+  (the series the preflight reads, for the desktop's slice) next to the pods' memory on the node, to see how close
+  the desktop runs to its 5G cap.
+- An alert when the node reports MemoryPressure (for example `kube_node_status_condition` where kube-state-metrics
+  runs).
+- An alert on the node's available memory below 1 GiB for 10 minutes.
+- Watching the node's allocatable after `apply-resource-reservations`, so new deployments that no longer fit are
+  noticed.
+
+## Not covered
+
+Not tested before the first install: Windows App on a real Mac or iPhone, the developer tools (their vendors' key
+fingerprints are pinned in the role and checked; a mismatch stops the install), and a real k3s node. The role was
+tested end to end on a throwaway Ubuntu 24.04 machine with a real RDP sign-in to GNOME.

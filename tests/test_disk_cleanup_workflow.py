@@ -43,7 +43,9 @@ def test_applies_from_master_through_environment_contabo_k3s_one_run_at_a_time()
     assert 'args=(--yes --only "$ONLY")' in run
     assert 'if [[ "$DRY_RUN" != true ]]; then args+=(--apply); fi' in run
     # A scheduled run has no inputs: it applies everything with the script's defaults.
-    assert JOB['env'] == {'DRY_RUN': '${{ inputs.dry_run }}', 'ONLY': "${{ inputs.only || 'pods,nodes' }}"}
+    env = dict(JOB['env'])
+    assert env.pop('REDACT')   # the log masking every workflow shares (tests/test_workflows.py)
+    assert env == {'DRY_RUN': '${{ inputs.dry_run }}', 'ONLY': "${{ inputs.only || 'pods,nodes' }}"}
 
 
 def test_inputs_and_secrets_reach_the_shell_only_through_env():
@@ -61,5 +63,7 @@ def test_credentials_and_the_tunnel_are_removed_whatever_happened():
     assert last['if'] == 'always()'
     assert "pkill -f 'L 127.0.0.1:6443:'" in last['run']
     assert '"$RUNNER_TEMP/kubeconfig"' in last['run'] and '~/.ssh/k3s' in last['run']
-    access = JOB['steps'][step('$GITHUB_ENV')]['run']
-    assert '"$RUNNER_TEMP/kubeconfig" "$HOME/.ssh/k3s" >> "$GITHUB_ENV"' in access
+    # The shared step writes the kubeconfig to $RUNNER_TEMP/kubeconfig (its default) and opens the tunnel.
+    access = next(s for s in JOB['steps'] if s.get('uses') == './.github/actions/contabo-k3s-kubeconfig')
+    assert 'with' not in access
+    assert 'echo "SSH_KEY=$HOME/.ssh/k3s" >> "$GITHUB_ENV"' in JOB['steps'][step('$GITHUB_ENV')]['run']

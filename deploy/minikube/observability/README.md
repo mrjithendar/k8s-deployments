@@ -19,8 +19,10 @@ terraform -chdir=minikube-infrastructure apply -var-file=vars/mk4.tfvars
 
 - **Prometheus** scrapes itself, kubelet/cAdvisor on every node, the RoboShop
   services' `/metrics` endpoints (job `roboshop`), Loki and Alloy. Alert rules in
-  `prometheus/files/alerts.yml` are evaluated and shown under **Alerts**. No
-  Alertmanager is installed, so alerts are not delivered anywhere.
+  `prometheus/files/alerts.yml` are evaluated and shown under **Alerts**.
+  **Alertmanager** (same chart, `alertmanager.enabled`) emails critical and warning
+  alerts through jithendar.com's alert email; see
+  [Prometheus → Alertmanager](prometheus/README.md#alertmanager).
 - **Istio**: Prometheus scrapes each istiod replica (job `istiod`) and every sidecar's and gateway's Envoy stats
   (job `envoy-stats`, `:15090`, which bypasses Prometheus's own sidecar). Kiali and Grafana's **Platform · Istio
   mesh** and **Platform · Istio control plane** read them; see [Istio monitoring](../istio/README.md#monitoring).

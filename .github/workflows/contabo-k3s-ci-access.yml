@@ -34,13 +34,15 @@ on:
 permissions:
   contents: read
 
+# The same queue as create-contabo-k3s.yml: never while the cluster is reconciled (that restarts every k3s-agent), and
+# never cancelled halfway.
 concurrency:
-  group: contabo-k3s-ci-access
+  group: terraform-contabo-k3s
   cancel-in-progress: false
 
 env:
-  # As in create-contabo-k3s.yml: addresses and ids in what Ansible and Terraform print.
-  REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/\[id=[^]]*\]/[id=hidden]/g; s/\b[0-9]{9,10}\b/<id>/g; s/[0-9a-f]{32}/<hidden>/g'
+  # The log masking every workflow here shares (tests/test_workflows.py keeps them the same).
+  REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/ocid1\.[a-z0-9.-]+/ocid-hidden/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/\[id=[^]]*\]/[id=hidden]/g; s/\b[0-9]{9,10}\b/<id>/g; s/[0-9a-f]{32}/<hidden>/g'
   CONFIG: contabo-k3s/ci-access.yml
 
 jobs:
@@ -95,15 +97,10 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           jq -r '.repositories | keys_unsorted[]' "$RUNNER_TEMP/ci-access.json"
 
-      - name: The control-plane node
-        run: |
-          set -euo pipefail
-          terraform -chdir=contabo-k3s/terraform init -input=false -no-color >/dev/null
-          master="$(terraform -chdir=contabo-k3s/terraform output -json nodes \
-            | jq -r '[to_entries[] | select(.value.role == "server") | .value.ipv4] | first // empty')"
-          [[ -n "$master" ]] || { echo "::error::The cluster's state names no control-plane node: run create-contabo-k3s.yml first"; exit 1; }
-          echo "::add-mask::$master"
-          echo "MASTER=$master" >> "$GITHUB_ENV"
+      # Root's tunnel, for the setup: the control-plane node's address (MASTER) and the admin kubeconfig.
+      - uses: ./.github/actions/contabo-k3s-kubeconfig
+        with:
+          kubeconfig: ${{ runner.temp }}/admin.kubeconfig
 
       # A new key every run: the repositories get it in the last step.
       - name: Tunnel key and user kube-tunnel (ansible/api-tunnel.yml)
@@ -117,13 +114,10 @@ jobs:
             -e "$(jq -cn --arg key "$(awk '{print $1, $2}' "$RUNNER_TEMP/kube-tunnel.pub")" '{kube_tunnel_public_key: $key}')" \
             2>&1 | sed -u -E "$REDACT"
 
-      - name: Kubernetes API through SSH (root, for the setup)
+      - name: The cluster's CA certificate
         run: |
           set -euo pipefail
-          bash contabo-k3s/download-kubeconfig.sh -i ~/.ssh/k3s -o "$RUNNER_TEMP/admin.kubeconfig" --tunnel 6443 "$MASTER" 2>&1 \
-            | sed -u -E "$REDACT"
-          echo "KUBECONFIG=$RUNNER_TEMP/admin.kubeconfig" >> "$GITHUB_ENV"
-          KUBECONFIG="$RUNNER_TEMP/admin.kubeconfig" kubectl config view --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' \
+          kubectl config view --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' \
             > "$RUNNER_TEMP/ca.b64"
           [[ -s "$RUNNER_TEMP/ca.b64" ]] || { echo "::error::The cluster's kubeconfig has no CA certificate"; exit 1; }
 

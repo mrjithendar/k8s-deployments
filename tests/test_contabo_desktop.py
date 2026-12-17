@@ -300,7 +300,7 @@ def step(name):
 
 
 def test_workflow_is_manual_from_master_in_the_clusters_queue():
-    assert WORKFLOW['name'] == 'Contabo K3s - Worker Desktop Management'
+    assert WORKFLOW['name'] == 'Worker-3 desktop'
     assert set(WORKFLOW[True]) == {'workflow_dispatch'}
     assert WORKFLOW['permissions'] == {'contents': 'read'}
     assert JOB['permissions'] == {'contents': 'read', 'id-token': 'write'}

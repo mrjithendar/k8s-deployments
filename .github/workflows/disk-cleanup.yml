@@ -45,6 +45,7 @@ jobs:
       run:
         shell: bash
     env:
+      REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/ocid1\.[a-z0-9.-]+/ocid-hidden/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/\[id=[^]]*\]/[id=hidden]/g; s/\b[0-9]{9,10}\b/<id>/g; s/[0-9a-f]{32}/<hidden>/g'
       DRY_RUN: ${{ inputs.dry_run }}
       ONLY: ${{ inputs.only || 'pods,nodes' }}
 
@@ -60,19 +61,14 @@ jobs:
           ansible: "false"
           state-access: read
 
-      # The API only answers ADMIN_CIDRS, not this runner: as in create-contabo-k3s.yml, through SSH.
-      - name: Kubernetes API through SSH
+      - uses: ./.github/actions/contabo-k3s-kubeconfig
+
+      # disk-cleanup.sh prints each node's address (the private ones too); mask them all before it runs.
+      - name: Mask every node address
         run: |
           set -euo pipefail
-          terraform -chdir=contabo-k3s/terraform init -input=false -no-color >/dev/null
-          nodes="$(terraform -chdir=contabo-k3s/terraform output -json nodes)"
-          while IFS= read -r ip; do echo "::add-mask::$ip"; done < <(jq -r '.[].ipv4 // empty' <<<"$nodes")
-          master="$(jq -r '[to_entries[] | select(.value.role == "server") | .value.ipv4] | first // empty' <<<"$nodes")"
-          [[ -n "$master" ]] || { echo "::error::The cluster's state names no control-plane node: has create-contabo-k3s.yml run?"; exit 1; }
-          bash contabo-k3s/download-kubeconfig.sh -i ~/.ssh/k3s -o "$RUNNER_TEMP/kubeconfig" --tunnel 6443 "$master" >/dev/null
-          printf 'KUBECONFIG=%s\nSSH_KEY=%s\n' "$RUNNER_TEMP/kubeconfig" "$HOME/.ssh/k3s" >> "$GITHUB_ENV"
-          # disk-cleanup.sh prints each node's address (the private ones too); mask them all before it runs.
-          KUBECONFIG="$RUNNER_TEMP/kubeconfig" kubectl --request-timeout=20s get nodes -o json \
+          echo "SSH_KEY=$HOME/.ssh/k3s" >> "$GITHUB_ENV"
+          kubectl --request-timeout=20s get nodes -o json \
             | jq -r '.items[].status.addresses[] | select(.type | endswith("IP")) | .address' \
             | while IFS= read -r ip; do echo "::add-mask::$ip"; done
 

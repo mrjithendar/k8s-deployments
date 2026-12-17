@@ -1,0 +1,11 @@
+{{- include "ubuntu-desktop.check" . }}
+# Its own class: the owner's value decides what the desktop may push off worker-4 and what may push it off. Never
+# preempts on its own account beyond that value; preemptionPolicy stays the default.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "ubuntu-desktop.labels" . | nindent 4 }}
+value: {{ int64 .Values.priorityClass.value }}
+globalDefault: false
+description: Ubuntu desktop on the GUI node (deploy/minikube/ubuntu-desktop).

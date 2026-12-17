@@ -13,6 +13,10 @@ on:
       - '.github/workflows/create-contabo-k3s.yml'
       - '.github/workflows/contabo-k3s-ci-access.yml'
       - '.github/actions/contabo-k3s-setup/**'
+      - 'minikube-infrastructure/ubuntu-desktop.tf'
+      - 'minikube-infrastructure/tests/ubuntu-desktop.tftest.hcl'
+      - 'minikube-infrastructure/tests/fixtures/**'
+      - 'contabo-k3s/rdp-allowed-ips.txt'
 
 permissions:
   contents: read
@@ -48,6 +52,15 @@ jobs:
       # Mock providers: nothing is ordered.
       - name: terraform test
         run: terraform -chdir=contabo-k3s/terraform test -no-color
+
+      # The worker-4 desktop's release (minikube-infrastructure/ubuntu-desktop.tf): its variable, the allow-list
+      # parsing and its checks, with mock providers. Only that test file: it needs nothing else of the root.
+      - name: terraform test (minikube-infrastructure, Ubuntu desktop)
+        run: |
+          terraform -chdir=minikube-infrastructure fmt -check -diff ubuntu-desktop.tf _variables.tf tests/ubuntu-desktop.tftest.hcl
+          terraform -chdir=minikube-infrastructure init -backend=false -input=false -no-color > /dev/null
+          terraform -chdir=minikube-infrastructure validate -no-color
+          terraform -chdir=minikube-infrastructure test -no-color -filter=tests/ubuntu-desktop.tftest.hcl
 
       - name: reconcile.sh parses and prints its help
         run: |

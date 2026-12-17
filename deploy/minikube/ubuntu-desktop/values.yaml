@@ -1,0 +1,54 @@
+# Installed by minikube-infrastructure/ubuntu-desktop.tf, only where var.ubuntu_desktop is set (vars/contabo-k3s.tfvars).
+# Terraform sets resources, priorityClass.value and rdp.allowedCidrs; the chart refuses to render without the first two.
+
+# Built from image/ by .github/workflows/build-ubuntu-desktop-image.yml (amd64, pushed on master). The tag is a hash of
+# image/, so a changed Dockerfile needs a new tag here. The digest is the one that workflow prints after the push; the
+# chart refuses to render until it is set, so nothing runs an image that was never checked.
+image:
+  repository: ghcr.io/mrjithendar/ubuntu-desktop
+  tag: noble-d0e6ecd37ca1
+  digest: ""
+
+# The node it runs on (worker-4: node_labels in contabo-k3s/terraform/nodes.auto.tfvars). Its volume is a local-path
+# folder on that node, so the pod can only ever run there.
+nodeSelector:
+  moks.io/gui: "true"
+tolerations: []
+
+# Required: the owner's numbers (requests and limits, cpu and memory). Terraform passes var.ubuntu_desktop.
+resources: {}
+
+# Required: its own PriorityClass, so the owner decides what it may preempt and what preempts it. The value is the
+# owner's (Terraform: var.ubuntu_desktop.priority); the default class of every other pod here is 0.
+priorityClass:
+  value: null
+
+# The user's home, the TLS certificate and the host keys live on one volume: local-path (Retain, pinned to the node).
+storage:
+  storageClass: local-path
+  size: 50Gi
+
+# Optional: size of /dev/shm (a memory-backed emptyDir counted against the memory limit). Browsers want more than the
+# container default of 64Mi; unset keeps that default.
+shmSize: null
+
+# The login is "desktop"; its password is key "password" of this Secret, created outside Git
+# (.github/workflows/ubuntu-desktop-password.yml, from a Contabo secret). The pod sets it at every start.
+user: desktop
+passwordSecret: ubuntu-desktop-password
+
+rdp:
+  # NodePort on worker-4's public address. Only the addresses below reach it: the NetworkPolicy matches the client's
+  # own address, which externalTrafficPolicy Local keeps (no SNAT); the other nodes have no endpoint and drop it.
+  nodePort: 31389
+  # From contabo-k3s/rdp-allowed-ips.txt (Terraform). Empty: no Service at all, and the NetworkPolicy admits nobody;
+  # kubectl port-forward still reaches the desktop.
+  allowedCidrs: []
+
+# Outbound: DNS, and the internet without the private ranges (pods, Services, the nodes' private network): the
+# desktop browses, it does not reach the cluster's databases.
+egress:
+  deniedCidrs: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]
+
+# Ignored: a hash of the chart's files (minikube-infrastructure/_variables.tf, chart_checksum).
+chartChecksum: ""

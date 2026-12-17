@@ -1,0 +1,117 @@
+name: Build Ubuntu desktop image
+
+# The GUI node's desktop image (deploy/minikube/ubuntu-desktop/image): Ubuntu 24.04, Xfce, xrdp with TLS only. Pull
+# requests build and test it; master also pushes it to ghcr.io/mrjithendar/ubuntu-desktop and prints its digest, which
+# the chart's values.yaml then pins (image.digest). Terraform (create-contabo-k3s.yml) installs the chart.
+#
+# Runs on a GitHub-hosted amd64 runner: the Contabo nodes are amd64, and the image is built for linux/amd64 only.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'deploy/minikube/ubuntu-desktop/image/**'
+      - 'deploy/minikube/ubuntu-desktop/values.yaml'
+      - '.github/workflows/build-ubuntu-desktop-image.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'deploy/minikube/ubuntu-desktop/image/**'
+      - 'deploy/minikube/ubuntu-desktop/values.yaml'
+      - '.github/workflows/build-ubuntu-desktop-image.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ubuntu-desktop-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The tag is a hash of every file in image/, and values.yaml must already name it: what is pushed is exactly what
+      # the chart runs, and a changed file can never reuse a tag that worker-4 has cached.
+      - name: Image tag
+        id: tag
+        working-directory: deploy/minikube/ubuntu-desktop
+        run: |
+          set -euo pipefail
+          hash="$(find image -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-12)"
+          want="noble-$hash"
+          have="$(yq -r '.image.tag' values.yaml)"
+          repo="$(yq -r '.image.repository' values.yaml)"
+          [[ "$repo" == ghcr.io/mrjithendar/ubuntu-desktop ]] || { echo "::error file=deploy/minikube/ubuntu-desktop/values.yaml::image.repository must be ghcr.io/mrjithendar/ubuntu-desktop"; exit 1; }
+          [[ "$have" == "$want" ]] || { echo "::error file=deploy/minikube/ubuntu-desktop/values.yaml::image.tag must be $want (image/ changed), not $have"; exit 1; }
+          echo "image=$repo:$want" >> "$GITHUB_OUTPUT"
+          echo "### Ubuntu desktop image: \`$repo:$want\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build
+        env:
+          IMAGE: ${{ steps.tag.outputs.image }}
+        run: docker build --pull --platform linux/amd64 -t "$IMAGE" deploy/minikube/ubuntu-desktop/image
+
+      # As the chart runs it (every capability dropped but the ones it adds, no privilege escalation): it starts, takes
+      # its password from the file, makes its certificate on the volume, and listens on 3389 with TLS only.
+      - name: Smoke test
+        env:
+          IMAGE: ${{ steps.tag.outputs.image }}
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          install -d -m 0700 "$work/secret" "$work/data"
+          (umask 077; openssl rand -base64 18 | tr -d '\n' > "$work/secret/password")
+          docker run -d --name desktop --platform linux/amd64 \
+            --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add SETUID --cap-add SETGID \
+            --cap-add KILL --cap-add AUDIT_WRITE --security-opt no-new-privileges \
+            -v "$work/secret:/run/secrets/desktop:ro" -v "$work/data:/var/lib/desktop" -p 127.0.0.1:13389:3389 "$IMAGE"
+          for _ in $(seq 60); do
+            if (exec 3<>/dev/tcp/127.0.0.1/13389) 2>/dev/null; then break; fi
+            sleep 2
+          done
+          docker logs desktop
+          (exec 3<>/dev/tcp/127.0.0.1/13389) || { echo "::error::Nothing listens on 3389"; exit 1; }
+          docker exec desktop bash -euo pipefail -c '
+            grep -qx "security_layer=tls" /etc/xrdp/xrdp.ini
+            grep -qx "ssl_protocols=TLSv1.2, TLSv1.3" /etc/xrdp/xrdp.ini
+            grep -qx "AllowRootLogin=false" /etc/xrdp/sesman.ini
+            test -s /var/lib/desktop/tls/cert.pem && test "$(stat -c %a /var/lib/desktop/tls/key.pem)" = 640
+            test "$(stat -c %U /home/desktop)" = desktop
+            test "$(getent shadow desktop | cut -d: -f2 | cut -c1)" = "\$"
+            command -v firefox startxfce4 >/dev/null
+          '
+          if docker logs desktop 2>&1 | grep -qF -- "$(cat "$work/secret/password")"; then
+            echo "::error::The password reached the container's log"; exit 1
+          fi
+          docker rm -f desktop >/dev/null
+
+      - name: Push
+        id: push
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        env:
+          IMAGE: ${{ steps.tag.outputs.image }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if docker manifest inspect "$IMAGE" > /dev/null 2>&1; then
+            echo "::notice::$IMAGE is already published"
+          else
+            docker push "$IMAGE"
+          fi
+          digest="$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' | jq -r .digest)"
+          docker logout ghcr.io
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::No digest for $IMAGE"; exit 1; }
+          echo "::notice::Set image.digest in deploy/minikube/ubuntu-desktop/values.yaml to $digest"
+          echo "Digest: \`$digest\` (set it as image.digest in deploy/minikube/ubuntu-desktop/values.yaml)" >> "$GITHUB_STEP_SUMMARY"

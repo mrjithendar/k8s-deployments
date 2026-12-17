@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Entry point of the desktop container (tini runs it as PID 1's child). At every start:
+#   1. the user's home on the volume (/home), made from /etc/skel the first time;
+#   2. the user's password, from the Secret mounted at /run/secrets/desktop/password (never logged);
+#   3. the TLS certificate on the volume (/var/lib/desktop/tls), made the first time, and its fingerprint logged so a
+#      client can check it;
+#   4. the system D-Bus, xrdp-sesman and xrdp, in the foreground. When either xrdp process ends, the container ends
+#      and Kubernetes starts it again.
+set -euo pipefail
+user="${DESKTOP_USER:-desktop}"
+password_file=/run/secrets/desktop/password
+tls=/var/lib/desktop/tls
+
+id -u "$user" >/dev/null 2>&1 || { echo "No user $user in the image." >&2; exit 1; }
+[[ -s "$password_file" ]] || { echo "No password: Secret key \"password\" is missing or empty ($password_file)." >&2; exit 1; }
+
+home="/home/$user"
+if [[ ! -d "$home" ]]; then
+  cp -rT /etc/skel "$home"
+  chown -R "$user:$user" "$home"
+  chmod 0750 "$home"
+  echo "Made $home."
+fi
+
+# chpasswd reads "user:password" from stdin: the password is never on a command line or in the environment.
+{ printf '%s:' "$user"; tr -d '\n' < "$password_file"; printf '\n'; } | chpasswd
+echo "Password of $user set from the Secret."
+
+install -d -m 0750 -o root -g ssl-cert "$tls"
+if [[ ! -s "$tls/key.pem" || ! -s "$tls/cert.pem" ]]; then
+  (umask 027; openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj "/CN=ubuntu-desktop" \
+    -keyout "$tls/key.pem" -out "$tls/cert.pem" 2>/dev/null)
+  echo "Made a TLS certificate."
+fi
+chown root:ssl-cert "$tls/key.pem" "$tls/cert.pem"
+chmod 0640 "$tls/key.pem"
+chmod 0644 "$tls/cert.pem"
+echo "RDP certificate $(openssl x509 -in "$tls/cert.pem" -noout -fingerprint -sha256)"
+
+install -d -m 0755 /run/dbus
+rm -f /run/dbus/pid /var/run/xrdp/xrdp.pid /var/run/xrdp/xrdp-sesman.pid
+dbus-daemon --system --fork
+
+xrdp-sesman --nodaemon &
+sesman=$!
+xrdp --nodaemon &
+xrdp=$!
+stop() { kill -TERM "$sesman" "$xrdp" 2>/dev/null || true; wait; }
+# Stop both on SIGTERM (a drain or a new image), so sessions end with the pod.
+trap 'stop; exit 0' TERM INT
+wait -n
+echo "An xrdp process ended; stopping." >&2
+stop
+exit 1

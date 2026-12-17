@@ -60,3 +60,14 @@ redis_tenants = {
 # One Valkey pod per worker (three here, two on mk4): losing a whole worker leaves two of three Sentinels, a majority,
 # so a replica takes over on its own. mk4 keeps the default 2, where that needs a hand-run `sentinel failover`.
 redis_replicas = 3
+
+# The Ubuntu desktop over RDP on worker-4 (ubuntu-desktop.tf, docs/contabo-worker-4-desktop.md). Off until the owner
+# sets the numbers: they are the owner's to choose, and the release is not installed without them. Uncomment and fill in:
+# ubuntu_desktop = {
+#   cpu_request    = ""   # CPUs ("1", "0.5") or millicores ("500m")
+#   memory_request = ""   # Mi or Gi
+#   cpu_limit      = ""
+#   memory_limit   = ""
+#   priority       = null # its PriorityClass value; every other pod here has 0
+#   # shm_size     = ""   # optional: /dev/shm for the browser, counted against memory_limit
+# }

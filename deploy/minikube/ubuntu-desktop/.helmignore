@@ -1,0 +1,2 @@
+# The image's build context (built by .github/workflows/build-ubuntu-desktop-image.yml), not part of the chart.
+image/

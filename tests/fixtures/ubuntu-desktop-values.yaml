@@ -1,0 +1,11 @@
+# Test values for deploy/minikube/ubuntu-desktop (tests/test_ubuntu_desktop.py, tests/test_yaml_layout.py). The
+# numbers and the digest are placeholders for rendering only, not the owner's choices or a published image.
+image:
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+resources:
+  requests: {cpu: "1", memory: 1Gi}
+  limits: {cpu: "2", memory: 2Gi}
+priorityClass:
+  value: 100
+rdp:
+  allowedCidrs: [192.0.2.10/32, 198.51.100.0/24]

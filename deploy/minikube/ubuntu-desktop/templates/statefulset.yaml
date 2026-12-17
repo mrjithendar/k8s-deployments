@@ -1,0 +1,109 @@
+{{- include "ubuntu-desktop.check" . }}
+# One desktop, one volume. A StatefulSet never runs two pods for one volume: on a drain the old pod is gone before the
+# new one starts, and the new one waits for worker-4 (its volume is a folder there) until the node is back.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "ubuntu-desktop.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  serviceName: {{ .Release.Name }}
+  podManagementPolicy: OrderedReady
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels: {{- include "ubuntu-desktop.labels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "ubuntu-desktop.labels" . | nindent 8 }}
+      annotations:
+        # Not in the mesh: RDP is TLS end to end, and the pod calls nothing in the cluster.
+        sidecar.istio.io/inject: "false"
+    spec:
+      priorityClassName: {{ .Release.Name }}
+      nodeSelector: {{- toYaml .Values.nodeSelector | nindent 8 }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # Gives the session time to save its files when the pod stops (a drain or a new image).
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: desktop
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}@{{ .Values.image.digest }}"
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DESKTOP_USER
+              value: {{ .Values.user | quote }}
+          ports:
+            - name: rdp
+              containerPort: 3389
+              protocol: TCP
+          # Root inside the container: xrdp-sesman checks the password with PAM and starts the session as the user.
+          # Every capability is dropped but the few that needs (all allowed by Pod Security "baseline"), never privileged.
+          securityContext:
+            privileged: false
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: [ALL]
+              add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL, AUDIT_WRITE]
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          startupProbe:
+            tcpSocket:
+              port: rdp
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket:
+              port: rdp
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: rdp
+            periodSeconds: 20
+            failureThreshold: 3
+          volumeMounts:
+            - name: data
+              mountPath: /home
+              subPath: home
+            - name: data
+              mountPath: /var/lib/desktop
+              subPath: system
+            - name: password
+              mountPath: /run/secrets/desktop
+              readOnly: true
+            {{- if .Values.shmSize }}
+            - name: shm
+              mountPath: /dev/shm
+            {{- end }}
+      volumes:
+        - name: password
+          secret:
+            secretName: {{ .Values.passwordSecret }}
+            defaultMode: 0400
+            items:
+              - key: password
+                path: password
+        {{- if .Values.shmSize }}
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ .Values.shmSize }}
+        {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels: {{- include "ubuntu-desktop.labels" . | nindent 10 }}
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: {{ .Values.storage.storageClass }}
+        resources:
+          requests:
+            storage: {{ .Values.storage.size }}

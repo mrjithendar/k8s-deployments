@@ -1,0 +1,131 @@
+# The Ubuntu desktop on the GUI node (ubuntu-desktop.tf). Mock providers only: no cluster is contacted.
+# Run: terraform init -backend=false && terraform test -filter=tests/ubuntu-desktop.tftest.hcl
+mock_provider "helm" {}
+mock_provider "kubernetes" {
+  override_data {
+    target = data.kubernetes_secret_v1.gateway_basic_auth
+    values = {
+      data = {
+        "prometheus-remote-write" = "a:{SHA}AAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        "prometheus"              = "a:{SHA}AAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        "loki-push"               = "a:{SHA}AAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        "loki-read"               = "a:{SHA}AAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        "redis"                   = "a:{SHA}AAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        "docling"                 = "a:{SHA}AAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      }
+    }
+  }
+}
+mock_provider "random" {}
+mock_provider "time" {}
+
+# The numbers below are test values, not a recommendation: the owner chooses the real ones (vars/contabo-k3s.tfvars).
+variables {
+  postgres_allowed_ips               = ["192.0.2.1/32"]
+  redis_allowed_ips                  = ["192.0.2.1/32"]
+  github_runners_config_url          = "https://github.com/mrjithendar"
+  github_runners_app_id              = "1"
+  github_runners_app_installation_id = "2"
+  github_runners_app_private_key     = "-----BEGIN RSA PRIVATE KEY-----"
+  rdp_allowlist_file                 = "tests/fixtures/rdp-allowed-ips.txt"
+}
+
+run "ubuntu_desktop_off_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(helm_release.ubuntu_desktop) == 0 && length(kubernetes_namespace_v1.ubuntu_desktop) == 0
+    error_message = "Without var.ubuntu_desktop there is no desktop."
+  }
+}
+
+run "ubuntu_desktop_with_the_owners_numbers" {
+  command = plan
+  variables {
+    ubuntu_desktop = {
+      cpu_request    = "1"
+      memory_request = "1Gi"
+      cpu_limit      = "2"
+      memory_limit   = "2Gi"
+      priority       = 100
+    }
+  }
+
+  assert {
+    condition     = helm_release.ubuntu_desktop[0].namespace == "ubuntu-desktop" && helm_release.ubuntu_desktop[0].wait == false
+    error_message = "Release ubuntu-desktop is in namespace ubuntu-desktop and does not wait for the pod (it needs the password Secret first)."
+  }
+
+  assert {
+    condition = (
+      kubernetes_namespace_v1.ubuntu_desktop[0].metadata[0].labels["pod-security.kubernetes.io/enforce"] == "baseline" &&
+      kubernetes_namespace_v1.ubuntu_desktop[0].metadata[0].labels["istio-injection"] == "disabled"
+    )
+    error_message = "Namespace ubuntu-desktop enforces Pod Security baseline and stays out of the mesh."
+  }
+
+  assert {
+    condition = yamldecode(helm_release.ubuntu_desktop[0].values[1]) == {
+      resources = {
+        requests = { cpu = "1", memory = "1Gi" }
+        limits   = { cpu = "2", memory = "2Gi" }
+      }
+      priorityClass = { value = 100 }
+      shmSize       = null
+      rdp           = { allowedCidrs = ["192.0.2.10/32", "198.51.100.0/24"] }
+    }
+    error_message = "The chart gets the owner's numbers and the allow-list, comments dropped and bare addresses as /32."
+  }
+
+  assert {
+    condition     = can(yamldecode(helm_release.ubuntu_desktop[0].values[0]).chartChecksum)
+    error_message = "A template edit re-plans the release (chart_checksum)."
+  }
+}
+
+run "ubuntu_desktop_without_an_allowlist_file" {
+  command = plan
+  variables {
+    rdp_allowlist_file = "tests/fixtures/no-such-file.txt"
+    ubuntu_desktop     = { cpu_request = "1", memory_request = "1Gi", cpu_limit = "2", memory_limit = "2Gi", priority = 100 }
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.ubuntu_desktop[0].values[1]).rdp.allowedCidrs == []
+    error_message = "No allow-list file: nobody reaches RDP directly."
+  }
+}
+
+run "ubuntu_desktop_refuses_a_network_with_host_bits" {
+  command = plan
+  variables {
+    rdp_allowlist_file = "tests/fixtures/rdp-allowed-ips-host-bits.txt"
+    ubuntu_desktop     = { cpu_request = "1", memory_request = "1Gi", cpu_limit = "2", memory_limit = "2Gi", priority = 100 }
+  }
+  expect_failures = [helm_release.ubuntu_desktop]
+}
+
+run "ubuntu_desktop_refuses_a_network_wider_than_16" {
+  command = plan
+  variables {
+    rdp_allowlist_file = "tests/fixtures/rdp-allowed-ips-too-wide.txt"
+    ubuntu_desktop     = { cpu_request = "1", memory_request = "1Gi", cpu_limit = "2", memory_limit = "2Gi", priority = 100 }
+  }
+  expect_failures = [helm_release.ubuntu_desktop]
+}
+
+run "ubuntu_desktop_refuses_a_bad_quantity" {
+  command = plan
+  variables {
+    ubuntu_desktop = { cpu_request = "1", memory_request = "1GB", cpu_limit = "2", memory_limit = "2Gi", priority = 100 }
+  }
+  expect_failures = [var.ubuntu_desktop]
+}
+
+run "ubuntu_desktop_refuses_a_system_priority" {
+  command = plan
+  variables {
+    ubuntu_desktop = { cpu_request = "1", memory_request = "1Gi", cpu_limit = "2", memory_limit = "2Gi", priority = 2000000000 }
+  }
+  expect_failures = [var.ubuntu_desktop]
+}

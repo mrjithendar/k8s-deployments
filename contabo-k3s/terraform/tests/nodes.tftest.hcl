@@ -55,6 +55,7 @@ mock_provider "external" {
 # Every variable is set here: terraform test also reads nodes.auto.tfvars, whose real values must not change the tests.
 variables {
   plans           = { V153 = "server", V166 = "agent", V155 = "lb" }
+  node_labels     = {}
   load_balancer   = "haproxy"
   cloudflare      = null
   private_network = false
@@ -62,7 +63,6 @@ variables {
   image_id        = "d64d5c6c-9dda-4e38-8174-0ee282474d8a"
   ssh_public_key  = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA0000000000000000000000000000000000000000000"
   lab_worker      = null
-  node_labels     = {}
 }
 
 run "servers_and_inventory" {
@@ -314,6 +314,43 @@ run "unknown_region_is_refused" {
   expect_failures = [var.region]
 }
 
+# worker-4's moks.io/gui label (nodes.auto.tfvars) reaches k3s through the agent's arguments, on that node only.
+run "node_labels_reach_only_their_node" {
+  command = apply
+
+  variables {
+    node_labels = { worker-2 = { "moks.io/gui" = "true" } }
+  }
+
+  assert {
+    condition = (strcontains(ansible_host.node["worker-2"].variables.extra_agent_args, "--node-label=moks.io/gui=true")
+      && !strcontains(ansible_host.node["worker-1"].variables.extra_agent_args, "--node-label")
+    && !strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--node-label"))
+    error_message = "A node's labels go to that node's k3s arguments only."
+  }
+}
+
+# Labels for a node that is not (yet) in the account only warn: the plan that takes the server over must run.
+run "node_labels_for_a_missing_node_warn" {
+  command = plan
+
+  variables {
+    node_labels = { worker-9 = { "moks.io/gui" = "true" } }
+  }
+
+  expect_failures = [check.node_labels_name_k3s_nodes]
+}
+
+run "node_labels_must_be_valid_kubernetes_labels" {
+  command = plan
+
+  variables {
+    node_labels = { worker-1 = { "moks.io/gui" = "yes please" } }
+  }
+
+  expect_failures = [var.node_labels]
+}
+
 run "public_key_is_checked" {
   command = plan
   variables {
@@ -444,41 +481,4 @@ run "lab_worker_network_needs_the_network" {
     lab_worker = { node_name = "linux-lab", display_name = "linux-lab", private_network = true }
   }
   expect_failures = [var.lab_worker]
-}
-
-# worker-4's moks.io/gui label (nodes.auto.tfvars) reaches k3s through the agent's arguments, on that node only.
-run "node_labels_reach_only_their_node" {
-  command = apply
-
-  variables {
-    node_labels = { worker-2 = { "moks.io/gui" = "true" } }
-  }
-
-  assert {
-    condition = (strcontains(ansible_host.node["worker-2"].variables.extra_agent_args, "--node-label=moks.io/gui=true")
-      && !strcontains(ansible_host.node["worker-1"].variables.extra_agent_args, "--node-label")
-    && !strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--node-label"))
-    error_message = "A node's labels go to that node's k3s arguments only."
-  }
-}
-
-# Labels for a node that is not (yet) in the account only warn: the plan that takes the server over must run.
-run "node_labels_for_a_missing_node_warn" {
-  command = plan
-
-  variables {
-    node_labels = { worker-9 = { "moks.io/gui" = "true" } }
-  }
-
-  expect_failures = [check.node_labels_name_k3s_nodes]
-}
-
-run "node_labels_must_be_valid_kubernetes_labels" {
-  command = plan
-
-  variables {
-    node_labels = { worker-1 = { "moks.io/gui" = "yes please" } }
-  }
-
-  expect_failures = [var.node_labels]
 }

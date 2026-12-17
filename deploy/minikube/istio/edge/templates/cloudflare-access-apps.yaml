@@ -31,6 +31,8 @@ spec:
       when:
         - key: connection.sni
           notValues: {{ include "edge.tlsSnis" $ }}
+        - key: destination.port
+          notValues: {{ include "edge.tcpPorts" $ }}
     # {{ .name }}: a valid token, but for another application.
     - to:
         - operation:
@@ -40,6 +42,8 @@ spec:
           notValues: [{{ $audience | quote }}]
         - key: connection.sni
           notValues: {{ include "edge.tlsSnis" $ }}
+        - key: destination.port
+          notValues: {{ include "edge.tcpPorts" $ }}
     {{- else }}
     # {{ .name }}: closed (Cloudflare Access off, or no AUD tag in cloudflare.access.appAudiences).
     - to:
@@ -48,6 +52,8 @@ spec:
       when:
         - key: connection.sni
           notValues: {{ include "edge.tlsSnis" $ }}
+        - key: destination.port
+          notValues: {{ include "edge.tcpPorts" $ }}
     {{- end }}
     {{- end }}
 {{- end }}{{ end }}

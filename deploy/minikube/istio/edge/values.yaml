@@ -33,6 +33,12 @@ gateway:
       # libpq 17+ with sslnegotiation=direct requires the server to select ALPN "postgresql".
       alpn: [postgresql]
     - host: redis/redis.jithendar.com
+  # Gateway ports that carry plain TCP for other charts, with no TLS and so no SNI: the Ubuntu desktop's RDP
+  # (deploy/minikube/ubuntu-desktop, rdp.jithendar.com:3389). On TCP, Istio drops a DENY rule's HTTP fields (paths,
+  # headers, request principals), so the Cloudflare rules here would refuse every connection on these ports: the
+  # client connects, then the gateway closes it (Windows App error 0x4). The chart that owns the port decides who
+  # may connect (its own allow-list).
+  tcpPorts: ["3389"]
 
 # The routing table for jithendar.com. First match wins, so a prefix that begins with another one comes first
 # (/prometheus/api/v1/write before /prometheus). A delegate that does not exist (an application not installed) drops

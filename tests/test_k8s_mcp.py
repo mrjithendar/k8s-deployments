@@ -127,7 +127,7 @@ def test_the_prefix_is_closed_until_its_access_application_is_set():
         assert policy['action'] == 'DENY'
         (rule,) = policy['rules']
         assert rule['to'] == [{'operation': {'paths': ['/k3s-mcp', '/k3s-mcp/*']}}]
-        assert 'from' not in rule and [w['key'] for w in rule['when']] == ['connection.sni']
+        assert 'from' not in rule and [w['key'] for w in rule['when']] == ['connection.sni', 'destination.port']
 
 
 def test_only_the_mcp_application_s_token_opens_the_prefix():

@@ -248,3 +248,21 @@ def test_every_sign_in_page_is_behind_cloudflare_access():
                'cloudflare-access')['spec']['rules'][0]['to'][0]['operation']['paths']
     assert {'/chat', '/chat/*', '/rag/playground', '/rag/playground/*'} <= set(paths)
     assert not {'/rag', '/rag/*'} & set(paths)   # the RAG API itself stays public
+
+
+def test_http_deny_rules_never_touch_the_plain_tcp_ports():
+    """On TCP, Istio drops a DENY rule's HTTP fields (paths, headers, request principals). The RDP port has no SNI
+    to exclude it by, so without the port condition these Cloudflare rules refused every RDP connection: the client
+    connected, then the gateway closed it (Windows App error 0x4)."""
+    assert VALUES['gateway']['tcpPorts'] == ['3389']
+    docs = render('--set', 'cloudflare.proxied=true', *ACCESS, '--set-json', 'cloudflare.public=["/grafana"]',
+                  '--set-json', 'cloudflare.access.appAudiences={"k8s-mcp": "mcp-aud"}')
+    names = ['cloudflare-forged-header', 'cloudflare-public', 'cloudflare-access', 'cloudflare-access-apps']
+    for name in names:
+        rules = of(docs, 'AuthorizationPolicy', name)['spec']['rules']
+        assert rules
+        for rule in rules:
+            assert {'key': 'destination.port', 'notValues': ['3389']} in rule['when'], name
+    # Access on but no AUD tag for the app: its closed rule stays off the RDP port too.
+    closed = of(render('--set', 'cloudflare.proxied=true', *ACCESS), 'AuthorizationPolicy', 'cloudflare-access-apps')
+    assert all({'key': 'destination.port', 'notValues': ['3389']} in r['when'] for r in closed['spec']['rules'])

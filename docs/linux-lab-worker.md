@@ -37,7 +37,8 @@ the end that `ssh.service` and `xrdp.service` still run.
   apply, then the `network` action.
 - **A cluster apply never drains or deletes it.** `drain-removed.yml` skips nodes labelled `moks.io/workload=lab`
   and the lab worker's node name.
-- **Mode.** `linux_lab_mode` in `contabo-k3s/ansible/inventory/linux-lab.yml` is `standalone`. `network`, `join`,
+- **Mode.** `linux_lab_mode` in `contabo-k3s/ansible/inventory/linux-lab.yml` is `dedicated-worker` (owner's approval,
+  2026-12-17). `network`, `join`,
   `configure` and `upgrade` need `dedicated-worker`; `remove` needs it back at `standalone`. Each change is a pull
   request the owner approves. In `dedicated-worker` mode the desktop playbook's preflight accepts the k3s agent it
   otherwise stops on.
@@ -82,4 +83,6 @@ reads Terraform's state only, and filters addresses and ids out of its public lo
 4. Pull request: `linux_lab_mode: dedicated-worker`. After approval, `network`, then `join`, then `verify`.
 
 Undo at any point with `rollback`, then a pull request back to `standalone` (and `private_network = false` if wanted).
-Nothing here has run on linux-lab yet.
+Done so far (2026-12-17, owner's approval): preflight, one restart for the private network card, `private_network =
+true` (#158) and the cluster apply, `dedicated-worker` mode. Not done: step 1, the snapshot, which is taken in the
+Contabo control panel; `rollback` is the undo.

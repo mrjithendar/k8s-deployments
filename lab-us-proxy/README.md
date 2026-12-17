@@ -15,7 +15,7 @@ with a US home region, or a paid VM in a subscribed US region. Squid:
 - no cache, no `X-Forwarded-For`, no `Via`; no SSH port open (the VM is set up by cloud-init and replaced, never
   logged in to); Ubuntu security updates install themselves.
 
-Run **Actions → Lab US proxy (Oracle Cloud)**: `plan`, then `apply`. `apply` checks the proxy from the control-plane
+Run **Actions → Lab browser proxy**: `plan`, then `apply`. `apply` checks the proxy from the control-plane
 node (the answer must come from the home region's country, never Germany, and a request without the password must get 407) and writes the Secret. Run
 `apply` again after the cluster's nodes change. `destroy` removes the Secret, then the VM and its network.
 

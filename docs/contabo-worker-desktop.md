@@ -9,7 +9,7 @@ internet and the firewall is not changed.
 | --- | --- |
 | Playbook (pins the host) | [`contabo-k3s/ansible/desktop.yml`](../contabo-k3s/ansible/desktop.yml) |
 | Role | [`contabo-k3s/ansible/roles/linux_desktop`](../contabo-k3s/ansible/roles/linux_desktop/README.md) (design and task files) |
-| Workflow | [`.github/workflows/contabo-worker-desktop.yml`](../.github/workflows/contabo-worker-desktop.yml), "Contabo K3s - Worker Desktop Management" |
+| Workflow | [`.github/workflows/contabo-worker-desktop.yml`](../.github/workflows/contabo-worker-desktop.yml), "Worker-3 desktop" |
 | Login test | [`contabo-k3s/desktop-session-test.sh`](../contabo-k3s/desktop-session-test.sh) |
 
 ## Architecture
@@ -85,7 +85,7 @@ Mozilla's repository. Nothing already installed is upgraded.
 
 ## Workflow actions
 
-Run from Actions → "Contabo K3s - Worker Desktop Management" → Run workflow. `target` has one choice.
+Run from Actions → "Worker-3 desktop" → Run workflow. `target` has one choice.
 
 | Action | Changes the node | Notes |
 | --- | --- | --- |

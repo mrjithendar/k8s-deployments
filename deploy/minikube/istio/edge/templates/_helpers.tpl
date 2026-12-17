@@ -20,3 +20,9 @@ spec:
 {{- define "edge.tlsSnis" -}}
 {{- $out := list }}{{ range .Values.gateway.tls }}{{ $out = append $out (last (splitList "/" .host)) }}{{ end }}{{ toJson $out }}
 {{- end }}
+
+{{/* destination.port values of the plain TCP ports (gateway.tcpPorts): HTTP-only DENY rules must never apply to them
+     either, as they carry no SNI to exclude them by. */}}
+{{- define "edge.tcpPorts" -}}
+{{- $out := list }}{{ range .Values.gateway.tcpPorts }}{{ $out = append $out (toString .) }}{{ end }}{{ toJson $out }}
+{{- end }}

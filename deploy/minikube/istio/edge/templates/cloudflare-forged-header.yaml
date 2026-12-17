@@ -20,4 +20,6 @@ spec:
           values: ["*"]
         - key: connection.sni
           notValues: {{ include "edge.tlsSnis" . }}
+        - key: destination.port
+          notValues: {{ include "edge.tcpPorts" . }}
 {{- end }}

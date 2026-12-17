@@ -72,7 +72,7 @@ def test_the_shared_step_comes_after_the_ssh_key():
             before = steps[:i]
             assert any(s.get('uses') == './.github/actions/contabo-k3s-setup' or '~/.ssh/k3s' in s.get('run', '')
                        for s in before), f'{name} {job_name}'
-    assert users == 5
+    assert users == 6
 
 
 def test_the_shared_step_masks_before_it_prints():

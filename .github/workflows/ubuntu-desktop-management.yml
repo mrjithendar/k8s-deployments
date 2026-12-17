@@ -46,7 +46,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/[0-9a-f]{32}/<hidden>/g'
+  REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/ocid1\.[a-z0-9.-]+/ocid-hidden/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/\[id=[^]]*\]/[id=hidden]/g; s/\b[0-9]{9,10}\b/<id>/g; s/[0-9a-f]{32}/<hidden>/g'
 
 jobs:
   manage:
@@ -83,18 +83,7 @@ jobs:
           state-access: read
           ansible: "false"
 
-      # The API only answers ADMIN_CIDRS, not this runner: an SSH tunnel to the control-plane node reaches it.
-      - name: Kubernetes API through SSH
-        run: |
-          set -euo pipefail
-          terraform -chdir=contabo-k3s/terraform init -input=false -no-color >/dev/null
-          master="$(terraform -chdir=contabo-k3s/terraform output -json nodes \
-            | jq -r '[to_entries[] | select(.value.role == "server") | .value.ipv4] | first // empty')"
-          [[ -n "$master" ]] || { echo "::error::The cluster's state names no control-plane node"; exit 1; }
-          echo "::add-mask::$master"
-          bash contabo-k3s/download-kubeconfig.sh -i ~/.ssh/k3s -o "$RUNNER_TEMP/kubeconfig" --tunnel 6443 "$master" 2>&1 \
-            | sed -u -E "$REDACT"
-          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/contabo-k3s-kubeconfig
 
       # The value goes from Contabo to a file only this job can read, and from there into the Secret: never to the log
       # or a command line.
@@ -125,7 +114,7 @@ jobs:
           # The pod sets the password when it starts: a new one needs a restart. It ends any open session.
           if [[ "$ACTION" == rotate-password ]] && kubectl -n ubuntu-desktop get statefulset ubuntu-desktop >/dev/null 2>&1 \
             && [[ "$(kubectl -n ubuntu-desktop get statefulset ubuntu-desktop -o jsonpath='{.spec.replicas}')" != 0 ]]; then
-            bash deploy/minikube/ubuntu-desktop/desktop-ctl.sh restart
+            bash deploy/minikube/ubuntu-desktop/desktop-ctl.sh restart 2>&1 | sed -u -E "$REDACT"
             echo "ubuntu-desktop restarted with the new password; the old one no longer works" >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -133,8 +122,12 @@ jobs:
         if: inputs.action != 'set-password' && inputs.action != 'rotate-password'
         env:
           ACTION: ${{ inputs.action }}
-        run: bash deploy/minikube/ubuntu-desktop/desktop-ctl.sh "$ACTION"
+        run: |
+          set -euo pipefail
+          bash deploy/minikube/ubuntu-desktop/desktop-ctl.sh "$ACTION" 2>&1 | sed -u -E "$REDACT"
 
-      - name: remove kubeconfig
+      - name: remove kubeconfig and tunnel
         if: always()
-        run: rm -f "$RUNNER_TEMP/kubeconfig"
+        run: |
+          rm -f "$RUNNER_TEMP/kubeconfig"
+          pkill -f 'L 127.0.0.1:6443:' || true

@@ -703,7 +703,9 @@ jobs:
       # is not a desktop that runs. Fails if the desktop should run and does not; warns if it has no password yet.
       - name: Ubuntu desktop
         if: inputs.action == 'apply'
-        run: bash deploy/minikube/ubuntu-desktop/desktop-ctl.sh verify
+        run: |
+          set -euo pipefail
+          bash deploy/minikube/ubuntu-desktop/desktop-ctl.sh verify 2>&1 | sed -u -E "$REDACT"
 
       # The plan, the kubeconfig and the SSH tunnel hold credentials or access.
       - name: remove plan, kubeconfig, tunnel and key

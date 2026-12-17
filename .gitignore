@@ -24,6 +24,3 @@ cloudflare-secrets.yaml
 **/**/*-secrets.yaml
 kubeconf*
 
-# cluster-migration/migrate.sh copies: databases and volume contents.
-cluster-migration/backups/
-cluster-migration/data/

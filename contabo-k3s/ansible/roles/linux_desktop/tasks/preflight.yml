@@ -51,7 +51,6 @@
       {{ linux_desktop_protected_stat.results | selectattr('stat.exists') | selectattr('stat.roth') | map(attribute='item') | list
          + linux_desktop_protected_stat.results | selectattr('stat.exists') | selectattr('stat.issock')
            | selectattr('stat.woth') | map(attribute='item') | list }}
-    kube: "{{ linux_desktop_kubernetes_node | bool }}"
     other_desktops: >-
       {{ node.installed | intersect(['xfce4', 'kde-plasma-desktop', 'mate-desktop-environment', 'lxde', 'cinnamon',
                                      'tigervnc-standalone-server', 'x11vnc', 'gnome-remote-desktop']) }}
@@ -68,11 +67,8 @@
             else ['k3s-agent is not active (' ~ node.services['k3s-agent.service'].ActiveState | default('missing') ~ ')'])
          + (['k3s (server) runs here: this is a control-plane node']
             if node.services['k3s.service'].ActiveState | default('') == 'active' else [])
-         + (['k3s-agent runs here: this is a cluster node, not a standalone machine (use desktop.yml)']
-            if not kube and not linux_desktop_dedicated_lab_worker | bool
-               and node.services['k3s-agent.service'].ActiveState | default('') == 'active' else [])
          + (['the Kubernetes API could not be asked about this node: ' ~ linux_desktop_kube_error]
-            if kube and not k8s else [])
+            if not k8s else [])
          + (['node is not Ready in Kubernetes'] if k8s and not k8s.ready else [])
          + (['node reports ' ~ k8s.pressure | join(', ')] if k8s and k8s.pressure else [])
          + (['node has control-plane role'] if k8s and 'control-plane' in k8s.roles else [])

@@ -61,17 +61,6 @@
   failed_when: false
   check_mode: false
 
-# The desktop's way out (linux_desktop_proxy): through the loopback forwarder, a website must answer and must not see
-# Germany (the node's own country), the same test as lab-us-proxy/check-proxy.sh.
-- name: Websites through the lab proxy
-  ansible.builtin.command:
-    argv: [curl, -sS, --max-time, "20", -x, "http://127.0.0.1:{{ linux_desktop_proxy_port }}", https://ipinfo.io/country]
-  register: linux_desktop_proxy_country
-  changed_when: false
-  failed_when: false
-  check_mode: false
-  when: linux_desktop_proxy | bool and not ansible_check_mode and linux_desktop_action != 'uninstall'
-
 - name: Network settings in force
   ansible.builtin.command: sysctl -n net.ipv4.tcp_congestion_control net.ipv4.tcp_slow_start_after_idle
   register: linux_desktop_sysctl_now
@@ -89,12 +78,6 @@
     rdp_sockets: >-
       {{ linux_desktop_listeners | selectattr('port', 'in', [linux_desktop_rdp_port | string, '3350']) | list }}
     rdp_allowed: "{{ ['127.0.0.1', '::1', linux_desktop_rdp_bind_address] }}"
-    # linux-lab's allow-listed public RDP (roles/linux_lab_rdp): one systemd socket on a public address, in front of
-    # xrdp on loopback, behind its own firewall. Judged by that role's rdp-allow; not a new port here.
-    rdp_public_proxy: >-
-      {{ linux_desktop_listeners | selectattr('port', 'equalto', linux_desktop_rdp_port | string)
-         | map(attribute='address') | map('ld_address_kind') | select('equalto', 'public') | list | length
-         if linux_desktop_rdp_allowlist_proxy | bool else 0 }}
     new_exposed: "{{ before.listeners | ld_new_exposed(linux_desktop_listeners) }}"
     new_unhealthy: "{{ (k8s.unhealthy_pods | default([])) | difference(before.k8s.unhealthy_pods | default([])) }}"
     readable: >-
@@ -113,10 +96,6 @@
     admin_groups: "{{ linux_desktop_user_admin_groups if linux_desktop_user_admin | bool else [] }}"
     privileged: >-
       {{ after.user.groups | default([]) | intersect(linux_desktop_privileged_groups) | difference(admin_groups) }}
-    built_xrdp: >-
-      {{ linux_desktop_xrdp_source | bool and after.xrdp.path | default('') == '/usr/local/sbin/xrdp'
-         and after.xrdp.version | default('') == linux_desktop_xrdp_version }}
-    xrdp_waits: "{{ linux_desktop_xrdp_postponed | default(false) | bool }}"
     renderers_first: >-
       {{ ((linux_desktop_renderers_record.content | default('') | b64decode | trim) or 'none').split() | reject('equalto', 'none') | list
          if linux_desktop_renderers_record.content is defined else before.node.netplan.renderers }}
@@ -130,17 +109,14 @@
         ok: "{{ linux_desktop_ssh_check.rc == 0 }}"
         detail: "{{ 'connected' if linux_desktop_ssh_check.rc == 0 else 'failed, exit ' ~ linux_desktop_ssh_check.rc }}"
       - name: k3s-agent
-        kubernetes: true
         ok: "{{ after.services['k3s-agent.service'].ActiveState | default('') == 'active' }}"
         detail: "{{ after.services['k3s-agent.service'].ActiveState | default('missing') }}"
       - name: Node Ready, no pressure
-        kubernetes: true
         ok: "{{ k8s.ready | default(false) and not k8s.pressure | default(['unknown']) }}"
         detail: >-
           {{ ('Ready' if k8s.ready | default(false) else 'not Ready or unknown')
              ~ (('; ' ~ k8s.pressure | join(', ')) if k8s.pressure | default([]) else '') }}
       - name: Pods on the node
-        kubernetes: true
         ok: "{{ k8s | length > 0 and new_unhealthy | length == 0 }}"
         detail: >-
           {{ k8s.pods | default('?') }} pods; {{ 'newly not ready: ' ~ new_unhealthy | join(', ') if new_unhealthy
@@ -162,7 +138,6 @@
         ok: "{{ after.ufw == before.node.ufw }}"
         detail: "{{ after.ufw.status | first | default('unknown') }}, {{ after.ufw.added | length }} rules"
       - name: Kubelet settings unchanged (other than this role's reservation)
-        kubernetes: true
         ok: "{{ reservations_now == reservations_before }}"
         detail: "{{ after.kubelet_reservations | dict2items | map(attribute='value') | flatten | join(', ') or 'none' }}"
       - name: No new ports open to the network
@@ -172,28 +147,20 @@
         ok: >-
           {{ (rdp_sockets | length == 0) if removing
              else (rdp_sockets | length > 0
-                   and rdp_sockets | map(attribute='address') | difference(rdp_allowed) | length == rdp_public_proxy | int
+                   and rdp_sockets | map(attribute='address') | difference(rdp_allowed) | length == 0
                    and after.services['xrdp.service'].ActiveState | default('') == 'active'
                    and after.services['xrdp-sesman.service'].ActiveState | default('') == 'active') }}
         detail: >-
           xrdp {{ after.services['xrdp.service'].ActiveState | default('not installed') }},
-          {{ rdp_sockets | map(attribute='address') | map('ld_address_kind') | unique | join(', ') or 'not listening' }}{{
-             ' (public: the allow-list socket)' if rdp_public_proxy | int > 0 else '' }}
+          {{ rdp_sockets | map(attribute='address') | map('ld_address_kind') | unique | join(', ') or 'not listening' }}
       - name: GNOME and xrdp{{ ' removed' if removing else '' }}
         ok: >-
           {{ (after.installed | intersect(linux_desktop_purge | default([])) | length == 0) if removing
              else ('gnome-shell' in after.installed
-                   and (built_xrdp or after.installed | intersect(['xrdp', 'xorgxrdp']) | length == 2)) }}
+                   and after.installed | intersect(['xrdp', 'xorgxrdp']) | length == 2) }}
         detail: >-
           {{ after.installed | intersect(['ubuntu-desktop-minimal', 'gnome-shell', 'xrdp', 'xorgxrdp', 'firefox']) | join(', ') or 'none' }}{{
-             ('; xrdp ' ~ after.xrdp.version ~ (' built with H.264' if after.xrdp.path | default('') == '/usr/local/sbin/xrdp' else ' (Ubuntu)'))
-             if after.xrdp.version | default('') else '' }}
-      - name: xrdp {{ linux_desktop_xrdp_version }} with H.264 (built from its release)
-        xrdp_source: true
-        ok: "{{ built_xrdp or xrdp_waits or ansible_check_mode }}"
-        detail: >-
-          {{ 'running' if built_xrdp else ('waits: ' ~ linux_desktop_xrdp_sessions | default(0) ~ ' RDP session(s) running; sign out, then run configure'
-             if xrdp_waits else ('would be built' if ansible_check_mode else 'not installed: ' ~ (after.xrdp.version | default('none')))) }}
+             ('; xrdp ' ~ after.xrdp.version) if after.xrdp.version | default('') else '' }}
       - name: No display manager, boot target unchanged
         ok: >-
           {{ after.default_target == before.node.default_target
@@ -226,16 +193,6 @@
         detail: >-
           {{ after.memory.available | ld_gib }} GiB memory available (before {{ before.node.memory.available | ld_gib }}),
           {{ after.root_fs.available | ld_gib }} GiB free on / (before {{ before.node.root_fs.available | ld_gib }})
-      - name: Websites through the lab proxy
-        proxy: true
-        ok: >-
-          {{ removing or ansible_check_mode or (linux_desktop_proxy_country.rc | default(1) == 0
-             and linux_desktop_proxy_country.stdout | default('') | trim is match('^[A-Z]{2}$')
-             and linux_desktop_proxy_country.stdout | trim != 'DE') }}
-        detail: >-
-          {{ 'not checked' if removing or ansible_check_mode
-             else ('websites see ' ~ linux_desktop_proxy_country.stdout | trim) if linux_desktop_proxy_country.rc | default(1) == 0
-             else 'no answer through 127.0.0.1:' ~ linux_desktop_proxy_port ~ ' (is linux-lab on the proxy allow-list? run Lab US proxy apply)' }}
       - name: Network settings (BBR)
         network_tuning: true
         ok: "{{ removing or ansible_check_mode or (linux_desktop_sysctl_now.stdout_lines | default([])) == ['bbr', '0'] }}"
@@ -244,25 +201,10 @@
         ok: ~
         detail: "{{ 'not applicable' if removing else 'separate workflow step (desktop-session-test.sh)' }}"
 
-- name: Leave out the xrdp build check when the switch is off
-  ansible.builtin.set_fact:
-    linux_desktop_checks: "{{ linux_desktop_checks | rejectattr('xrdp_source', 'defined') | list }}"
-  when: not linux_desktop_xrdp_source | bool or linux_desktop_action == 'uninstall'
-
-- name: Leave out the proxy check when it is off
-  ansible.builtin.set_fact:
-    linux_desktop_checks: "{{ linux_desktop_checks | rejectattr('proxy', 'defined') | list }}"
-  when: not linux_desktop_proxy | bool or linux_desktop_action == 'uninstall'
-
 - name: Leave out the network check when it is off
   ansible.builtin.set_fact:
     linux_desktop_checks: "{{ linux_desktop_checks | rejectattr('network_tuning', 'defined') | list }}"
   when: not linux_desktop_network_tuning | bool or linux_desktop_action == 'uninstall'
-
-- name: Leave out the Kubernetes checks on a standalone machine
-  ansible.builtin.set_fact:
-    linux_desktop_checks: "{{ linux_desktop_checks | rejectattr('kubernetes', 'defined') | list }}"
-  when: not linux_desktop_kubernetes_node | bool
 
 - name: Kubelet reservation in place (apply-resource-reservations only)
   ansible.builtin.set_fact:

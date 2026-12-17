@@ -6,8 +6,8 @@
 # Charts: Istio's own, unchanged, copied from the release tarball on GitHub into deploy/minikube/istio/charts/
 # (scripts/istio/vendor-charts.sh; version and checksum in its RELEASE file). Istio's chart repositories refuse
 # anonymous downloads: GCS since 2026-12-13, oci://gcr.io/istio-release/charts since 2026-12-17. Images: docker.io/istio
-# (global.hub in cni.yaml and istiod.yaml): registry.istio.io/release refuses anonymous pulls too, so a new node (the
-# linux-lab worker, 2026-12-17) could not pull install-cni.
+# (global.hub in cni.yaml and istiod.yaml): registry.istio.io/release refuses anonymous pulls too, so a new node
+# (2026-12-17) could not pull install-cni.
 resource "helm_release" "istio_base" {
   name             = "istio-base"
   namespace        = "istio-system"

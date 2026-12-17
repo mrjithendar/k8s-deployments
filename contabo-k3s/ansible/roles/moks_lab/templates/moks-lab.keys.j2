@@ -1,2 +1,0 @@
-# {{ ansible_managed }}: role moks_lab. One key, held by moks-cms in the cluster; usable only from the k3s nodes.
-restrict,from="{{ moks_lab_sources | join(',') }}",command="{{ moks_lab_runner }}" {{ moks_lab_key_line }} moks-lab

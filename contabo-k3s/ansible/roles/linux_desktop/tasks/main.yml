@@ -4,7 +4,6 @@
   ansible.builtin.assert:
     that:
       - linux_desktop_action in linux_desktop_actions
-      - linux_desktop_kubernetes_node | bool or linux_desktop_action != 'apply-resource-reservations'
       - linux_desktop_allow_k3s_agent_restart | bool or linux_desktop_action != 'apply-resource-reservations'
           or ansible_check_mode
       - linux_desktop_action != 'uninstall' or linux_desktop_confirm_uninstall == 'uninstall ' ~ inventory_hostname
@@ -12,8 +11,6 @@
     fail_msg: >-
       {{ 'Unknown action ' ~ linux_desktop_action ~ '; one of ' ~ linux_desktop_actions | join(', ')
          if linux_desktop_action not in linux_desktop_actions
-         else 'apply-resource-reservations is for a k3s worker; ' ~ inventory_hostname ~ ' is not one'
-         if not linux_desktop_kubernetes_node | bool and linux_desktop_action == 'apply-resource-reservations'
          else ('apply-resource-reservations restarts k3s-agent: set linux_desktop_allow_k3s_agent_restart'
                if linux_desktop_action == 'apply-resource-reservations'
                else 'uninstall needs linux_desktop_confirm_uninstall set to "uninstall ' ~ inventory_hostname ~ '"') }}
@@ -63,8 +60,7 @@
           - linux_desktop_password_hash | length > 0
           - linux_desktop_password_hash is match('^\$(y|gy|7|2b|6)\$[^:\s]+$')
         fail_msg: >-
-          The password hash is missing or not a crypt(3) hash ($y$, $6$...). On linux-lab the workflow makes it
-          from the Contabo secret linux-lab-desktop (run rotate-password); elsewhere set secret DESKTOP_PASSWORD_HASH
+          The password hash is missing or not a crypt(3) hash ($y$, $6$...). Set secret DESKTOP_PASSWORD_HASH
           (openssl passwd -6). Nothing was changed.
         quiet: true
       when: not linux_desktop_user_before.ansible_facts.getent_passwd[linux_desktop_user]

@@ -47,18 +47,12 @@ def test_squid_carries_websites_only_and_names_nobody():
         assert line in SQUID
 
 
-def test_the_firewall_lets_in_only_the_cluster_nodes_and_linux_lab_on_squids_port():
+def test_the_firewall_lets_in_only_the_cluster_nodes_on_squids_port():
     ingress = MAIN.split('resource "oci_core_security_list" "proxy"')[1].split("\nresource ")[0]
-    assert 'for_each = local.client_ips' in ingress
-    assert "client_ips = sort(distinct(concat(local.node_ips, var.extra_client_ips)))" in MAIN
+    assert 'for_each = local.node_ips' in ingress
     variables = (TF / "_variables.tf").read_text()
-    assert re.search(r'variable "extra_client_ips" \{[^}]*default\s*=\s*\[\]', variables, re.S)
-    # linux-lab's address comes from its secret, resolved and masked, never from the repository.
-    steps = {s.get("name"): s for s in WORKFLOW["jobs"]["proxy"]["steps"]}
-    lab = steps["The linux-lab desktop's address"]
-    assert lab["env"] == {"LINUX_LAB_HOST": "${{ secrets.LINUX_LAB_HOST }}"}
-    assert 'echo "::add-mask::$LINUX_LAB_HOST"' in lab["run"] and 'echo "::add-mask::$ip"' in lab["run"]
-    assert lab["run"].index('::add-mask::$ip') < lab["run"].index('TF_VAR_extra_client_ips')
+    assert "extra_client_ips" not in variables + MAIN
+    assert "LINUX_LAB_HOST" not in (ROOT / ".github/workflows/lab-us-proxy.yml").read_text()
     assert '"${ingress_security_rules.value}/32"' in ingress
     assert re.findall(r"min = (\d+)", ingress) == ["3128", "22"] and re.findall(r"max = (\d+)", ingress) == ["3128", "22"]
 

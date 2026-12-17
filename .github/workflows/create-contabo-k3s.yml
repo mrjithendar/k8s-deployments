@@ -646,8 +646,8 @@ jobs:
           ' _ "$RUNNER_TEMP/apply-attempted" 2>&1 | sed -u -E "$REDACT"
 
       # Pods that started before their namespace joined the mesh have no Istio sidecar until they restart (the label
-      # can come later: cluster-migration's "secrets" step copies mk4's). A plan lists them; an apply restarts their
-      # Deployments, StatefulSets and DaemonSets and checks the new pods have one.
+      # can come later: the old cluster-migration "secrets" step copied mk4's). A plan lists them; an apply restarts
+      # their Deployments, StatefulSets and DaemonSets and checks the new pods have one.
       - name: Mesh sidecars (contabo-k3s/mesh-sidecars.sh)
         env:
           ACTION: ${{ inputs.action }}

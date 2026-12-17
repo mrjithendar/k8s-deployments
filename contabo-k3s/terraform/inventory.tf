@@ -59,15 +59,4 @@ resource "ansible_host" "node" {
 resource "ansible_group" "k3s_cluster" {
   name     = "k3s_cluster"
   children = ["server", "agent"]
-  # The linux-lab worker (lab_worker.tf) is not a host here: ../ansible/linux-lab-worker.yml reaches it through
-  # inventory/linux-lab.yml. The cluster's playbooks only need to know it: prepare.yml lets its private address
-  # through every node's firewall, drain-removed.yml never drains or deletes it; linux-lab-worker.yml gives its card
-  # the private address and prefix, and restarts it through Contabo by its instance id (owner-approved action only).
-  variables = var.lab_worker == null ? tomap({}) : merge(
-    tomap({ lab_worker_node_name = var.lab_worker.node_name, lab_worker_instance_id = local.lab_worker_id }),
-    local.lab_worker_private == null ? tomap({}) : tomap({
-      lab_worker_private_ip     = local.lab_worker_private.ip
-      lab_worker_private_prefix = local.lab_worker_private.prefix
-    }),
-  )
 }

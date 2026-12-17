@@ -20,8 +20,8 @@
       - linux_desktop_password_hash | length > 0
       - linux_desktop_password_hash is match('^\$(y|gy|7|2b|6)\$[^:\s]+$')
     fail_msg: >-
-      The password hash is missing or not a crypt(3) hash ($y$, $6$...). On linux-lab the workflow makes it from the
-      Contabo secret linux-lab-desktop; elsewhere set secret DESKTOP_PASSWORD_HASH (openssl passwd -6).
+      The password hash is missing or not a crypt(3) hash ($y$, $6$...). Set secret DESKTOP_PASSWORD_HASH
+      (openssl passwd -6).
     quiet: true
   when: linux_desktop_set_password | bool
   no_log: true
@@ -105,7 +105,6 @@
       - linux_desktop_system_user_entry.ansible_facts.getent_passwd[linux_desktop_system_user]
     fail_msg: >-
       The password hash for {{ linux_desktop_system_user }} is not a crypt(3) hash, or there is no such account.
-      On linux-lab the workflow makes it from the Contabo secret linux-lab-ubuntu.
     quiet: true
   when: linux_desktop_rotate_password | bool and linux_desktop_system_user_password_hash | length > 0
   no_log: true
@@ -183,7 +182,7 @@
     create_home: true
     groups: []
     append: false
-  when: linux_desktop_moks_lab_enabled | bool and not linux_desktop_moks_lab_external | bool
+  when: linux_desktop_moks_lab_enabled | bool
 
 - name: Is there a MOKS Lab account while it is turned off
   ansible.builtin.getent:
@@ -191,7 +190,7 @@
     key: "{{ linux_desktop_moks_lab_user }}"
     fail_key: false
   register: linux_desktop_moks_entry
-  when: not linux_desktop_moks_lab_enabled | bool and not linux_desktop_moks_lab_external | bool
+  when: not linux_desktop_moks_lab_enabled | bool
 
 - name: Lock it (kept with its files)
   ansible.builtin.user:
@@ -200,5 +199,4 @@
     shell: /usr/sbin/nologin
   when:
     - not linux_desktop_moks_lab_enabled | bool
-    - not linux_desktop_moks_lab_external | bool
     - linux_desktop_moks_entry.ansible_facts.getent_passwd[linux_desktop_moks_lab_user] | default(none)

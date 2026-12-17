@@ -2,7 +2,7 @@ name: Build runner image
 
 # The mk4 runner scale set's image (deploy/minikube/runners/image/Dockerfile): GitHub's actions-runner plus the tools
 # the organization's workflows call directly. Pushed to ghcr.io/mrjithendar/mk4-runner on master; pull requests only
-# build and test it. Terraform (Create Contabo k3s, scope infrastructure) then rolls the tag in
+# build and test it. Terraform (create-mk-infrastructure.yml, or a local apply) then rolls the tag in
 # deploy/minikube/runners/values.yaml out to the scale set.
 #
 # Runs on a GitHub-hosted arm64 runner, not on mk4: the image mk4's runners start from cannot be the one that builds

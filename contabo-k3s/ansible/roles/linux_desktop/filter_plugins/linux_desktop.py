@@ -277,6 +277,24 @@ def slice_mismatches(props, wanted):
     return wrong
 
 
+def without_module(modules, name):
+    """cloud-init's module list (cloud.cfg) without one module. An entry is a name ("set_passwords"), a list
+    (["set_passwords", "always"]) or a mapping ({"name": ..., "frequency": ...}); a dash or an underscore in the name
+    means the same module to cloud-init."""
+    def module_name(entry):
+        if isinstance(entry, str):
+            raw = entry
+        elif isinstance(entry, (list, tuple)) and entry:
+            raw = entry[0]
+        elif isinstance(entry, dict):
+            raw = entry.get('name', '')
+        else:
+            raw = ''
+        return str(raw).strip().replace('-', '_')
+    wanted = str(name).replace('-', '_')
+    return [entry for entry in (modules or []) if module_name(entry) != wanted]
+
+
 class FilterModule:
     def filters(self):
         return {
@@ -292,4 +310,5 @@ class FilterModule:
             'ld_gib': gib,
             'ld_timespan_usec': timespan_usec,
             'ld_slice_mismatches': slice_mismatches,
+            'ld_without_module': without_module,
         }

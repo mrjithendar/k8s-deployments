@@ -1,0 +1,109 @@
+# The desktop's web traffic through the lab proxy (linux_desktop_proxy): a Squid forwarder on loopback with the lab
+# proxy's password, and the desktop session pointed at it (GNOME's proxy setting, which Firefox and Chromium follow;
+# http_proxy and friends for programs started from the session). The node's own traffic is not affected.
+- name: Is the forwarder set up already
+  ansible.builtin.stat:
+    path: /etc/squid/conf.d/linux-desktop-forwarder.conf
+  register: linux_desktop_proxy_conf
+  check_mode: false
+
+- name: Check the lab proxy's address
+  ansible.builtin.assert:
+    that:
+      - linux_desktop_proxy_server is match('^http://[A-Za-z0-9.-]+:[0-9]+/?$')
+      - linux_desktop_proxy_user is match('^[A-Za-z0-9._-]+$')
+      - linux_desktop_proxy_password is match('^[A-Za-z0-9]{16,}$')
+    fail_msg: >-
+      LAB_PROXY_SERVER must be http://<address>:<port> with LAB_PROXY_USER and LAB_PROXY_PASSWORD (the lab proxy's
+      Terraform outputs; its password is letters and digits, which Squid's login= takes as they are).
+    quiet: true
+  when: linux_desktop_proxy_server | length > 0
+  no_log: true
+
+- name: Say that the forwarder stays as it is
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'No lab proxy settings in this run: the forwarder stays as it is.' if linux_desktop_proxy_conf.stat.exists
+         else 'No lab proxy settings in this run, and no forwarder yet: run configure (it reads the proxy) to set it up.' }}
+  when: linux_desktop_proxy_server | length == 0
+
+- name: Squid
+  ansible.builtin.include_tasks: apt-install.yml
+  vars:
+    linux_desktop_install_names: [squid]
+  when: linux_desktop_proxy_server | length > 0 and not ansible_check_mode
+
+# Squid's package configuration includes /etc/squid/conf.d/*.conf first; the role's file replaces the package's
+# listening port and access rules by being the whole configuration (squid.conf points at it only).
+- name: The forwarder's settings (with the lab proxy's password)
+  ansible.builtin.template:
+    src: squid-forwarder.conf.j2
+    dest: /etc/squid/conf.d/linux-desktop-forwarder.conf
+    owner: root
+    group: proxy
+    mode: "0640"
+  when: linux_desktop_proxy_server | length > 0
+  no_log: true
+  register: linux_desktop_proxy_settings
+
+- name: Squid reads only the forwarder's settings
+  ansible.builtin.copy:
+    content: |
+      # {{ ansible_managed }}: linux_desktop role (linux_desktop_proxy). Squid is only the desktop's forwarder here;
+      # uninstall purges it together with this file.
+      include /etc/squid/conf.d/linux-desktop-forwarder.conf
+    dest: /etc/squid/squid.conf
+    owner: root
+    group: root
+    mode: "0644"
+    backup: false
+  when: linux_desktop_proxy_server | length > 0
+  register: linux_desktop_proxy_main
+
+- name: Squid accepts the settings
+  ansible.builtin.command: squid -k parse -f /etc/squid/squid.conf
+  changed_when: false
+  when:
+    - linux_desktop_proxy_server | length > 0
+    - linux_desktop_proxy_settings is changed or linux_desktop_proxy_main is changed
+    - not ansible_check_mode
+
+- name: Squid runs with them
+  ansible.builtin.systemd_service:
+    name: squid.service
+    enabled: true
+    state: "{{ 'restarted' if (linux_desktop_proxy_settings is changed or linux_desktop_proxy_main is changed) else 'started' }}"
+  when: linux_desktop_proxy_server | length > 0 and not ansible_check_mode
+
+- name: Record the forwarder's files as the role's (uninstall removes them)
+  ansible.builtin.lineinfile:
+    path: "{{ linux_desktop_state_dir }}/installed-files"
+    line: "{{ item }}"
+    create: true
+    mode: "0600"
+  loop: [/etc/squid/conf.d/linux-desktop-forwarder.conf, /etc/dconf/db/local.d/10-linux-desktop-proxy]
+  when: linux_desktop_proxy_server | length > 0
+
+# GNOME's system proxy, as a default for every desktop user: Firefox ("use system proxy settings", its default) and
+# Chromium follow it. No password here: the forwarder adds it.
+- name: The desktop session uses the forwarder
+  ansible.builtin.copy:
+    content: |
+      # {{ ansible_managed }}: linux_desktop role (linux_desktop_proxy). Websites through the lab proxy.
+      [system/proxy]
+      mode='manual'
+      ignore-hosts={{ linux_desktop_proxy_ignore_hosts | to_json | replace('"', "'") }}
+
+      [system/proxy/http]
+      host='127.0.0.1'
+      port={{ linux_desktop_proxy_port }}
+
+      [system/proxy/https]
+      host='127.0.0.1'
+      port={{ linux_desktop_proxy_port }}
+    dest: /etc/dconf/db/local.d/10-linux-desktop-proxy
+    owner: root
+    group: root
+    mode: "0644"
+  when: linux_desktop_proxy_conf.stat.exists or linux_desktop_proxy_server | length > 0
+  notify: Update dconf

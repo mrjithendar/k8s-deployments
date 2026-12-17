@@ -1,7 +1,11 @@
 ; {{ ansible_managed }}: linux_desktop role. Copy of the package's version in {{ linux_desktop_backup_dir }}/etc/xrdp.
 [Globals]
+{% if not linux_desktop_xrdp_source | bool %}
 ListenAddress=127.0.0.1
 ListenPort=3350
+{% else %}
+; xrdp {{ linux_desktop_xrdp_version }}: xrdp reaches sesman on a local socket (no TCP port).
+{% endif %}
 EnableUserWindowManager=false
 UserWindowManager=startwm.sh
 DefaultWindowManager=startwm.sh
@@ -16,6 +20,9 @@ TerminalServerAdmins=tsadmins
 AlwaysGroupCheck=true
 RestrictOutboundClipboard={{ 'none' if linux_desktop_clipboard | bool else 'all' }}
 RestrictInboundClipboard={{ 'none' if linux_desktop_clipboard | bool else 'all' }}
+{% if linux_desktop_xrdp_source | bool %}
+SessionSockdirGroup=xrdp
+{% endif %}
 
 [Sessions]
 X11DisplayOffset=10

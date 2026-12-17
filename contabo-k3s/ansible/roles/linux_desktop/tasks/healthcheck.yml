@@ -61,6 +61,24 @@
   failed_when: false
   check_mode: false
 
+# The desktop's way out (linux_desktop_proxy): through the loopback forwarder, a website must answer and must not see
+# Germany (the node's own country), the same test as lab-us-proxy/check-proxy.sh.
+- name: Websites through the lab proxy
+  ansible.builtin.command:
+    argv: [curl, -sS, --max-time, "20", -x, "http://127.0.0.1:{{ linux_desktop_proxy_port }}", https://ipinfo.io/country]
+  register: linux_desktop_proxy_country
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: linux_desktop_proxy | bool and not ansible_check_mode and linux_desktop_action != 'uninstall'
+
+- name: Network settings in force
+  ansible.builtin.command: sysctl -n net.ipv4.tcp_congestion_control net.ipv4.tcp_slow_start_after_idle
+  register: linux_desktop_sysctl_now
+  changed_when: false
+  check_mode: false
+  when: linux_desktop_network_tuning | bool
+
 - name: Judge the checks
   vars:
     before: "{{ linux_desktop_before | default({'node': linux_desktop_node, 'k8s': linux_desktop_k8s, 'listeners': linux_desktop_listeners}) }}"
@@ -92,7 +110,13 @@
            'CPUWeight': linux_desktop_cpu_weight,
            'IOWeight': linux_desktop_io_weight,
            'TasksMax': linux_desktop_tasks_max}) }}
-    privileged: "{{ after.user.groups | default([]) | intersect(linux_desktop_privileged_groups) }}"
+    admin_groups: "{{ linux_desktop_user_admin_groups if linux_desktop_user_admin | bool else [] }}"
+    privileged: >-
+      {{ after.user.groups | default([]) | intersect(linux_desktop_privileged_groups) | difference(admin_groups) }}
+    built_xrdp: >-
+      {{ linux_desktop_xrdp_source | bool and after.xrdp.path | default('') == '/usr/local/sbin/xrdp'
+         and after.xrdp.version | default('') == linux_desktop_xrdp_version }}
+    xrdp_waits: "{{ linux_desktop_xrdp_postponed | default(false) | bool }}"
     renderers_first: >-
       {{ ((linux_desktop_renderers_record.content | default('') | b64decode | trim) or 'none').split() | reject('equalto', 'none') | list
          if linux_desktop_renderers_record.content is defined else before.node.netplan.renderers }}
@@ -155,22 +179,37 @@
           xrdp {{ after.services['xrdp.service'].ActiveState | default('not installed') }},
           {{ rdp_sockets | map(attribute='address') | map('ld_address_kind') | unique | join(', ') or 'not listening' }}{{
              ' (public: the allow-list socket)' if rdp_public_proxy | int > 0 else '' }}
-      - name: GNOME and xrdp packages{{ ' removed' if removing else '' }}
+      - name: GNOME and xrdp{{ ' removed' if removing else '' }}
         ok: >-
           {{ (after.installed | intersect(linux_desktop_purge | default([])) | length == 0) if removing
-             else (after.installed | intersect(['gnome-shell', 'xrdp', 'xorgxrdp']) | length == 3) }}
-        detail: "{{ after.installed | intersect(['ubuntu-desktop-minimal', 'gnome-shell', 'xrdp', 'xorgxrdp', 'firefox']) | join(', ') or 'none' }}"
+             else ('gnome-shell' in after.installed
+                   and (built_xrdp or after.installed | intersect(['xrdp', 'xorgxrdp']) | length == 2)) }}
+        detail: >-
+          {{ after.installed | intersect(['ubuntu-desktop-minimal', 'gnome-shell', 'xrdp', 'xorgxrdp', 'firefox']) | join(', ') or 'none' }}{{
+             ('; xrdp ' ~ after.xrdp.version ~ (' built with H.264' if after.xrdp.path | default('') == '/usr/local/sbin/xrdp' else ' (Ubuntu)'))
+             if after.xrdp.version | default('') else '' }}
+      - name: xrdp {{ linux_desktop_xrdp_version }} with H.264 (built from its release)
+        xrdp_source: true
+        ok: "{{ built_xrdp or xrdp_waits or ansible_check_mode }}"
+        detail: >-
+          {{ 'running' if built_xrdp else ('waits: ' ~ linux_desktop_xrdp_sessions | default(0) ~ ' RDP session(s) running; sign out, then run configure'
+             if xrdp_waits else ('would be built' if ansible_check_mode else 'not installed: ' ~ (after.xrdp.version | default('none')))) }}
       - name: No display manager, boot target unchanged
         ok: >-
           {{ after.default_target == before.node.default_target
              and after.display_managers.values() | selectattr('ActiveState', 'defined')
                  | selectattr('ActiveState', 'equalto', 'active') | list | length == 0 }}
         detail: "{{ after.default_target }}"
-      - name: Desktop user {{ linux_desktop_user }}
-        ok: "{{ removing or (after.user.exists and privileged | length == 0 and linux_desktop_rdp_group in after.user.groups) }}"
+      - name: Desktop user {{ linux_desktop_user }}{{ ' (administrator)' if linux_desktop_user_admin | bool else '' }}
+        ok: >-
+          {{ removing or (after.user.exists and privileged | length == 0 and linux_desktop_rdp_group in after.user.groups
+                          and (not linux_desktop_user_admin | bool or 'sudo' in after.user.groups
+                               or 'sudo' not in linux_desktop_user_admin_groups)) }}
         detail: >-
-          {{ ('groups ' ~ after.user.groups | join(', ')) if after.user.exists else 'no such user' }}
-      - name: Desktop user cannot read the node's credentials
+          {{ ('groups ' ~ after.user.groups | join(', ')) if after.user.exists else 'no such user' }}{{
+             ('; sudo for every command' ~ (' without a password' if linux_desktop_user_sudo_nopasswd | bool else ''))
+             if linux_desktop_user_admin | bool and after.user.exists else '' }}
+      - name: Desktop user cannot read the node's credentials{{ ' (without sudo)' if linux_desktop_user_admin | bool else '' }}
         ok: "{{ readable | length == 0 }}"
         detail: "{{ ('readable: ' ~ readable | join(', ')) if readable else linux_desktop_protected_paths | length ~ ' paths checked' }}"
       # Every limit the role sets, not only two: a MemoryHigh or CPUQuota that did not apply leaves the desktop able
@@ -187,9 +226,38 @@
         detail: >-
           {{ after.memory.available | ld_gib }} GiB memory available (before {{ before.node.memory.available | ld_gib }}),
           {{ after.root_fs.available | ld_gib }} GiB free on / (before {{ before.node.root_fs.available | ld_gib }})
+      - name: Websites through the lab proxy
+        proxy: true
+        ok: >-
+          {{ removing or ansible_check_mode or (linux_desktop_proxy_country.rc | default(1) == 0
+             and linux_desktop_proxy_country.stdout | default('') | trim is match('^[A-Z]{2}$')
+             and linux_desktop_proxy_country.stdout | trim != 'DE') }}
+        detail: >-
+          {{ 'not checked' if removing or ansible_check_mode
+             else ('websites see ' ~ linux_desktop_proxy_country.stdout | trim) if linux_desktop_proxy_country.rc | default(1) == 0
+             else 'no answer through 127.0.0.1:' ~ linux_desktop_proxy_port ~ ' (is linux-lab on the proxy allow-list? run Lab US proxy apply)' }}
+      - name: Network settings (BBR)
+        network_tuning: true
+        ok: "{{ removing or ansible_check_mode or (linux_desktop_sysctl_now.stdout_lines | default([])) == ['bbr', '0'] }}"
+        detail: "{{ linux_desktop_sysctl_now.stdout_lines | default([]) | join(', ') or 'not read' }}"
       - name: Graphical RDP login
         ok: ~
         detail: "{{ 'not applicable' if removing else 'separate workflow step (desktop-session-test.sh)' }}"
+
+- name: Leave out the xrdp build check when the switch is off
+  ansible.builtin.set_fact:
+    linux_desktop_checks: "{{ linux_desktop_checks | rejectattr('xrdp_source', 'defined') | list }}"
+  when: not linux_desktop_xrdp_source | bool or linux_desktop_action == 'uninstall'
+
+- name: Leave out the proxy check when it is off
+  ansible.builtin.set_fact:
+    linux_desktop_checks: "{{ linux_desktop_checks | rejectattr('proxy', 'defined') | list }}"
+  when: not linux_desktop_proxy | bool or linux_desktop_action == 'uninstall'
+
+- name: Leave out the network check when it is off
+  ansible.builtin.set_fact:
+    linux_desktop_checks: "{{ linux_desktop_checks | rejectattr('network_tuning', 'defined') | list }}"
+  when: not linux_desktop_network_tuning | bool or linux_desktop_action == 'uninstall'
 
 - name: Leave out the Kubernetes checks on a standalone machine
   ansible.builtin.set_fact:

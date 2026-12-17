@@ -193,8 +193,8 @@ Use the workflow for anything else, so the role's record stays right.
 
 ## Rotating the password
 
-On linux-lab, run `rotate-password` with `check_mode` unticked and read the new password in Contabo (see
-[The linux-lab password](#the-linux-lab-password)). On the worker desktop:
+On linux-lab, change the password in Contabo first, then run `rotate-password` with `check_mode` unticked (see
+[The linux-lab passwords](#the-linux-lab-passwords)). On the worker desktop:
 
 1. Make a new hash and replace `DESKTOP_PASSWORD_HASH`.
 2. Run `rotate-password` with `check_mode` unticked.
@@ -252,8 +252,9 @@ no pods, no kubelet reservation, no k3s-agent checks. The preflight stops if k3s
 | Inventory (no address in it) | [`contabo-k3s/ansible/inventory/linux-lab.yml`](../contabo-k3s/ansible/inventory/linux-lab.yml) |
 | Workflow | [`.github/workflows/linux-lab-desktop.yml`](../.github/workflows/linux-lab-desktop.yml), "Linux Lab - Desktop Management" |
 
-The workflow has no Terraform, no cluster state and no AWS role, and its own queue (`linux-lab-desktop`), so it never
-waits for or blocks the cluster's workflows. Its actions are those of the worker workflow except
+The workflow has no Terraform and no cluster state, and its own queue (`linux-lab-desktop`), so it never waits for or
+blocks the cluster's workflows. Its only AWS use is reading the lab proxy's Terraform state (one object, read only)
+for `install` and `configure`: see [The lab proxy](#the-lab-proxy). Its actions are those of the worker workflow except
 `apply-resource-reservations`; `uninstall` needs `confirm_uninstall` set to `uninstall linux-lab`. The desktop's limits
 are larger on a machine of its own: `MemoryHigh` 8G, `MemoryMax` 10G, `CPUQuota` 500% (set in `linux-lab.yml`).
 
@@ -292,30 +293,79 @@ has a name of its own, `lab-desktop.jithendar.com` (see [Browser access](#browse
    | `LINUX_LAB_SSH_HOST_KEY` | Variable (optional) | linux-lab's SSH host key as `type key`, no address: the output of `cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub` on the VPS (run it in your own SSH session). Set, both linux-lab workflows refuse a host that shows another key; not set, the first key seen is trusted and the run prints a warning. |
 
    `DESKTOP_SSH_PUBLIC_KEY` is the worker desktop's (see [Secrets and variables](#secrets-and-variables)); add it
-   there too if it is not set yet. The desktop password needs no secret of yours: see
-   [The linux-lab password](#the-linux-lab-password).
+   there too if it is not set yet. The passwords are Contabo secrets: see
+   [The linux-lab passwords](#the-linux-lab-passwords).
 
 3. Run "Linux Lab - Desktop Management" with `preflight` (read only), then `install` with check mode off.
 
-### The linux-lab password
+### The linux-lab passwords
 
-The workflow makes linux-lab's password itself and keeps it in Contabo: Customer Control Panel > Secrets, the secret
-`linux-lab-desktop` (type password). Read it there. It is one password for the desktop user `jithendar` (RDP and the
-screen lock) and the browser login, so one sign-in in the browser also opens the desktop.
+You keep both passwords in Contabo: Customer Control Panel > Secrets, type password. The workflow only reads them; it
+never makes or changes one (except jithendar's first password on a brand-new machine, below).
 
-- `rotate-password` (check mode off) makes a new 24-character password, saves it in that secret (it creates the
-  secret the first time, and updates it after), sets it for `jithendar` and, if browser access is installed, for the
-  browser login. Nothing else changes. With check mode on, the new password is not saved anywhere.
-- A first `install` on a fresh VPS creates the secret if it is not there and `DESKTOP_PASSWORD_HASH` is not set.
-- `install`, `configure` and `web-install` read the secret; until it exists they fall back to the old
-  `DESKTOP_PASSWORD_HASH` and `DESKTOP_WEB_PASSWORD_SHA256` secrets. Once `rotate-password` has run, those two can be
-  deleted from GitHub.
+| Contabo secret | User | What it opens |
+| --- | --- | --- |
+| `linux-lab-desktop` | `jithendar` | RDP, the screen lock, `sudo`, and the browser login (one sign-in in the browser also opens the desktop) |
+| `linux-lab-ubuntu` | `ubuntu` | The machine's own administrator (Contabo's image user, password-less `sudo` from cloud-init) |
+
+Other names: set the repository variables `LINUX_LAB_DESKTOP_PASSWORD_SECRET` and `LINUX_LAB_UBUNTU_PASSWORD_SECRET`.
+
+- `rotate-password` (check mode off) applies both, as they are in Contabo now: jithendar's (and the browser login's,
+  if browser access is installed) and ubuntu's. It stops before any change if either secret is missing. To change a
+  password, change it in Contabo, then run `rotate-password`.
+- `install`, `configure` and `web-install` read `linux-lab-desktop`; until it exists they fall back to the old
+  `DESKTOP_PASSWORD_HASH` and `DESKTOP_WEB_PASSWORD_SHA256` secrets, which can be deleted from GitHub once it does. A
+  first `install` on a fresh VPS with neither creates `linux-lab-desktop` with a new 24-character password.
+- **The passwords stay after a reboot.** Contabo's cloud-init sees a new instance id after some reboots and runs its
+  per-instance modules again, which reset ubuntu's password. The role leaves `set_passwords` out of cloud-init
+  (`/etc/cloud/cloud.cfg.d/99-linux-desktop-passwords.cfg`), so only `rotate-password` sets them.
+- **jithendar is an administrator** (`linux_desktop_user_admin` in `linux-lab.yml`): in `sudo`, `adm` and `docker`, with
+  `/etc/sudoers.d/linux-desktop-admin` (`ALL=(ALL:ALL) ALL`, checked by `visudo` before it is written). `sudo` asks for
+  jithendar's own password; `linux_desktop_user_sudo_nopasswd: true` drops that. The desktop password is now a root
+  password: keep it long, and keep the RDP allow-list tight. "Software Updater" and package installs in the desktop ask
+  for jithendar's password, not ubuntu's.
 
 The workflow uses the Contabo API secrets of the `contabo-k3s` environment (`CONTABO_CLIENT_ID`,
-`CONTABO_CLIENT_SECRET`, `CONTABO_API_USER`, `CONTABO_API_PASSWORD`) for this. The password exists on the runner only
-in a private temporary file, is masked in the log and deleted before Ansible starts; Ansible gets only its hashes
-(`no_log`). It is never in Git, the log or an artifact. If a `rotate-password` run fails after the secret was updated,
-run it again: each run sets the password it has just saved.
+`CONTABO_CLIENT_SECRET`, `CONTABO_API_USER`, `CONTABO_API_PASSWORD`) for this. A password exists on the runner only in
+a private temporary file, is masked in the log and deleted before Ansible starts; Ansible gets only its hashes
+(`no_log`). It is never in Git, the log or an artifact.
+
+### Faster RDP (xrdp 0.10 with H.264)
+
+Ubuntu 24.04 ships xrdp 0.9.24, which sends the screen as bitmaps. On linux-lab (`linux_desktop_xrdp_source` in
+`linux-lab.yml`) the role builds xrdp 0.10.7 and xorgxrdp 0.10.5 from the upstream release tarballs instead (pinned
+SHA-256 in the role's defaults; the "xrdp build check" workflow also verifies their signatures and builds them on every
+change), with H.264 for the graphics pipeline. Windows App uses it on its own. The build installs under `/usr/local`,
+lists its files in the role's state directory, and replaces the `xrdp` and `xorgxrdp` packages; `uninstall` removes it.
+xrdp 0.10 runs as the `xrdp` user, not root.
+
+**It waits while someone is signed in**: `configure` skips the upgrade (the run says so) while an RDP session is open,
+because it would end it. Sign out of the desktop first, or tick `end_desktop_sessions` (unsaved work is lost).
+
+The role also:
+
+- Overrides the xrdp units so that restarting xrdp no longer restarts `xrdp-sesman` (Ubuntu's `BindsTo=`): a restart
+  used to make sesman forget the running session, and the next login started a second GNOME that failed with
+  "Session manager already running".
+- Turns on BBR congestion control and `fq`, and keeps TCP from slowing down after idle (`linux_desktop_network_tuning`):
+  better on a long, lossy path such as a Mac far from the VPS.
+- Hides the update notifier and Evolution's alarm notifier in the desktop session, and stops the cursor blinking.
+
+In Windows App, edit the PC: Display > untick "Optimize for Retina displays", and pick a resolution no larger than you
+need; the fewer pixels, the faster.
+
+### The lab proxy
+
+linux-lab's websites (the browser and anything that reads the GNOME proxy setting or `http_proxy`) go through the lab
+US proxy (`lab-us-proxy/`, Squid on Oracle Cloud), like the lab sandbox's browser (`linux_desktop_proxy` in
+`linux-lab.yml`). The workflow reads the proxy's address, user and password from its Terraform state for `install` and
+`configure`; the machine runs a Squid of its own on `127.0.0.1:3128` that passes everything on to it with the password,
+so the desktop's settings hold no password. Local addresses (`localhost`, private ranges, `*.local`, `*.svc`) go
+direct. The `status` report's row "Websites through the lab proxy" shows the country websites see.
+
+Order, once: run "Lab US proxy (Oracle Cloud)" `apply` (its firewall then lets in linux-lab's address, from
+`LINUX_LAB_HOST`), then `configure` here. Run the proxy's `apply` again whenever linux-lab's address changes. Without
+the proxy's state, `configure` leaves the forwarder as it is and says so.
 
 To connect from your Mac, start the tunnel with the desktop key (the one in `DESKTOP_SSH_PUBLIC_KEY`) and leave it
 running; it only allows this one forward, so `-N` is required:
@@ -383,7 +433,7 @@ One-time setup, in the Cloudflare dashboard and GitHub (only the account owner c
    read `localhost` as `::1`, which gives a 502 Bad Gateway after the Access sign-in. Cloudflare creates the DNS
    record. Leave the `linux-lab` A record as it is: it is SSH's.
 4. **Browser password**: the Guacamole login is user `jithendar` and the desktop password, from the Contabo secret
-   `linux-lab-desktop` (see [The linux-lab password](#the-linux-lab-password)); one sign-in opens the desktop too
+   `linux-lab-desktop` (see [The linux-lab passwords](#the-linux-lab-passwords)); one sign-in opens the desktop too
    (Guacamole passes it on to xrdp). Run `rotate-password` once first if that secret does not exist yet.
 
 5. Run "Linux Lab - Desktop Management" with `web-install`, check mode on, then again with check mode off. The run

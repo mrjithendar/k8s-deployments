@@ -1,0 +1,27 @@
+# {{ ansible_managed }}: linux_desktop role. Overrides the packaged unit of the same name.
+# No BindsTo=xrdp.service and no StopWhenUnneeded: the session manager (and with it every running session) stays up
+# when xrdp restarts. It restarts only by itself, which the role does only while no session runs.
+[Unit]
+Description=xrdp session manager
+Documentation=man:xrdp-sesman(8) man:sesman.ini(5)
+After=network.target
+
+[Service]
+{% if linux_desktop_xrdp_source | bool %}
+Type=exec
+EnvironmentFile=-/etc/default/xrdp
+ExecStart=/usr/local/sbin/xrdp-sesman $SESMAN_OPTIONS --nodaemon
+ExecReload=kill -HUP $MAINPID
+{% else %}
+Type=forking
+PIDFile=/run/xrdp/xrdp-sesman.pid
+RuntimeDirectory=xrdp
+RuntimeDirectoryPreserve=yes
+EnvironmentFile=-/etc/sysconfig/xrdp
+EnvironmentFile=-/etc/default/xrdp
+ExecStart=/usr/sbin/xrdp-sesman $SESMAN_OPTIONS
+ExecStop=/usr/sbin/xrdp-sesman $SESMAN_OPTIONS --kill
+{% endif %}
+
+[Install]
+WantedBy=multi-user.target

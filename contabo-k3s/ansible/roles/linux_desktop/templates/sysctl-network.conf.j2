@@ -1,0 +1,6 @@
+# {{ ansible_managed }}: linux_desktop role (linux_desktop_network_tuning). A desktop used from far away.
+# BBR keeps a long, lossy link full where cubic backs off; fq paces what BBR sends.
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+# After a pause (no screen change), send the next update at full speed instead of starting slowly again.
+net.ipv4.tcp_slow_start_after_idle = 0

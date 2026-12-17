@@ -1,12 +1,21 @@
 // {{ ansible_managed }}: linux_desktop role.
+{% if linux_desktop_user_admin | bool %}
+// {{ linux_desktop_user }} is the administrator (linux_desktop_user_admin): GNOME's administrator prompts take its own
+// password (it is in {{ linux_desktop_user_admin_groups | join(', ') }}). Only the prompts that a remote session raises
+// for nothing (colour profiles, network control) are answered "no" at once.
+{% else %}
 // RDP users have no administrator rights: answer "no" at once instead of the password prompts GNOME raises in a
-// remote session (colour profiles, system package refresh).
+// remote session (colour profiles, Software Updater's package refresh), which no RDP user could answer.
+{% endif %}
 polkit.addRule(function (action, subject) {
   if (!subject.isInGroup("{{ linux_desktop_rdp_group }}")) {
     return polkit.Result.NOT_HANDLED;
   }
   if (action.id.indexOf("org.freedesktop.color-manager.") === 0 ||
+{% if not linux_desktop_user_admin | bool %}
       action.id === "org.freedesktop.packagekit.system-sources-refresh" ||
+      action.id === "org.debian.apt.update-cache" ||
+{% endif %}
       action.id === "org.freedesktop.NetworkManager.network-control") {
     return polkit.Result.NO;
   }

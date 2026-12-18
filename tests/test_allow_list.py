@@ -63,7 +63,8 @@ def run_with_file(tmp_path, content, *args):
 def test_the_repository_file_has_both_lists():
     data = json.loads(FILE.read_text())
     assert set(data) == {'admin', 'rdp'}
-    assert all(isinstance(data[k], list) for k in data)
+    # "rdp" may also be "disabled" (KAN-254, tests/test_rdp_revocation.py).
+    assert isinstance(data['admin'], list) and (isinstance(data['rdp'], list) or data['rdp'] == 'disabled')
     for key in data:
         assert run('file', key, 'from-the-secret').returncode == 0
 

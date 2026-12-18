@@ -16,7 +16,7 @@ and administration). Follow-ups that are not in this chart yet are recorded ther
 | Image, built, tested and scanned in CI, pushed to `ghcr.io/mrjithendar/ubuntu-desktop` | `deploy/minikube/ubuntu-desktop/image`, `.github/workflows/build-ubuntu-desktop-image.yml` |
 | Image tests (FreeRDP under Xvfb) | `deploy/minikube/ubuntu-desktop/tests/image-test.sh` |
 | Release, namespace, sizes, node, allow-list | `minikube-infrastructure/ubuntu-desktop.tf`, `var.ubuntu_desktop` in `minikube-infrastructure/vars/contabo-k3s.tfvars` |
-| Who may connect directly | `"rdp"` in `contabo-k3s/ip-allow-list.json`, else GitHub secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` (environment `contabo-k3s`), else the IPv4 entries of the admin list (`"admin"` in the file, else `ADMIN_CIDRS`) |
+| Who may connect directly | `"rdp"` in `contabo-k3s/ip-allow-list.json` (`"disabled"`: nobody), else GitHub secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` (environment `contabo-k3s`), else the IPv4 entries of the admin list (`"admin"` in the file, else `ADMIN_CIDRS`) |
 | Password | Contabo secret, copied into Secret `ubuntu-desktop/ubuntu-desktop-password` by **Ubuntu Desktop - Management** |
 | Operations | `.github/workflows/ubuntu-desktop-management.yml`, which runs `deploy/minikube/ubuntu-desktop/desktop-ctl.sh` |
 | Alerts | group `ubuntu-desktop` in `deploy/minikube/observability/prometheus/files/alerts.yml` |
@@ -135,6 +135,11 @@ kept on its volume. Clients that require Network Level Authentication (CredSSP) 
   at `rdp.jithendar.com` (port 3389, the default). The run's Check settings step says how many entries it used and
   from where. After that, a changed list needs only **Update IP allow-list** (about a minute). With none, the gateway has no listener, route or Service, and the client's session ends at once
   (Windows App: error 0x4). Example addresses (192.0.2.x, 198.51.100.x, 203.0.113.x) in the secret fail the run.
+- **Taking access away:** remove the address from `"rdp"`, or write `"rdp": "disabled"` in
+  `contabo-k3s/ip-allow-list.json` to turn direct RDP off for everyone, and merge. **Update IP allow-list** closes the
+  gateway's port 3389 to those addresses, reads the policy back and checks it; it fails rather than leave old access
+  in place, and an empty list with nothing configured is never taken as a revocation. See contabo-k3s/README.md,
+  "Revoking RDP access".
 
 Kept in the secrets, the allow-list stays out of Git, in Terraform's state and a Helm release Secret only. Put in
 `contabo-k3s/ip-allow-list.json`, it is public, like the rest of this repository. The Terraform

@@ -245,7 +245,7 @@ def test_the_rdp_allow_list_is_not_in_the_repository():
     # The secret, or else ADMIN_CIDRS, reaches Terraform through GITHUB_ENV, each entry masked in the public logs.
     assert 'RDP_ALLOWED_CIDRS: ${{ secrets.UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS }}' in create
     assert 'TF_VAR_ubuntu_desktop_rdp_allowed_cidrs:' not in create
-    assert 'python3 -I contabo-k3s/allow-list.py rdp "$RDP_ALLOWED_CIDRS" "$cidrs"' in create
+    assert 'python3 -I contabo-k3s/allow-list.py rdp-intent "$RDP_ALLOWED_CIDRS" "$cidrs"' in create
     assert create.index('::add-mask::$entry') < create.index('echo "TF_VAR_ubuntu_desktop_rdp_allowed_cidrs=$rdp"')
 
 

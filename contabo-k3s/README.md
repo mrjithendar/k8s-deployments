@@ -230,12 +230,37 @@ its session to this cluster's state object.
 
 - `"admin"`: who may reach `/postgres`, `/redis` and the Kubernetes API. With entries, it replaces secret `ADMIN_CIDRS`.
 - `"rdp"`: who may reach the desktop at `rdp.<domain>:3389`. With entries, it replaces secret
-  `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS`; empty, RDP uses the IPv4 entries of the admin list.
+  `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS`; empty, RDP uses the IPv4 entries of the admin list; `"disabled"` turns direct
+  RDP off for everyone (below).
 - A bare address is one host (`/32`, or `/128` for IPv6). Example addresses (192.0.2.x, 198.51.100.x, 203.0.113.x)
   are refused. An empty list leaves that list to its secret.
 
 Merge a change to `master` and **Update IP allow-list** runs by itself: `/postgres`, `/redis` and RDP follow in about a
 minute. The Kubernetes API's firewall follows at the next **Create Contabo k3s** run (its cluster stage).
+
+#### Revoking RDP access (KAN-254)
+
+RDP has three settings, and they behave differently:
+
+| `"rdp"` in the file | Who gets in | **Update IP allow-list** | Next **Create Contabo k3s** (infrastructure) |
+| --- | --- | --- | --- |
+| a list (or the secret) | those addresses | rewrites the policy, reads it back, checks it: `updated` | writes the same list, checks it |
+| `[]`, no secret | the admin list's IPv4 entries | the same, from the admin list: `updated` | the same |
+| `[]`, no secret, no IPv4 admin entry | nothing is configured | **fails** while the policy still lets anyone in; never a revocation | removes the RDP listener, warns |
+| `"disabled"` | nobody | closes port 3389 on the gateway to every address, reads it back, checks it: `revoked` | removes the RDP listener, route and policy, checks they are gone |
+
+To take someone's access away, remove their address from `"rdp"` and merge, or write `"rdp": "disabled"` to turn
+direct RDP off for everyone, and merge. The run's summary and the job outputs `rdp-mode` and `rdp-result` (`updated`,
+`revoked`, `already-off`, `not-deployed`) say what happened. A run is green only when the policy read back from the
+cluster does what the file says: the listed networks get through, every network it no longer holds and an address on
+no list are turned away. A policy it cannot read, write or confirm, or an RDP listener without its policy, fails the
+run, so a red run means access may not have changed. The checks live in `allow-list.py` (`rdp-intent`, `rdp-policy`,
+`rdp-verify`) and are tested in `tests/test_rdp_revocation.py`; nothing prints an address, only counts.
+
+Rollback: put the addresses back in `"rdp"` and merge; the policy gets its allow rule back. After a **Create Contabo
+k3s** run has removed the listener (`rdp-result` then reads `not-deployed`), run it again with scope "infrastructure
+only" to bring the listener back. The quick update never deletes the policy: deleting a DENY policy would open the
+port.
 
 This repository is public, so the addresses in the file are public too, and they stay in Git's history after you
 remove them. Keep them in the secrets instead if that matters.

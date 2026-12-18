@@ -338,6 +338,10 @@ tc_apt() {
   done
   rm -f /etc/apt/mirrors/tool-cache-*.list
   [[ -n "${TOOL_CACHE_URL:-}" ]] || return 0
+  # APT tries a mirror that fails three more times, seconds apart, before the next one, for every file: with the cache
+  # down at this point that would add minutes to each install, so APT then goes to Ubuntu's mirrors directly until the
+  # next install-tools or desktop start finds the cache answering.
+  tc_healthy || { log "Tool cache: no answer, APT uses Ubuntu's mirrors directly."; return 0; }
   for m in archive.ubuntu.com/ubuntu security.ubuntu.com/ubuntu; do
     host="${m%%/*}"; root="${m#*/}"
     # APT tries the mirrors in this order and goes to the next one when a download fails.

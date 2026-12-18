@@ -117,7 +117,9 @@ local-path volume on worker-4, with a second copy of every file in Cloudflare R2
   - npm and npx: launchers that use the cache as the registry while its `/healthz` answers. A registry you set in the
     environment (`npm_config_registry`) wins; a project `.npmrc` registry does not, so set the variable for those.
   - apt: Ubuntu's archive and security sources go through APT's mirror list (`/etc/apt/mirrors/tool-cache-*.list`), the
-    cache first and the archive next. Other repositories (Chrome, VS Code) are unchanged.
+    cache first and the archive next. Other repositories (Chrome, VS Code) are unchanged. When the cache does not answer
+    while install-tools runs (or the desktop starts), APT goes to Ubuntu directly until the next run finds it answering,
+    since APT retries a failing mirror for every file before moving on.
   - Terraform: `terraform init` first copies the registry providers it needs from the cache into
     `~/.cache/tool-cache/terraform`, and takes every other provider from its registry. A CLI config of your own
     (`TF_CLI_CONFIG_FILE`, `~/.terraformrc`) turns this off.

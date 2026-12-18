@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,12 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'deploy/minikube/ubuntu-desktop/i
 loader = importlib.machinery.SourceFileLoader('moks_lab_evidence', str(SCRIPT))
 spec = importlib.util.spec_from_loader('moks_lab_evidence', loader)
 mle = importlib.util.module_from_spec(spec)
-loader.exec_module(mle)
+# No bytecode next to the script: the image tag is a hash of every file in image/ (test_ubuntu_desktop).
+_write, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+try:
+    loader.exec_module(mle)
+finally:
+    sys.dont_write_bytecode = _write
 
 DRAFT = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
 REVISION = 'sha256:' + 'a' * 64

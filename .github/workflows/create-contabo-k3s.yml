@@ -31,6 +31,8 @@ name: Create Contabo k3s
 #   ADMIN_CIDRS       required here: also who may reach /postgres and /redis
 #   UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS   optional: who may reach the desktop at rdp.<domain>:3389 (same forms);
 #                     unset, the IPv4 entries of ADMIN_CIDRS
+#   File contabo-k3s/ip-allow-list.json comes before both secrets: a list with entries there ("admin", "rdp") is used
+#   in place of its secret (contabo-k3s/allow-list.py). Its addresses are public, like the rest of this repository.
 #   MONITORING_AUTH_USERNAME, MONITORING_AUTH_PASSWORD   Grafana's admin login (and /prometheus's): Secret
 #                     monitoring/monitoring-auth, which Grafana needs to start. Optional once that Secret exists.
 #   Optional features, each on once all its values are set (contabo-k3s/infrastructure-features.sh):
@@ -130,7 +132,8 @@ jobs:
           missing=()
           for v in "${required[@]}"; do [[ -n "${!v}" ]] || missing+=("$v"); done
           [[ ${#missing[@]} -eq 0 ]] || { echo "::error::Not set: ${missing[*]} (contabo-k3s/README.md, From GitHub; AWS_ROLE is variable MK4_TERRAFORM_ROLE_ARN)"; exit 1; }
-          [[ -n "$ADMIN_CIDRS" ]] || echo "::warning::Secret ADMIN_CIDRS is not set: the Kubernetes API will be open to the internet"
+          ADMIN_CIDRS="$(python3 -I contabo-k3s/allow-list.py file admin "$ADMIN_CIDRS")"
+          [[ -n "$ADMIN_CIDRS" ]] || echo "::warning::Neither contabo-k3s/ip-allow-list.json nor secret ADMIN_CIDRS has an address: the Kubernetes API will be open to the internet"
           python3 -I contabo-k3s/allow-list.py admin "$ADMIN_CIDRS" >/dev/null
 
       - uses: ./.github/actions/contabo-k3s-setup
@@ -268,7 +271,9 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           set -euo pipefail
-          # A JSON list or comma separated in the secret; Ansible (group_vars/k3s_cluster.yml) reads the comma form.
+          # contabo-k3s/ip-allow-list.json's "admin" list, else the secret (a JSON list or comma separated); Ansible
+          # (group_vars/k3s_cluster.yml) reads the comma form.
+          ADMIN_CIDRS="$(python3 -I contabo-k3s/allow-list.py file admin "$ADMIN_CIDRS")"
           ADMIN_CIDRS="$(python3 -I contabo-k3s/allow-list.py admin --csv "$ADMIN_CIDRS")"
           export ADMIN_CIDRS
           bash contabo-k3s/reconcile.sh --yes --plan-file "$RUNNER_TEMP/tfplan" --control-plane-only 2>&1 \
@@ -396,6 +401,9 @@ jobs:
           RDP_ALLOWED_CIDRS: ${{ secrets.UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS }}
         run: |
           set -euo pipefail
+          # contabo-k3s/ip-allow-list.json first: a list with entries there replaces its secret.
+          ADMIN_CIDRS="$(python3 -I contabo-k3s/allow-list.py file admin "$ADMIN_CIDRS")"
+          RDP_ALLOWED_CIDRS="$(python3 -I contabo-k3s/allow-list.py file rdp "$RDP_ALLOWED_CIDRS")"
           missing=()
           for v in TF_VAR_github_runners_app_id TF_VAR_github_runners_app_installation_id TF_VAR_github_runners_app_private_key \
                    ADMIN_CIDRS; do
@@ -422,11 +430,11 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "ADMIN_CIDRS: $(jq length <<<"$cidrs") entries"
           if [[ "$(jq length <<<"$rdp")" -eq 0 ]]; then
-            echo "::warning::No RDP allow-list (neither secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS nor an IPv4 entry in ADMIN_CIDRS): rdp.<domain>:3389 will drop every connection; use kubectl port-forward"
+            echo "::warning::No RDP allow-list (no \"rdp\" entries in contabo-k3s/ip-allow-list.json, no secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS and no IPv4 entry in the admin list): rdp.<domain>:3389 will drop every connection; use kubectl port-forward"
           elif [[ -n "$RDP_ALLOWED_CIDRS" ]]; then
-            echo "RDP allow-list: $(jq length <<<"$rdp") entries, from secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS"
+            echo "RDP allow-list: $(jq length <<<"$rdp") entries, from its own list (the file's \"rdp\" or the secret)"
           else
-            echo "RDP allow-list: $(jq length <<<"$rdp") entries, from ADMIN_CIDRS (secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS is not set)"
+            echo "RDP allow-list: $(jq length <<<"$rdp") entries, from the admin list (no RDP list is set)"
           fi
 
       - uses: ./.github/actions/contabo-k3s-setup

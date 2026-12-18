@@ -1,16 +1,18 @@
 name: Update IP allow-list
 
 # Puts the current address lists on the cluster in about a minute, without Terraform or a full Create Contabo k3s run.
-# Change the secrets of environment contabo-k3s, then start this by hand, from master:
-#   ADMIN_CIDRS                        who may reach /postgres and /redis (and the Kubernetes API, see below)
-#   UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS   optional: who may reach the desktop at rdp.<domain>:3389; unset, the IPv4 entries
-#                                      of ADMIN_CIDRS
-# Either secret is a JSON list, like ["203.0.113.4/32", "198.51.100.7/32"], or comma separated (contabo-k3s/allow-list.py).
+# The simple way: edit contabo-k3s/ip-allow-list.json and merge it to master; this then runs by itself.
+#   "admin"   who may reach /postgres and /redis (and the Kubernetes API, see below)
+#   "rdp"     who may reach the desktop at rdp.<domain>:3389; empty, the IPv4 entries of "admin"
+#   {"admin": ["203.0.113.4/32", "198.51.100.7/32"], "rdp": []}   (a bare address is one host: /32, or /128 for IPv6)
+# The file is public, like the rest of this repository, and so are the addresses in it, also after they are removed.
+# A list left empty in the file comes from the secrets of environment contabo-k3s instead (start this by hand then):
+#   ADMIN_CIDRS, UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS: a JSON list or comma separated (contabo-k3s/allow-list.py).
 #
 # It rewrites the addresses in the Istio gateway's allow-list policies (namespace istio-ingress) and nothing else:
-#   postgres-tcp-allowlist, postgres-ui-allowlist, redis-tcp-allowlist, redis-ui-allowlist   ADMIN_CIDRS
+#   postgres-tcp-allowlist, postgres-ui-allowlist, redis-tcp-allowlist, redis-ui-allowlist   the admin list
 #   ubuntu-desktop-rdp-allowlist                                                             the RDP list
-# The next Create Contabo k3s run writes the same values, from the same secrets. Two things still need that run:
+# The next Create Contabo k3s run writes the same values, from the same file and secrets. Two things still need that run:
 #   - the Kubernetes API's firewall on the control-plane node (ufw, its cluster stage), so kubectl from a new address
 #     waits for it;
 #   - turning direct RDP on or off (the desktop's Gateway, route and Service come and go with its infrastructure stage).
@@ -18,6 +20,9 @@ name: Update IP allow-list
 # This repository is public, and so are its run logs: the addresses are masked and never printed.
 on:
   workflow_dispatch:
+  push:
+    branches: [master]
+    paths: [contabo-k3s/ip-allow-list.json]
 
 permissions:
   contents: read
@@ -55,14 +60,17 @@ jobs:
           RDP_ALLOWED_CIDRS: ${{ secrets.UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS }}
         run: |
           set -euo pipefail
+          # contabo-k3s/ip-allow-list.json first: a list with entries there replaces its secret.
+          ADMIN_CIDRS="$(python3 -I contabo-k3s/allow-list.py file admin "$ADMIN_CIDRS")"
+          RDP_ALLOWED_CIDRS="$(python3 -I contabo-k3s/allow-list.py file rdp "$RDP_ALLOWED_CIDRS")"
           admin="$(python3 -I contabo-k3s/allow-list.py admin "$ADMIN_CIDRS")"
           rdp="$(python3 -I contabo-k3s/allow-list.py rdp "$RDP_ALLOWED_CIDRS" "$admin")"
           while IFS= read -r entry; do echo "::add-mask::$entry"; done < <(jq -r '.[] | ., sub("/.*"; "")' <<<"$admin")
           while IFS= read -r entry; do echo "::add-mask::$entry"; done < <(jq -r '.[] | ., sub("/.*"; "")' <<<"$rdp")
           [[ "$(jq length <<<"$admin")" -gt 0 ]] \
-            || { echo "::error::ADMIN_CIDRS is not set in environment contabo-k3s: /postgres and /redis need at least one address"; exit 1; }
+            || { echo "::error::No admin addresses: put at least one in contabo-k3s/ip-allow-list.json (\"admin\") or secret ADMIN_CIDRS; /postgres and /redis need one"; exit 1; }
           printf 'ADMIN_LIST=%s\nRDP_LIST=%s\n' "$admin" "$rdp" >> "$GITHUB_ENV"
-          echo "ADMIN_CIDRS: $(jq length <<<"$admin") entries. RDP: $(jq length <<<"$rdp") entries."
+          echo "Admin: $(jq length <<<"$admin") entries. RDP: $(jq length <<<"$rdp") entries."
 
       - uses: ./.github/actions/contabo-k3s-setup
         with:

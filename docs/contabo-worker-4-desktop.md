@@ -62,8 +62,41 @@ time.
 | uv 0.13.17, yq 4.55.1 | copied from their ghcr.io images, pinned by digest |
 | Git, gh, Python 3 with pip and venv, Go, Ansible, jq, vim, nano, tmux, htop, tree, zip, FFmpeg, Asciinema | Ubuntu |
 
-Not included yet: Chromium (Ubuntu ships it only as a snap, which a container cannot run) and AWS CLI v2. Both are
-follow-ups under KAN-194.
+Chromium is not in the image (Ubuntu ships it only as a snap, which a container cannot run). Google Chrome, the AWS
+CLI v2 and the other tools below come from the install-tools action instead, with no image build.
+
+## Tools (installed by the workflow, no image build)
+
+**Ubuntu Desktop - Management** with action `install-tools` installs these on the running desktop, as root, without
+ending sessions. They are listed in `deploy/minikube/ubuntu-desktop-tools/tools.conf`; change that file (or use the
+`extra_packages` input for Ubuntu packages) and run the action again, rather than building a new image.
+
+| Tool | Source and check |
+| --- | --- |
+| Google Chrome (stable), with a desktop shortcut | Google's apt repository; key fingerprint `EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796` checked, trusted for that repository only |
+| AWS CLI v2 (latest) | awscli.amazonaws.com; the zip's PGP signature checked with the AWS CLI team's key (`aws-cli.asc`, fingerprint `FB5DB77FD5C118B80511ADA8A6310ACC4672475C`) |
+| k9s, stern, eksctl (latest); Argo CD CLI v3.5.5 (the cluster's); istioctl 1.30.7 (the mesh's) | GitHub releases, checked against each release's published SHA-256 |
+| make and build-essential, ShellCheck, ripgrep, fd, bat, fzf, direnv, httpie, git-lfs, rsync, socat, OpenSSH client, PostgreSQL, Redis and SQLite clients, dnsutils, netcat, ping, traceroute, whois, pipx, kubectx and kubens, man pages, emoji font | Ubuntu |
+
+How they stay: a new pod starts from the image, so everything outside the volume is gone after a restart, a new image
+or a Create Contabo k3s run. The action keeps its files on the volume in `/var/lib/desktop/tools` (the installer, the
+package lists and every downloaded package and file). The chart's start hook (`tools.reinstallAtStart`) runs
+`install-tools.sh --at-start` in the background at every pod start: it reinstalls the same versions from that cache,
+with no internet needed, in under a minute. The pod log shows it as `Tools: ...` lines, and `tools-status` shows
+what is installed. RDP works meanwhile; Chrome appears when the reinstall is done.
+
+The hook only runs the installer when `/var/lib/desktop`, the tools folder and its files belong to root and nobody
+else can change them, because the user's home is on the same volume. The action sets that each time.
+
+**Chrome's sandbox:** Chrome's own sandbox needs user namespaces, which the pod's seccomp profile refuses. The launcher
+(`/usr/local/bin/google-chrome`) then starts Chrome with `--no-sandbox`, and Chrome shows a warning bar about it. A
+page that exploits a bug in Chrome is then confined only by the pod (the `desktop` user, no sudo, no cluster access).
+Browse with that in mind. The launcher checks at every start, so Chrome gets its sandbox back by itself if the pod ever
+allows user namespaces.
+
+**Claude in Chrome:** open Chrome over RDP, add the Claude extension from the Chrome Web Store and sign in there. The
+extension and its sign-in live in the Chrome profile in your home, on the volume, so they stay across pod starts.
+Signing in is yours to do.
 
 ## Security
 
@@ -141,6 +174,8 @@ Code and Xfce settings) and the TLS certificate.
   reclaim policy and warns if it is not Retain.
 - The StatefulSet keeps the claim when it is deleted or scaled to 0 (`persistentVolumeClaimRetentionPolicy` Retain).
 - local-path does not enforce the 50Gi: the folder can grow until worker-4's disk is full. Status shows its use.
+- `/var/lib/desktop/tools` holds the tools that install-tools installed and their cache (under 1Gi), so every pod
+  start reinstalls them (Tools, above).
 - The first start is idempotent: the home is made from `/etc/skel` only if it does not exist. Later starts never
   overwrite a file. They only make missing folders and copy the desktop shortcuts once, so a shortcut you delete stays
   deleted.
@@ -219,6 +254,8 @@ Run it from master (Actions, **Ubuntu Desktop - Management**). Actions that end 
 | `restart` | A new pod on the same volume. Needs confirm |
 | `set-password` | Writes the Contabo secret's password (making one if there is none) into the Secret. Run before the first start |
 | `rotate-password` | A new password in the Contabo secret and the Secret, then a restart. Needs confirm |
+| `install-tools` | Installs or updates Chrome and the other tools (Tools, above); `extra_packages` adds Ubuntu packages and is kept for later runs (`none` clears it). Sessions stay open |
+| `tools-status` | What install-tools installed and cached, and the last pod start's reinstall |
 
 An RDP check here means the RDP negotiation answered with TLS selected, not only that a TCP port is open.
 
@@ -300,11 +337,17 @@ ubuntu-desktop`, `kubectl delete pv <name>`, then remove the folder under `/var/
   Code installed into the home at first start and kept (not reinstalled) by a new container, Remote Control's loop
   running as the user and, with nobody signed in, starting nothing, the tools answering, reconnecting to the same session, files and the certificate surviving a new
   container, password rotation, and no password in the logs.
+- `deploy/minikube/ubuntu-desktop-tools/tests/tools-test.sh` (workflow **Test Ubuntu desktop tools**) runs on every
+  change to the tools, the chart or `desktop-ctl.sh`: install-tools on the pinned image with the chart's limits, every
+  tool answering as the user, Chrome rendering a page headless, Chrome's repository being the only one it added, then a
+  new container on the same volume getting every tool back from the cache through the chart's own start hook, and the
+  hook refusing a folder that is not root's alone.
 - Real devices (Windows App on macOS and iOS) are not tested. They are yours to try.
 
 ## Limitations
 
-- Chromium and AWS CLI v2 are not installed, and Helm's checksum is fetched at build time, not pinned (KAN-194).
+- Chrome runs without its own sandbox in the pod (Tools, above). Helm's checksum is fetched at build time, not pinned
+  (KAN-194).
 - VS Code may need its Chromium sandbox, which the pod's seccomp and no-new-privileges can block. CI reports this as a
   warning, and it is not worked around by turning the sandbox off (KAN-194).
 - No automatic encrypted backup (KAN-197).

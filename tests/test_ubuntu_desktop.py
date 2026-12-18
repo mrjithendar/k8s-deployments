@@ -10,6 +10,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 CHART = ROOT / 'deploy/minikube/ubuntu-desktop'
+TOOLS = ROOT / 'deploy/minikube/ubuntu-desktop-tools'
 FIXTURE = ROOT / 'tests/fixtures/ubuntu-desktop-values.yaml'
 BASELINE_CAPABILITIES = {'AUDIT_WRITE', 'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL', 'MKNOD', 'NET_BIND_SERVICE',
                          'SETFCAP', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT'}
@@ -261,7 +262,7 @@ def test_management_workflow_and_the_check_after_apply():
     wf = yaml.safe_load((ROOT / '.github/workflows/ubuntu-desktop-management.yml').read_text())
     inputs = wf[True]['workflow_dispatch']['inputs']
     assert inputs['action']['options'] == ['status', 'health-check', 'verify', 'start', 'stop', 'restart',
-                                           'set-password', 'rotate-password']
+                                           'set-password', 'rotate-password', 'install-tools', 'tools-status']
     steps = wf['jobs']['manage']['steps']
     confirm = next(s for s in steps if s.get('name') == 'Confirmation')
     assert 'stop|restart|rotate-password)' in confirm['run'] and '"$CONFIRM" == yes' in confirm['run']
@@ -302,6 +303,7 @@ def test_refuses_to_render_without_the_owners_numbers_or_a_digest():
         (['--set', 'rdp.clipboard=maybe'], 'rdp.clipboard'),
         (['--set', 'claudeCode.install=maybe'], 'claudeCode.install'),
         (['--set', 'claudeCode.remoteControl=maybe'], 'claudeCode.remoteControl'),
+        (['--set', 'tools.reinstallAtStart=maybe'], 'tools.reinstallAtStart'),
         (['--set-json', 'egress.nodeAddresses=["203.0.113.0/24"]'], 'egress.nodeAddresses'),
     ):
         r = helm('-f', str(FIXTURE), *args)
@@ -310,3 +312,48 @@ def test_refuses_to_render_without_the_owners_numbers_or_a_digest():
     # digest pull request, so a placeholder stands in for it here.
     r = helm('--set', 'image.digest=sha256:' + '0' * 64)
     assert r.returncode != 0 and 'resources.requests.cpu' in r.stderr
+
+
+def test_tools_install_by_workflow_and_again_at_every_pod_start():
+    container = render()['StatefulSet']['spec']['template']['spec']['containers'][0]
+    command = container['lifecycle']['postStart']['exec']['command']
+    assert command[:2] == ['/bin/sh', '-c']
+    hook = command[2]
+    # In the background, and the hook itself never fails the container.
+    assert 'setsid' in hook and hook.rstrip().endswith('exit 0') and 'install-tools.sh --at-start' in hook
+    # Runs only a copy that root owns and nobody else can change: the user's home is on the same volume.
+    assert '! -L "$1"' in hook and 'stat -c %u "$1")" = 0' in hook and '-perm /022' in hook
+    for path in ('/var/lib/desktop', '"$d"', '"$d/install-tools.sh"', '"$d/tools.conf"', '"$d/aws-cli.asc"'):
+        assert f'safe {path}' in hook, path
+    off = render('--set', 'tools.reinstallAtStart=false')['StatefulSet']['spec']['template']['spec']['containers'][0]
+    assert 'lifecycle' not in off
+    # Outside the chart: a change to the tools never changes the chart's checksum, so never restarts the pod.
+    assert TOOLS.is_dir() and not list(CHART.rglob('install-tools.sh'))
+    ctl = (CHART / 'desktop-ctl.sh').read_text()
+    for action in ('install-tools', 'tools-status'):
+        assert re.search(rf'^\s+{re.escape(action)}\)', ctl, re.M), action
+    assert '../ubuntu-desktop-tools' in ctl and 'install -d -o root -g root -m 0711 $tools_dir' in ctl
+    assert 'chown root:root /var/lib/desktop; chmod 0755 /var/lib/desktop' in ctl
+    wf = yaml.safe_load((ROOT / '.github/workflows/ubuntu-desktop-management.yml').read_text())
+    assert 'extra_packages' in wf[True]['workflow_dispatch']['inputs']
+    step = next(s for s in wf['jobs']['manage']['steps'] if s.get('name') == 'Desktop ${{ inputs.action }}')
+    assert step['env']['EXTRA_PACKAGES'] == '${{ inputs.extra_packages }}'
+
+
+def test_tool_downloads_are_checked_before_use():
+    script = (TOOLS / 'install-tools.sh').read_text()
+    # Google's signing key (google.com/linuxrepositories) and the AWS CLI team's key (AWS CLI install guide).
+    assert 'GOOGLE_KEY_FINGERPRINT=EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796' in script
+    assert 'AWS_KEY_FINGERPRINT=FB5DB77FD5C118B80511ADA8A6310ACC4672475C' in script
+    assert 'signed-by=/etc/apt/keyrings/google-chrome.gpg' in script and 'repo_add_once="false"' in script
+    assert 'VALIDSIG' in script and 'sha256sum' in script
+    asc = (TOOLS / 'aws-cli.asc').read_text()
+    assert asc.startswith('-----BEGIN PGP PUBLIC KEY BLOCK-----') and 'PRIVATE' not in asc
+    conf = dict(re.findall(r'^([A-Z_]+)=(\S+)', (TOOLS / 'tools.conf').read_text(), re.M))
+    assert conf['CHROME'] == 'true'
+    # istioctl matches the mesh it talks to.
+    chart = yaml.safe_load((ROOT / 'deploy/minikube/istio/charts/gateway/Chart.yaml').read_text())
+    assert conf['ISTIOCTL_VERSION'] == chart['appVersion']
+    packages = re.search(r'UBUNTU_PACKAGES=\((.*?)\)', (TOOLS / 'tools.conf').read_text(), re.S).group(1)
+    names = re.sub(r'#.*', '', packages).split()
+    assert names and all(re.fullmatch(r'[a-z0-9][a-z0-9+.-]+', n) for n in names), names

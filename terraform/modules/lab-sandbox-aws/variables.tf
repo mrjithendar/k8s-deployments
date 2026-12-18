@@ -1,9 +1,20 @@
 variable "oidc_issuer_url" {
-  description = "The k3s service-account issuer (https URL) whose tokens the moks-cms broker presents. Its discovery document and JWKS must be reachable by AWS."
+  description = "The k3s service-account issuer (https URL) whose tokens the moks-cms broker presents, when its discovery document and JWKS are already published where AWS can read them. Leave null and set oidc_jwks instead to publish them from this account (discovery.tf)."
   type        = string
+  default     = null
   validation {
-    condition     = can(regex("^https://[^\\s]+$", var.oidc_issuer_url))
-    error_message = "oidc_issuer_url must be an https URL."
+    condition     = var.oidc_issuer_url == null ? var.oidc_jwks != null : (can(regex("^https://[^\\s]+$", var.oidc_issuer_url)) && var.oidc_jwks == null)
+    error_message = "Set exactly one of oidc_issuer_url (an https URL) and oidc_jwks."
+  }
+}
+
+variable "oidc_jwks" {
+  description = "The k3s issuer's public keys (kubectl get --raw /openid/v1/jwks). When set, the module publishes the discovery document and these keys in a public-read bucket, moks-lab-oidc-<account>, and its URL is the issuer: k3s must sign tokens with that issuer (contabo-k3s/service-account-issuers.auto.tfvars). Public keys only; never a private key."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.oidc_jwks == null ? true : try(length(jsondecode(var.oidc_jwks).keys) > 0 && alltrue([for k in jsondecode(var.oidc_jwks).keys : !can(k.d) && !can(k.p) && !can(k.q)]), false)
+    error_message = "oidc_jwks must be a JWKS document ({\"keys\": [...]}) with at least one key and no private key fields (d, p, q)."
   }
 }
 

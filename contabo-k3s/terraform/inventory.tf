@@ -35,6 +35,13 @@ locals {
         "--disable=servicelb",
         "--disable=local-storage",
       ],
+      # var.service_account_issuers (service-account-issuers.auto.tfvars): the issuer the AWS Lab sandbox trusts
+      # (KAN-208, terraform/modules/lab-sandbox-aws output oidc_issuer_url). The first one signs new tokens; k3s's own
+      # issuer stays listed after it, so tokens already issued, and anything that checks for it, keep working.
+      length(var.service_account_issuers) == 0 ? [] : concat(
+        [for url in var.service_account_issuers : "--kube-apiserver-arg=service-account-issuer=${url}"],
+        ["--kube-apiserver-arg=service-account-issuer=https://kubernetes.default.svc.cluster.local"],
+      ),
     ) : [],
   )) if node.role != "lb" }
 }

@@ -1,5 +1,5 @@
 # The sandbox account's side of Lab cloud experiments (moks-cms D-413, D-415):
-# - the k3s issuer as an OIDC identity provider;
+# - the k3s issuer as an OIDC identity provider (its discovery document and keys optionally hosted here, discovery.tf);
 # - moks-lab-broker, assumable only by the broker's service account, through which the CMS issues one-hour sessions
 #   (the session policy in moks-cms src/lib/lab-cloud/broker.ts narrows it further per experiment);
 # - moks-lab-boundary, the permissions boundary every role an experiment creates must carry;
@@ -14,7 +14,7 @@ data "aws_partition" "this" {}
 locals {
   account   = data.aws_caller_identity.this.account_id
   partition = data.aws_partition.this.partition
-  issuer    = trimprefix(var.oidc_issuer_url, "https://")
+  issuer    = trimprefix(local.issuer_url, "https://")
   owner_tag = { key = "moks:owner", value = "moks-lab" }
   lab_roles = "arn:${local.partition}:iam::${local.account}:role/moks-lab-*"
   # Experiment functions and their log groups: the names moks-cms generates (moks-lab-<experiment>-<memory>-<runtime>).
@@ -40,10 +40,12 @@ locals {
 }
 
 resource "aws_iam_openid_connect_provider" "k3s" {
-  url             = var.oidc_issuer_url
+  url             = local.issuer_url
   client_id_list  = [var.oidc_audience]
   thumbprint_list = var.oidc_thumbprints
   tags            = local.tags
+  # With oidc_jwks, STS reads the issuer's keys from the discovery bucket (discovery.tf): publish them first.
+  depends_on = [aws_s3_object.discovery, aws_s3_object.jwks, aws_s3_bucket_policy.discovery]
 }
 
 data "aws_iam_policy_document" "broker_trust" {

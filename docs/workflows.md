@@ -24,6 +24,7 @@ public, and so are its run logs.
 | Update IP allow-list | `update-ip-allow-list.yml` | Puts changed `ADMIN_CIDRS` and RDP addresses on the gateway's allow-lists in about a minute, without Terraform. |
 
 | Ubuntu Desktop - Management | `ubuntu-desktop-management.yml` | Status, health check, start, stop, restart and the password of the desktop on worker-4 (docs/contabo-worker-4-desktop.md). |
+| Security audit (Contabo k3s) | `security-audit.yml` | Look-only check of the servers and the cluster for signs of unknown access (`contabo-k3s/security-audit.sh`). Changes nothing; its own queue. |
 
 The first five share one queue (`concurrency: terraform-contabo-k3s`), so none of them runs while another changes the
 cluster, and a running one is never cancelled. GitHub keeps one waiting run per queue: start a second run only after

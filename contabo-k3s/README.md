@@ -283,6 +283,18 @@ stays a k3s worker. Its own manual workflow (Worker-3 desktop) installs, checks 
 and never provisions or reconciles: [docs/contabo-worker-desktop.md](../docs/contabo-worker-desktop.md), and the
 role's design in [ansible/roles/linux_desktop](ansible/roles/linux_desktop/README.md).
 
+## Security audit
+
+`security-audit.sh` (workflow **Security audit (Contabo k3s)**, by hand) looks at each node over SSH and changes
+nothing: accounts with uid 0, a login shell or a usable password, root's last password change, SSH settings, every
+account's authorized keys against `SSH_PRIVATE_KEY` (kube-tunnel's by its limits), successful SSH logins by key,
+cron files, timers and units not from a package, `/etc/ld.so.preload`, core packages against their checksums, files in
+`/usr/bin` and `/usr/local/bin` not from a package, the k3s binary against k3s's published checksum, k3s's auto-deploy
+and static pod manifests, processes from temporary folders, deleted files or with miner names, and listening ports.
+With an admin kubeconfig it also lists who is bound to cluster-admin, long-lived ServiceAccount tokens, privileged and
+host pods, DaemonSets, static pods and admission webhooks. Lines marked LOOK are for a person to check. Written after
+Contabo's notice of 2026-12-17 about master-1 and workers 1 to 3.
+
 ## What to know
 
 - **Plans.** The keys of `plans` are Contabo product ids; the table is under "Create a new instance" at

@@ -50,7 +50,7 @@ RUN apt-get update \
  && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
 
-COPY desktop-start /usr/local/bin/desktop-start
+COPY desktop-start desktop-remote-control /usr/local/bin/
 COPY startwm.sh /etc/xrdp/startwm.sh
 # Xfce's system defaults for a remote desktop: no compositing, outlines instead of live window moves. Users' own
 # settings (in their home, on the volume) override them.
@@ -95,7 +95,7 @@ RUN set -eux; \
     for line in 'AllowRootLogin=false' 'Policy=UB' 'KillDisconnected=false' 'DisconnectedTimeLimit=0'; do \
       grep -qx "$line" "$ses"; \
     done; \
-    chmod 0755 /usr/local/bin/desktop-start /etc/xrdp/startwm.sh; \
+    chmod 0755 /usr/local/bin/desktop-start /usr/local/bin/desktop-remote-control /etc/xrdp/startwm.sh; \
     if id -u ubuntu >/dev/null 2>&1; then userdel ubuntu; fi; \
     useradd -M -d /home/desktop -u 1000 -U -s /bin/bash desktop; \
     ! command -v sudo
@@ -173,7 +173,7 @@ RUN set -eux; \
       [[ -n "$found" ]] || { echo "no .desktop file for $name:" >&2; ls /usr/share/applications >&2; exit 1; }; \
       install -m 0755 "$found" "/usr/local/share/ubuntu-desktop/shortcuts/$name.desktop"; \
     done; \
-    for tool in git gh python3 go ansible kubectl helm terraform node npm code uv yq jq ffmpeg asciinema curl runuser; do \
+    for tool in git gh python3 go ansible kubectl helm terraform node npm code uv yq jq ffmpeg asciinema curl runuser tmux; do \
       command -v "$tool" >/dev/null; \
     done; \
     test -z "$(command -v claude || true)"; test -z "$(grep DISABLE_AUTOUPDATER /etc/environment || true)"; \

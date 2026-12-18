@@ -3,7 +3,8 @@
 # administrator: the "Ubuntu Desktop - Management" workflow and create-contabo-k3s.yml run it. It reads the pod's state
 # and counts sessions; it never reads files, windows or history in the desktop.
 #
-#   desktop-ctl.sh status        pod, node, image, restarts, CPU and memory, volume use, RDP, sessions, certificate
+#   desktop-ctl.sh status        pod, node, image, restarts, CPU and memory, volume use, RDP, sessions, Remote Control
+#                                (its last line in the pod log), certificate
 #   desktop-ctl.sh health-check  status, and fails unless the pod is Ready and RDP answers with TLS only
 #   desktop-ctl.sh verify        after an apply: waits for the rollout, then health-check. A stopped desktop (0
 #                                replicas) or a missing password Secret is reported, not waited for.
@@ -91,6 +92,8 @@ status() {
   note "CPU and memory: $(kubectl --request-timeout=30s top pod -n "$ns" "$pod" --no-headers 2>/dev/null | awk '{print $2", "$3}' || echo 'metrics not available')"
   note "Home volume: $(k exec "$pod" -- df -h --output=used,size,pcent /home | tail -1 | awk '{print $1" of "$2" ("$3")"}')"
   note "Open sessions: $(k exec "$pod" -- sh -c 'pgrep -c -x Xorg || true')"
+  # The last event Remote Control logged since the pod started ("running", "not signed in ...", "ended ...").
+  note "$(k logs "$pod" 2>/dev/null | grep -F 'Remote Control:' | tail -n 1 || true)"
   note "$(k exec "$pod" -- sh -c 'openssl x509 -in /var/lib/desktop/tls/cert.pem -noout -enddate | sed "s/notAfter=/RDP certificate expires /"')"
   note "Backups: none configured yet (docs/contabo-worker-4-desktop.md, Backup and restore)"
 }

@@ -12,7 +12,10 @@
 #      Anthropic's native installer runs as the user, in the background, so the desktop does not wait for it and a
 #      failed download never stops the container (the next start tries again). Installed once, it stays on the volume
 #      and updates itself, so a new image or a restart never reinstalls it;
-#   7. the system D-Bus, xrdp-sesman and xrdp, in the foreground. When either xrdp process ends, the container ends
+#   7. Remote Control (DESKTOP_REMOTE_CONTROL, on by default): desktop-remote-control, as the user, in the background,
+#      keeps `claude remote-control` running in ~/workspace once Claude Code is installed and the user has signed in
+#      (it never signs in itself, and starts nothing while the user is signed out). It never stops the container;
+#   8. the system D-Bus, xrdp-sesman and xrdp, in the foreground. When either xrdp process ends, the container ends
 #      and Kubernetes starts it again.
 set -euo pipefail
 user="${DESKTOP_USER:-desktop}"
@@ -115,6 +118,17 @@ case "${DESKTOP_CLAUDE_CODE:-true}" in
   *) echo "DESKTOP_CLAUDE_CODE must be true or false." >&2; exit 1 ;;
 esac
 
+# Remote Control as the user, with a clean environment like the installer above. Its lines in this log start
+# "Remote Control:"; it also keeps ~/.local/state/remote-control/remote-control.log in the home.
+case "${DESKTOP_REMOTE_CONTROL:-true}" in
+  true)
+    runuser -u "$user" -- env -i HOME="$home" USER="$user" LOGNAME="$user" SHELL=/bin/bash LANG=en_US.UTF-8 \
+      PATH="$home/.local/bin:/usr/local/bin:/usr/bin:/bin" /usr/local/bin/desktop-remote-control &
+    remote_control=$! ;;
+  false) echo "Remote Control: off (DESKTOP_REMOTE_CONTROL=false); start it yourself with claude remote-control." ;;
+  *) echo "DESKTOP_REMOTE_CONTROL must be true or false." >&2; exit 1 ;;
+esac
+
 install -d -m 0755 /run/dbus
 rm -f /run/dbus/pid /var/run/xrdp/xrdp.pid /var/run/xrdp/xrdp-sesman.pid
 dbus-daemon --system --fork
@@ -126,13 +140,14 @@ xrdp=$!
 # On SIGTERM (stop, a drain or a new image): the user's programs first, so they can save their files, then xrdp.
 stop() {
   [[ -z "${installer:-}" ]] || kill -TERM "$installer" 2>/dev/null || true
+  [[ -z "${remote_control:-}" ]] || kill -TERM "$remote_control" 2>/dev/null || true
   pkill -TERM -u "$user" 2>/dev/null || true
   for _ in $(seq 10); do pgrep -u "$user" >/dev/null || break; sleep 1; done
   kill -TERM "$sesman" "$xrdp" 2>/dev/null || true
   wait
 }
 trap 'stop; exit 0' TERM INT
-# Only the two xrdp processes end the container, never the Claude Code installer above.
+# Only the two xrdp processes end the container, never the Claude Code installer or Remote Control above.
 wait -n "$sesman" "$xrdp"
 echo "An xrdp process ended; stopping." >&2
 stop

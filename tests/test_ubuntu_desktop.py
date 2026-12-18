@@ -50,11 +50,13 @@ def test_one_desktop_on_the_gui_node_with_its_own_volume_and_priority():
     assert c['ports'] == [{'name': 'rdp', 'containerPort': 3389, 'protocol': 'TCP'}]
     assert c['resources'] == {'requests': {'cpu': '1', 'memory': '1Gi'}, 'limits': {'cpu': '2', 'memory': '2Gi'}}
     assert {e['name']: e['value'] for e in c['env']} == {'DESKTOP_USER': 'desktop', 'DESKTOP_CLIPBOARD': 'true',
-                                                         'DESKTOP_CLAUDE_CODE': 'true'}
+                                                         'DESKTOP_CLAUDE_CODE': 'true', 'DESKTOP_REMOTE_CONTROL': 'true'}
     (c,) = render('--set', 'rdp.clipboard=false')['StatefulSet']['spec']['template']['spec']['containers']
     assert {e['name']: e['value'] for e in c['env']}['DESKTOP_CLIPBOARD'] == 'false'
     (c,) = render('--set', 'claudeCode.install=false')['StatefulSet']['spec']['template']['spec']['containers']
     assert {e['name']: e['value'] for e in c['env']}['DESKTOP_CLAUDE_CODE'] == 'false'
+    (c,) = render('--set', 'claudeCode.remoteControl=false')['StatefulSet']['spec']['template']['spec']['containers']
+    assert {e['name']: e['value'] for e in c['env']}['DESKTOP_REMOTE_CONTROL'] == 'false'
 
 
 def test_the_local_path_class_keeps_volumes():
@@ -204,6 +206,25 @@ def test_claude_code_is_installed_in_the_home_by_the_user_never_as_root_and_neve
     assert 'wait -n "$sesman" "$xrdp"' in start
 
 
+def test_remote_control_runs_as_the_user_waits_for_a_sign_in_and_never_stops_the_desktop():
+    start = (CHART / 'image/desktop-start').read_text()
+    rc = (CHART / 'image/desktop-remote-control').read_text()
+    dockerfile = (CHART / 'image/Dockerfile').read_text()
+    assert 'COPY desktop-start desktop-remote-control /usr/local/bin/' in dockerfile
+    # Started as the user with a clean environment, in the background; switched off by DESKTOP_REMOTE_CONTROL=false.
+    assert 'runuser -u "$user" -- env -i HOME="$home"' in start
+    assert '/usr/local/bin/desktop-remote-control &' in start and 'case "${DESKTOP_REMOTE_CONTROL:-true}" in' in start
+    assert 'wait -n "$sesman" "$xrdp"' in start and 'kill -TERM "$remote_control"' in start
+    # Never signs in or carries a key: it waits for the user's own sign-in, and starts nothing while signed out.
+    assert 'auth status' in rc and 'auth login' not in rc and '/login' in rc
+    for secret in ('ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'setup-token'):
+        assert secret not in rc and secret not in start, secret
+    # One Remote Control at a time, in ~/workspace, in a terminal (tmux), with a growing wait when it keeps ending.
+    assert 'workdir="$HOME/workspace"' in rc and 'session=remote-control' in rc
+    assert 'remote_control_running' in rc and 'max_wait=900' in rc
+    assert '"sleep 1; exec \\"$claude\\" remote-control"' in rc
+
+
 def test_first_start_never_overwrites_the_users_files():
     start = (CHART / 'image/desktop-start').read_text()
     # Only a home that does not exist yet is made from /etc/skel (and given to the user as a whole); an existing one
@@ -280,6 +301,7 @@ def test_refuses_to_render_without_the_owners_numbers_or_a_digest():
         (['--set', 'node='], 'node is not set'),
         (['--set', 'rdp.clipboard=maybe'], 'rdp.clipboard'),
         (['--set', 'claudeCode.install=maybe'], 'claudeCode.install'),
+        (['--set', 'claudeCode.remoteControl=maybe'], 'claudeCode.remoteControl'),
         (['--set-json', 'egress.nodeAddresses=["203.0.113.0/24"]'], 'egress.nodeAddresses'),
     ):
         r = helm('-f', str(FIXTURE), *args)

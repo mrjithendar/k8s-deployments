@@ -60,7 +60,7 @@ jobs:
         id: busy
         env:
           GH_TOKEN: ${{ github.token }}
-          SHARED_QUEUE: create-contabo-k3s.yml contabo-worker-desktop.yml contabo-k3s-ci-access.yml lab-secrets.yml update-ip-allow-list.yml
+          SHARED_QUEUE: create-contabo-k3s.yml contabo-worker-desktop.yml contabo-k3s-ci-access.yml update-ip-allow-list.yml
         run: |
           set -euo pipefail
           busy=''

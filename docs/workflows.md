@@ -21,7 +21,7 @@ public, and so are its run logs.
 | Create Contabo k3s | `create-contabo-k3s.yml` | Plans or applies the servers, k3s and the infrastructure in `minikube-infrastructure/`. |
 | Worker-3 desktop | `contabo-worker-desktop.yml` | Installs, checks or removes the desktop on worker-3. |
 | Contabo k3s CI access | `contabo-k3s-ci-access.yml` | The tunnel key and ServiceAccount tokens that other repositories use to reach the API. |
-| Lab secrets | `lab-secrets.yml` | The lab's two optional Secrets in namespace `jithendar`. |
+| Lab browser proxy | `lab-us-proxy.yml` | Retired with the Lab browser (moks-cms D-444): no schedule; plan, or destroy to remove the Oracle VM and Secret `lab-browser-proxy`. |
 | Update IP allow-list | `update-ip-allow-list.yml` | Runs when `contabo-k3s/ip-allow-list.json` changes on master (or by hand for the secrets) and puts the admin and RDP addresses on the gateway's allow-lists in about a minute, without Terraform. `"rdp": "disabled"` revokes RDP for everyone; the run fails unless it confirms the gateway does what the file says (outputs `rdp-mode`, `rdp-result`). |
 
 | Ubuntu Desktop - Management | `ubuntu-desktop-management.yml` | Status, health check, start, stop, restart, the password and the installed tools (Chrome and the rest, install-tools) of the desktop on worker-4 (docs/contabo-worker-4-desktop.md). |
@@ -38,10 +38,12 @@ its status can be read while an apply runs.
 | Workflow | File | When |
 |---|---|---|
 | Disk cleanup | `disk-cleanup.yml` | Every day at 06:00 IST; skips that day while a workflow of the shared queue runs or waits. |
-| Lab browser proxy | `lab-us-proxy.yml` | The check every 30 minutes; plan, apply, destroy and diagnose by hand. |
 
-Each has its own queue. In the shared queue above, a scheduled run arriving every 30 minutes would replace a waiting
-apply.
+It has its own queue: in the shared queue above, a scheduled run would replace a waiting apply.
+
+The Lab browser proxy (`lab-us-proxy.yml`, above) no longer runs on a schedule (moks-cms D-444). Run destroy once;
+then the workflow and `lab-us-proxy/` can go. `lab-secrets.yml` (Secrets `seo-lab-research` and
+`lab-tool-cache-r2` in `jithendar`) is gone; the environment secrets it read stay for KAN-255.
 
 ## Shared pieces
 

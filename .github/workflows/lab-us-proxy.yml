@@ -19,15 +19,19 @@ name: Lab browser proxy
 # Secrets of environment contabo-k3s: OCI_TENANCY_OCID, OCI_USER_OCID, OCI_FINGERPRINT, OCI_PRIVATE_KEY (the API key's
 # PEM), OCI_REGION (the tenancy's home region, such as ap-hyderabad-1) and the cluster's SSH_PRIVATE_KEY; variable MK4_TERRAFORM_ROLE_ARN for the
 # state. This repository is public: addresses are masked and every value comes from secrets.
+#
+# RETIRED 2026-12-18 (moks-cms D-444): the Lab pods, lab-pool-browser included, are gone; the Ubuntu desktop on worker-4
+# is the only Lab and the browser is not coming back (KAN-255). The 30-minute schedule is removed, because its "check"
+# made a new VM and wrote Secret lab-browser-proxy into jithendar again. Only "plan" and "destroy" are left: the owner
+# runs "destroy" once (it removes the Secret and the Oracle VM, and empties the Terraform state); after that this
+# workflow and lab-us-proxy/ can be deleted.
 on:
-  schedule:
-    - cron: "*/30 * * * *"
   workflow_dispatch:
     inputs:
       action:
-        description: "plan: show the changes. apply: create or update the proxy and the cluster's Secret. check: what the schedule runs, check the proxy and replace a VM that does not answer (same address). destroy: remove both. diagnose: apply, then capture the proxy's traffic while the lab browser opens Google and Bing (SSH from the control-plane node only, closed again at the end)."
+        description: "plan: show the changes. destroy: remove the proxy VM and the cluster's Secret (the Lab browser is retired, so apply, check and diagnose are gone)."
         type: choice
-        options: [plan, apply, check, destroy, diagnose]
+        options: [plan, destroy]
         default: plan
       size:
         description: "max: Always Free maximum (Arm A1, 2 OCPUs, 12 GB, 200 GB disk). micro: AMD 1/8 OCPU, 1 GB, 50 GB, when A1 answers \"Out of host capacity\". Changing it replaces the VM (new address, new Secret)."
@@ -51,7 +55,7 @@ env:
 
 jobs:
   proxy:
-    name: Lab browser proxy (${{ inputs.action || 'check' }})
+    name: Lab browser proxy (${{ inputs.action || 'plan' }})
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04-arm
     environment: contabo-k3s
@@ -64,7 +68,7 @@ jobs:
         shell: bash
     env:
       TF_IN_AUTOMATION: "1"
-      ACTION: ${{ inputs.action || 'check' }}
+      ACTION: ${{ inputs.action || 'plan' }}
       TF_DIR: lab-us-proxy/terraform
       TF_VAR_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
       TF_VAR_user_ocid: ${{ secrets.OCI_USER_OCID }}
@@ -186,10 +190,7 @@ jobs:
         run: |
           set -euo pipefail
           kubectl -n jithendar delete secret lab-browser-proxy --ignore-not-found
-          if [[ "$(kubectl -n jithendar get deploy lab-pool-browser -o jsonpath='{.spec.replicas}')" != "0" ]]; then
-            kubectl -n jithendar rollout restart deploy/lab-pool-browser
-          fi
-          echo "Secret lab-browser-proxy removed: the lab browser goes out directly again (or refuses pages, if LAB_BROWSER_PROXY_REQUIRED is on)." >> "$GITHUB_STEP_SUMMARY"
+          echo "Secret lab-browser-proxy removed (the Lab browser is retired, moks-cms D-444)." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Apply
         if: env.ACTION != 'plan' && env.ACTION != 'check'

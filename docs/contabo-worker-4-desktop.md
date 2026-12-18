@@ -157,18 +157,47 @@ says which it did (`Claude Code: already in ...` or `Claude Code installed in ..
 installing it (a copy already in the home stays).
 
 No key, token or account is in the image, the chart or Git: you sign in yourself, and the login stays in `~/.claude`
-on the volume. To use the desktop from Claude on your phone or the web (Remote Control, which needs a Pro, Max, Ultra,
-Team or Enterprise plan and makes outbound HTTPS requests only):
+on the volume. Remote Control (using the desktop from Claude on your phone or the web; it needs a Pro, Max, Ultra,
+Team or Enterprise plan and makes outbound HTTPS requests only) then starts by itself at every pod start.
 
-1. Open a terminal in the desktop and run `claude --version` (if it is not there yet, check the pod log, or run the
-   install command above yourself).
-2. Run `claude`, then `/login`, and sign in with your Claude account in the browser that opens (Firefox, in the
-   desktop). Leave with `/exit`.
-3. In the folder to work in (for example `~/workspace`), run `claude remote-control`, answer its one-time questions
-   (enable Remote Control, trust the folder), and leave it running. To keep it running when you close the RDP client
-   or the terminal, start it inside `tmux` (`tmux new -s rc`, then detach with Ctrl+B then D); the RDP session itself
-   is kept on disconnect anyway.
-4. A new pod (restart, new image, node reboot) stops it: run `claude remote-control` again in the same folder.
+### Remote Control, started by the pod
+
+`claudeCode.remoteControl: true` (the default) makes the pod's start run `image/desktop-remote-control` as `desktop`,
+in the background. Every 30 seconds it looks, and starts `claude remote-control` only when:
+
+1. Claude Code is in the home (`~/.local/bin/claude`); until the install above finishes it waits;
+2. you are signed in (`claude auth status`); signed out, it waits and starts nothing (it never signs in itself);
+3. no `claude remote-control` of yours is running already, including one you started by hand, so the desktop is never
+   listed twice.
+
+It runs in `~/workspace`, inside a detached tmux session named `remote-control` (a terminal, as Remote Control
+expects). When it ends it is started again after 30 seconds; when it keeps ending within 5 minutes of its start, the
+wait doubles each time, up to 15 minutes. A restart, a new image or a node reboot starts it again with the pod. It
+never stops the desktop: only xrdp does that.
+
+Once, after the first pod with this feature starts:
+
+1. Open a terminal in the desktop. If you have not signed in yet, run `claude`, then `/login`, sign in with your
+   Claude account in the browser that opens (Firefox, in the desktop), and leave with `/exit`. Within 30 seconds
+   Remote Control starts.
+2. If Remote Control asks a one-time question (enable Remote Control, trust `~/workspace`), answer it once:
+   `tmux attach -t remote-control`, answer, then detach with Ctrl+B then D. The answers stay in the home.
+3. Stop starting it by hand: an old `tmux new -s rc` session is gone with the old pod, and a second one would list the
+   desktop twice.
+
+How to check it, from anywhere:
+
+- **Claude on the phone or the web:** the desktop is listed under your computers (named after the pod,
+  `ubuntu-desktop-0`, unless you renamed it).
+- **Pod log** (`kubectl -n ubuntu-desktop logs ubuntu-desktop-0 | grep 'Remote Control:'`): one line per event,
+  `started in /home/desktop/workspace`, `running`, `not signed in, so not started ...` or `ended after ...; starting it
+  again in ...`. **Ubuntu Desktop - Management** (status) shows the last one.
+- **In the desktop:** `tmux attach -t remote-control` shows Remote Control itself; `~/.local/state/remote-control/
+  remote-control.log` keeps the same event lines and its screen output (kept under 5 MiB, one older copy as `.1`).
+
+To stop it for a while, sign out (`claude auth logout`) or end it in its tmux session; signed in, it comes back within
+30 seconds. To switch it off, set `claudeCode.remoteControl: false` in the chart's values and apply; you can then run
+`claude remote-control` in a terminal yourself (start it inside `tmux` so it outlives the RDP client).
 
 ## Sessions
 
@@ -183,7 +212,7 @@ Run it from master (Actions, **Ubuntu Desktop - Management**). Actions that end 
 
 | Action | What it does |
 | --- | --- |
-| `status` | Replicas, password Secret, volume and its reclaim policy, pod state, node, image, restarts, the scheduler's reason when Pending, CPU and memory, disk use, open sessions, certificate expiry |
+| `status` | Replicas, password Secret, volume and its reclaim policy, pod state, node, image, restarts, the scheduler's reason when Pending, CPU and memory, disk use, open sessions, Remote Control's last log line, certificate expiry |
 | `health-check` | Status, failing unless the pod is Ready and RDP selects TLS (and refuses a client without it) |
 | `verify` | Waits for the rollout, then health-check (also run after every apply) |
 | `start` / `stop` | Scale to 1 or 0. Stop keeps the volume, and a stopped desktop stays stopped across applies. Stop needs confirm |
@@ -268,7 +297,8 @@ ubuntu-desktop`, `kubectl delete pv <name>`, then remove the folder under `/var/
   sensitive.
 - `deploy/minikube/ubuntu-desktop/tests/image-test.sh` runs in CI on every image change, with a real RDP client: the
   limits, TLS only, a real Xfce login, a refused wrong password, Firefox rendering a page, VS Code starting, Claude
-  Code installed into the home at first start and kept (not reinstalled) by a new container, the tools answering, reconnecting to the same session, files and the certificate surviving a new
+  Code installed into the home at first start and kept (not reinstalled) by a new container, Remote Control's loop
+  running as the user and, with nobody signed in, starting nothing, the tools answering, reconnecting to the same session, files and the certificate surviving a new
   container, password rotation, and no password in the logs.
 - Real devices (Windows App on macOS and iOS) are not tested. They are yours to try.
 

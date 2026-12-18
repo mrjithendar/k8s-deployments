@@ -12,6 +12,8 @@
 #   apps            Firefox renders a page, VS Code starts as the user, the tools answer
 #   Claude Code     the first start installs it into the user's home with Anthropic's installer (needs the internet),
 #                   owned by the user and able to update itself; a new container keeps it and does not reinstall it
+#   Remote Control  its loop runs as the user and, with nobody signed in, waits and starts nothing (signing in is the
+#                   owner's, so the running case is checked on the pod: docs/contabo-worker-4-desktop.md)
 #   reconnect       a client that disconnects leaves the session running; the next one gets the same session
 #   persistence     files, the certificate and a deleted shortcut survive a new container on the same volume
 #   rotation        after a new password and a restart, the old password no longer logs in and the new one does
@@ -155,6 +157,22 @@ check "Claude Code answers as the user, from the home, with auto-update on" as_u
   case "$(readlink -f ~/.local/bin/claude)" in "$HOME"/.local/share/claude/versions/*) ;; *) exit 1 ;; esac &&
   test "$(stat -c %U "$(readlink -f ~/.local/bin/claude)")" = desktop && test -z "${DISABLE_AUTOUPDATER:-}" &&
   ! test -e /usr/local/bin/claude'
+# Remote Control (desktop-remote-control): runs as the user, never as root, and with nobody signed in here it waits and
+# starts nothing. It looks every 30 seconds, so give it two looks after the install.
+remote_control_waits() {
+  for _ in $(seq 30); do
+    if docker logs desktop 2>&1 | grep -qF 'Remote Control: not signed in, so not started'; then return 0; fi
+    sleep 4
+  done
+  docker logs desktop 2>&1 | grep -F 'Remote Control' || true
+  return 1
+}
+check "Remote Control runs as the user, and waits for a sign-in without starting" remote_control_waits
+check "Remote Control: its loop is the user's, nothing started while signed out, a log in the home" bash -c '
+  docker exec desktop pgrep -u desktop -f "^[^ ]*bash /usr/local/bin/desktop-remote-control" >/dev/null &&
+  ! docker exec desktop pgrep -u root -f "^[^ ]*bash /usr/local/bin/desktop-remote-control" >/dev/null &&
+  ! docker exec desktop pgrep -f "claude remote-control" >/dev/null &&
+  docker exec -u desktop desktop test -s /home/desktop/.local/state/remote-control/remote-control.log'
 check "engineering tools answer" as_user 'git --version && gh --version && python3 -m venv /tmp/venv && uv --version && node --version &&
   npm --version && go version && kubectl version --client && helm version --short && terraform version &&
   ansible --version >/dev/null && jq --version && yq --version && ffmpeg -version >/dev/null && asciinema --version'

@@ -6,8 +6,8 @@
 # chart refuses to render until it is set, so nothing runs an image that was never checked.
 image:
   repository: ghcr.io/mrjithendar/ubuntu-desktop
-  tag: noble-6e36aac9ff38
-  digest: "sha256:e4e7355caf19271073a8356a0fb3f418004fd95c043461473c167874823b9b43"
+  tag: noble-55ce31f43f03
+  digest: ""
 
 # The node it runs on: the GUI label (worker-4: node_labels in contabo-k3s/terraform/nodes.auto.tfvars) and that node's
 # name, which Terraform sets (var.ubuntu_desktop.node). Both must match, so the pod never runs anywhere else; its
@@ -38,8 +38,13 @@ storage:
 # Claude Code in the user's home. When ~/.local/bin/claude is missing, the pod's start runs Anthropic's native installer
 # as the user (image/desktop-start), in the background. It stays on the volume and updates itself; no key or token is
 # involved (the user signs in with `claude`, then /login). false: the start leaves it alone (an installed copy stays).
+# remoteControl: at every pod start, image/desktop-remote-control keeps `claude remote-control` running as the user in
+# ~/workspace (in tmux session "remote-control"), started again when it ends, so the desktop appears in Claude on the
+# phone and the web without an RDP login. It waits for the install and for the user's sign-in, and starts nothing while
+# the user is signed out. false: nothing starts it (run it yourself in a terminal).
 claudeCode:
   install: true
+  remoteControl: true
 
 # Optional: size of /dev/shm (a memory-backed emptyDir counted against the memory limit). Browsers want more than the
 # container default of 64Mi; unset keeps that default.

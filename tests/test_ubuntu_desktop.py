@@ -211,7 +211,7 @@ def test_remote_control_runs_as_the_user_waits_for_a_sign_in_and_never_stops_the
     start = (CHART / 'image/desktop-start').read_text()
     rc = (CHART / 'image/desktop-remote-control').read_text()
     dockerfile = (CHART / 'image/Dockerfile').read_text()
-    assert 'COPY desktop-start desktop-remote-control /usr/local/bin/' in dockerfile
+    assert 'COPY desktop-start desktop-remote-control moks-lab-evidence /usr/local/bin/' in dockerfile
     # Started as the user with a clean environment, in the background; switched off by DESKTOP_REMOTE_CONTROL=false.
     assert 'runuser -u "$user" -- env -i HOME="$home"' in start
     assert '/usr/local/bin/desktop-remote-control &' in start and 'case "${DESKTOP_REMOTE_CONTROL:-true}" in' in start

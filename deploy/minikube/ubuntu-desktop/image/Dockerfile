@@ -50,7 +50,7 @@ RUN apt-get update \
  && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
 
-COPY desktop-start desktop-remote-control /usr/local/bin/
+COPY desktop-start desktop-remote-control moks-lab-evidence /usr/local/bin/
 COPY startwm.sh /etc/xrdp/startwm.sh
 # Xfce's system defaults for a remote desktop: no compositing, outlines instead of live window moves. Users' own
 # settings (in their home, on the volume) override them.

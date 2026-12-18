@@ -3,7 +3,8 @@ name: Update IP allow-list
 # Puts the current address lists on the cluster in about a minute, without Terraform or a full Create Contabo k3s run.
 # The simple way: edit contabo-k3s/ip-allow-list.json and merge it to master; this then runs by itself.
 #   "admin"   who may reach /postgres and /redis (and the Kubernetes API, see below)
-#   "rdp"     who may reach the desktop at rdp.<domain>:3389; empty, the IPv4 entries of "admin"
+#   "rdp"     who may reach the desktop at rdp.<domain>:3389; empty, the IPv4 entries of "admin";
+#             "disabled", nobody: direct RDP is turned off on purpose (KAN-254)
 #   {"admin": ["203.0.113.4/32", "198.51.100.7/32"], "rdp": []}   (a bare address is one host: /32, or /128 for IPv6)
 # The file is public, like the rest of this repository, and so are the addresses in it, also after they are removed.
 # A list left empty in the file comes from the secrets of environment contabo-k3s instead (start this by hand then):
@@ -12,7 +13,20 @@ name: Update IP allow-list
 # It rewrites the addresses in the Istio gateway's allow-list policies (namespace istio-ingress) and nothing else:
 #   postgres-tcp-allowlist, postgres-ui-allowlist, redis-tcp-allowlist, redis-ui-allowlist   the admin list
 #   ubuntu-desktop-rdp-allowlist                                                             the RDP list
-# The next Create Contabo k3s run writes the same values, from the same file and secrets. Two things still need that run:
+# RDP is in one of four states (contabo-k3s/allow-list.py rdp-intent), and the run says which in its summary and in
+# the job's outputs rdp-mode and rdp-result:
+#   list / admin   the policy gets exactly that list; read back and checked: each listed network gets through, each
+#                  network it no longer holds and an address on no list are turned away          -> updated
+#   disabled       the policy is rewritten to close port 3389 to every address, read back and checked -> revoked
+#                  (or already-off when the gateway has no RDP listener and no policy)
+#   none           nothing configured: never taken as a revocation. The run fails while the policy on the cluster
+#                  still lets someone in, and says to write "rdp": "disabled"; otherwise           -> already-off
+# A policy that cannot be read, written or confirmed fails the run, so a green run means the gateway does what the
+# file says. Rollback: put the addresses back in "rdp" and merge; the policy gets its allow rule back. If the RDP
+# listener itself is gone (a Create Contabo k3s run with RDP off removes it), that run brings it back (rdp-result
+# not-deployed until then).
+# The next Create Contabo k3s run writes the same values, from the same file and secrets, and checks them on the
+# cluster after its apply. Two things still need that run:
 #   - the Kubernetes API's firewall on the control-plane node (ufw, its cluster stage), so kubectl from a new address
 #     waits for it;
 #   - turning direct RDP on or off (the desktop's Gateway, route and Service come and go with its infrastructure stage).
@@ -43,6 +57,9 @@ jobs:
     runs-on: ubuntu-24.04-arm
     environment: contabo-k3s
     timeout-minutes: 10
+    outputs:
+      rdp-mode: ${{ steps.lists.outputs.rdp-mode }}
+      rdp-result: ${{ steps.gateway.outputs.rdp-result }}
     permissions:
       contents: read
       id-token: write
@@ -55,6 +72,7 @@ jobs:
           persist-credentials: false
 
       - name: Read the lists
+        id: lists
         env:
           ADMIN_CIDRS: ${{ secrets.ADMIN_CIDRS }}
           RDP_ALLOWED_CIDRS: ${{ secrets.UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS }}
@@ -64,13 +82,15 @@ jobs:
           ADMIN_CIDRS="$(python3 -I contabo-k3s/allow-list.py file admin "$ADMIN_CIDRS")"
           RDP_ALLOWED_CIDRS="$(python3 -I contabo-k3s/allow-list.py file rdp "$RDP_ALLOWED_CIDRS")"
           admin="$(python3 -I contabo-k3s/allow-list.py admin "$ADMIN_CIDRS")"
-          rdp="$(python3 -I contabo-k3s/allow-list.py rdp "$RDP_ALLOWED_CIDRS" "$admin")"
+          intent="$(python3 -I contabo-k3s/allow-list.py rdp-intent "$RDP_ALLOWED_CIDRS" "$admin")"
+          rdp="$(jq -c .cidrs <<<"$intent")"
           while IFS= read -r entry; do echo "::add-mask::$entry"; done < <(jq -r '.[] | ., sub("/.*"; "")' <<<"$admin")
           while IFS= read -r entry; do echo "::add-mask::$entry"; done < <(jq -r '.[] | ., sub("/.*"; "")' <<<"$rdp")
           [[ "$(jq length <<<"$admin")" -gt 0 ]] \
             || { echo "::error::No admin addresses: put at least one in contabo-k3s/ip-allow-list.json (\"admin\") or secret ADMIN_CIDRS; /postgres and /redis need one"; exit 1; }
-          printf 'ADMIN_LIST=%s\nRDP_LIST=%s\n' "$admin" "$rdp" >> "$GITHUB_ENV"
-          echo "Admin: $(jq length <<<"$admin") entries. RDP: $(jq length <<<"$rdp") entries."
+          printf 'ADMIN_LIST=%s\nRDP_INTENT=%s\n' "$admin" "$(jq -c . <<<"$intent")" >> "$GITHUB_ENV"
+          echo "rdp-mode=$(jq -r .mode <<<"$intent")" >> "$GITHUB_OUTPUT"
+          echo "Admin: $(jq length <<<"$admin") entries. RDP: $(jq length <<<"$rdp") entries ($(jq -r .mode <<<"$intent"))."
 
       - uses: ./.github/actions/contabo-k3s-setup
         with:
@@ -84,6 +104,7 @@ jobs:
       # Each policy is read, its notRemoteIpBlocks replaced, and written back (kubectl replace: the object's
       # resourceVersion makes a concurrent change fail instead of being overwritten). Only the names below are touched.
       - name: Update the gateway's allow-lists
+        id: gateway
         run: |
           set -euo pipefail
           # Returns 1 when the policy is not on the cluster (the UI ones exist only without Cloudflare Access); any
@@ -103,10 +124,46 @@ jobs:
           for name in postgres-tcp-allowlist postgres-ui-allowlist redis-tcp-allowlist redis-ui-allowlist; do
             update "$name" "$ADMIN_LIST" || true
           done
-          if [[ "$(jq length <<<"$RDP_LIST")" -eq 0 ]]; then
-            echo "::warning::The RDP list is empty, so ubuntu-desktop-rdp-allowlist was left as it is. Create Contabo k3s (infrastructure only) turns direct RDP off"
-          elif ! update ubuntu-desktop-rdp-allowlist "$RDP_LIST"; then
-            echo "::warning::Direct RDP is off on the cluster: run Create Contabo k3s, apply, scope \"infrastructure only\" once to turn it on"
+          # RDP (KAN-254): see the header. Nothing below prints an address, only counts.
+          mode="$(jq -r .mode <<<"$RDP_INTENT")"
+          result() {
+            echo "rdp-result=$1" >> "$GITHUB_OUTPUT"
+            echo "RDP ($mode): $1. $2" >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::RDP ($mode): $1. $2"
+          }
+          policy="$(kubectl -n istio-ingress get authorizationpolicy ubuntu-desktop-rdp-allowlist -o json --ignore-not-found)" \
+            || { echo "::error::ubuntu-desktop-rdp-allowlist could not be read, so RDP access was not changed"; exit 1; }
+          listener="$(kubectl -n istio-ingress get gateways.networking.istio.io ubuntu-desktop-rdp -o name --ignore-not-found)" \
+            || { echo "::error::Gateway ubuntu-desktop-rdp could not be read, so RDP access was not changed"; exit 1; }
+          before="$(python3 -I contabo-k3s/allow-list.py rdp-admitted <<<"$policy")"
+          while IFS= read -r entry; do echo "::add-mask::$entry"; done < <(jq -r '.[] | ., sub("/.*"; "")' <<<"$before")
+          if [[ -z "$policy" ]]; then
+            if [[ -n "$listener" ]]; then
+              echo "::error::The gateway has an RDP listener but no ubuntu-desktop-rdp-allowlist, so RDP is open to everyone: run Create Contabo k3s, apply, scope \"infrastructure only\""
+              exit 1
+            elif [[ "$mode" == disabled || "$mode" == none ]]; then
+              result already-off "The gateway has no RDP listener or allow-list."
+            else
+              result not-deployed "Direct RDP is off on the cluster: run Create Contabo k3s, apply, scope \"infrastructure only\" once to turn it on."
+              echo "::warning::Direct RDP is off on the cluster: run Create Contabo k3s, apply, scope \"infrastructure only\" once to turn it on"
+            fi
+          elif [[ "$mode" == none ]]; then
+            if [[ "$(jq length <<<"$before")" -gt 0 ]]; then
+              echo "::error::No RDP list is configured (contabo-k3s/ip-allow-list.json \"rdp\" empty, no secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS, no IPv4 admin entry), and ubuntu-desktop-rdp-allowlist still lets $(jq length <<<"$before") networks in. It was left as it is: this is not a revocation. To revoke, write \"rdp\": \"disabled\" in the file; to keep access, list the addresses"
+              exit 1
+            fi
+            result already-off "No RDP list is configured, and the allow-list already turns every address away."
+          else
+            python3 -I contabo-k3s/allow-list.py rdp-policy "$RDP_INTENT" <<<"$policy" | kubectl replace -f - >/dev/null \
+              || { echo "::error::ubuntu-desktop-rdp-allowlist could not be updated, so RDP access was not changed"; exit 1; }
+            after="$(kubectl -n istio-ingress get authorizationpolicy ubuntu-desktop-rdp-allowlist -o json --ignore-not-found)" \
+              || { echo "::error::ubuntu-desktop-rdp-allowlist could not be read back, so the change is not confirmed"; exit 1; }
+            python3 -I contabo-k3s/allow-list.py rdp-verify "$RDP_INTENT" "$before" <<<"$after"
+            if [[ "$mode" == disabled ]]; then
+              result revoked "Port 3389 on the gateway now turns every address away ($(jq length <<<"$before") networks had access); verified by reading the policy back. The next Create Contabo k3s run removes the listener too."
+            else
+              result updated "ubuntu-desktop-rdp-allowlist lets $(jq '.cidrs | length' <<<"$RDP_INTENT") networks through, and the policy was read back and checked."
+            fi
           fi
           echo "::notice::Done. The Kubernetes API's firewall changes only with Create Contabo k3s (its cluster stage)."
 

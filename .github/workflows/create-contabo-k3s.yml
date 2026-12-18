@@ -421,21 +421,26 @@ jobs:
           # (update-ip-allow-list.yml) puts a changed list on the cluster without this job.
           if ! cidrs="$(python3 -I contabo-k3s/admin-cidrs.py)"; then echo "$cidrs"; exit 1; fi
           while IFS= read -r entry; do echo "::add-mask::$entry"; done < <(jq -r '.[] | ., sub("/.*"; "")' <<<"$cidrs")
-          rdp="$(python3 -I contabo-k3s/allow-list.py rdp "$RDP_ALLOWED_CIDRS" "$cidrs")"
+          # The same RDP intent as "Update IP allow-list" (contabo-k3s/allow-list.py rdp-intent): its own list, the admin
+          # list's IPv4 entries, "disabled" in the file, or nothing configured. The last two give the chart an empty list,
+          # so this apply removes the RDP listener, route and policy, and the desktop step below checks they are gone.
+          intent="$(python3 -I contabo-k3s/allow-list.py rdp-intent "$RDP_ALLOWED_CIDRS" "$cidrs")"
+          rdp="$(jq -c .cidrs <<<"$intent")"
+          rdp_mode="$(jq -r .mode <<<"$intent")"
           while IFS= read -r entry; do echo "::add-mask::$entry"; done < <(jq -r '.[] | ., sub("/.*"; "")' <<<"$rdp")
           {
             echo "TF_VAR_postgres_allowed_ips=$cidrs"
             echo "TF_VAR_redis_allowed_ips=$cidrs"
             echo "TF_VAR_ubuntu_desktop_rdp_allowed_cidrs=$rdp"
+            echo "RDP_MODE=$rdp_mode"
           } >> "$GITHUB_ENV"
           echo "ADMIN_CIDRS: $(jq length <<<"$cidrs") entries"
-          if [[ "$(jq length <<<"$rdp")" -eq 0 ]]; then
-            echo "::warning::No RDP allow-list (no \"rdp\" entries in contabo-k3s/ip-allow-list.json, no secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS and no IPv4 entry in the admin list): rdp.<domain>:3389 will drop every connection; use kubectl port-forward"
-          elif [[ -n "$RDP_ALLOWED_CIDRS" ]]; then
-            echo "RDP allow-list: $(jq length <<<"$rdp") entries, from its own list (the file's \"rdp\" or the secret)"
-          else
-            echo "RDP allow-list: $(jq length <<<"$rdp") entries, from the admin list (no RDP list is set)"
-          fi
+          case "$rdp_mode" in
+            disabled) echo "::notice::Direct RDP is disabled (\"rdp\": \"disabled\" in contabo-k3s/ip-allow-list.json): this apply removes the RDP listener and allow-list from the gateway" ;;
+            none)     echo "::warning::No RDP allow-list is configured (no \"rdp\" entries in contabo-k3s/ip-allow-list.json, no secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS and no IPv4 entry in the admin list): this apply removes direct RDP; use kubectl port-forward. To turn it off on purpose, write \"rdp\": \"disabled\" in the file" ;;
+            list)     echo "RDP allow-list: $(jq length <<<"$rdp") entries, from its own list (the file's \"rdp\" or the secret)" ;;
+            admin)    echo "RDP allow-list: $(jq length <<<"$rdp") entries, from the admin list (no RDP list is set)" ;;
+          esac
 
       - uses: ./.github/actions/contabo-k3s-setup
         with:
@@ -741,8 +746,24 @@ jobs:
         run: |
           set -euo pipefail
           bash deploy/minikube/ubuntu-desktop/desktop-ctl.sh verify 2>&1 | sed -u -E "$REDACT"
-          [[ "$TF_VAR_ubuntu_desktop_rdp_allowed_cidrs" != "[]" ]] \
-            || echo "::warning::The desktop answers RDP inside the cluster only: with no allow-list, rdp.<domain>:3389 drops every connection"
+          # KAN-254: the gateway does what the RDP intent says once this apply has run (the reconciliation of a quick
+          # "Update IP allow-list"). Disabled or nothing configured: no RDP listener or policy is left. A list: the
+          # policy lets exactly that list through and nobody else. Nothing is printed but counts.
+          policy="$(kubectl --request-timeout=20s -n istio-ingress get authorizationpolicy ubuntu-desktop-rdp-allowlist -o json --ignore-not-found)" \
+            || { echo "::error::ubuntu-desktop-rdp-allowlist could not be read, so the RDP access is not confirmed"; exit 1; }
+          listener="$(kubectl --request-timeout=20s -n istio-ingress get gateways.networking.istio.io ubuntu-desktop-rdp -o name --ignore-not-found)" \
+            || { echo "::error::Gateway ubuntu-desktop-rdp could not be read, so the RDP access is not confirmed"; exit 1; }
+          intent="$(jq -cn --arg mode "$RDP_MODE" --argjson cidrs "$TF_VAR_ubuntu_desktop_rdp_allowed_cidrs" '{mode: $mode, cidrs: $cidrs}')"
+          if [[ "$RDP_MODE" == disabled || "$RDP_MODE" == none ]]; then
+            [[ -z "$policy$listener" ]] \
+              || { echo "::error::Direct RDP should be off ($RDP_MODE), but the gateway still has its RDP listener or allow-list after the apply"; exit 1; }
+            echo "::notice::Direct RDP is off on the cluster ($RDP_MODE): no listener, route or allow-list on the gateway"
+          elif [[ -z "$policy" ]]; then
+            echo "::warning::The desktop answers RDP inside the cluster only: its release is not on the cluster yet, so rdp.<domain>:3389 has no listener"
+          else
+            python3 -I contabo-k3s/allow-list.py rdp-verify "$intent" '[]' <<<"$policy"
+            echo "::notice::RDP allow-list verified on the cluster: $(jq '.cidrs | length' <<<"$intent") entries ($RDP_MODE)"
+          fi
 
       # The plan, the kubeconfig and the SSH tunnel hold credentials or access.
       - name: remove plan, kubeconfig, tunnel and key

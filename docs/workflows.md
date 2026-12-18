@@ -26,7 +26,7 @@ public, and so are its run logs.
 
 | Ubuntu Desktop - Management | `ubuntu-desktop-management.yml` | Status, health check, start, stop, restart, the password and the installed tools (Chrome and the rest, install-tools) of the desktop on worker-4 (docs/contabo-worker-4-desktop.md). |
 | Security audit (Contabo k3s) | `security-audit.yml` | Look-only check of the servers and the cluster for signs of unknown access (`contabo-k3s/security-audit.sh`). Changes nothing; its own queue. |
-| Rotate the root SSH key (Contabo k3s) | `rotate-ssh-key.yml` | Replaces `SSH_PRIVATE_KEY` on every node and in environment `contabo-k3s` (`contabo-k3s/rotate-ssh-key.sh`). `check` (default) changes nothing; `rotate` saves the new key before it takes the old one out. Same queue as the cluster runs. |
+| Rotate the root SSH key (Contabo k3s) | `rotate-ssh-key.yml` | Replaces `SSH_PRIVATE_KEY` on every node and in environment `contabo-k3s` (`contabo-k3s/rotate-ssh-key.sh`). `check` (default) changes nothing; `rotate` saves the new key before it takes the old one out, keeps its state in variable `SSH_ROTATION_STATE`, and resumes a rotation that stopped partway. Same queue as the cluster runs. |
 
 The first five share one queue (`concurrency: terraform-contabo-k3s`), so none of them runs while another changes the
 cluster, and a running one is never cancelled. GitHub keeps one waiting run per queue: start a second run only after

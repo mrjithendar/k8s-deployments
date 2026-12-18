@@ -1,0 +1,121 @@
+name: Rotate the root SSH key (Contabo k3s)
+
+# Replaces SSH_PRIVATE_KEY (root on every node, and ubuntu where it had the same key) with a new key, after Contabo's
+# notice of 2026-12-17 that master-1 and workers 1 to 3 may have been reachable in its November incident. Started by
+# hand from the Actions tab; contabo-k3s/rotate-ssh-key.sh does the work and says what each mode does.
+#
+#   check   (the default) adds a new key beside the current one on every node, logs in with it, takes it out again
+#           and checks that it could be saved as the secret. Nothing changes. Run it first.
+#   rotate  adds the new key everywhere, saves it as SSH_PRIVATE_KEY of this environment, then takes the old key out
+#           everywhere. Until the save, a failure takes the new key out again and nothing else changes.
+#
+# Every node in the cluster's state gets the new key (worker-4 and HAProxy too, if there is one): they all have the one
+# key, and the workflows here log in to all of them with it. The same queue as create-contabo-k3s.yml, so nothing else
+# here holds the old key mid-run. To write the secret it uses the runners' GitHub App (RUNNERS_GITHUB_APP_*), as
+# contabo-k3s-ci-access.yml does, with a token limited to this repository's secrets; "check" shows whether the App may.
+# Contabo's own copy of the public key (contabo_secret.ssh, used only when a server is reinstalled) follows at the next
+# create-contabo-k3s.yml apply. This repository is public, so its logs are too: addresses are masked, and only node
+# names and key fingerprints are printed.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "check: add a new key, log in with it and take it out again (nothing changes). rotate: replace SSH_PRIVATE_KEY on every node and in this environment."
+        type: choice
+        options: [check, rotate]
+        default: check
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-contabo-k3s
+  cancel-in-progress: false
+
+jobs:
+  rotate:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04-arm
+    environment: contabo-k3s
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/ocid1\.[a-z0-9.-]+/ocid-hidden/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/\[id=[^]]*\]/[id=hidden]/g; s/\b[0-9]{9,10}\b/<id>/g; s/[0-9a-f]{32}/<hidden>/g'
+      MODE: ${{ inputs.mode }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check settings
+        env:
+          APP_ID: ${{ secrets.RUNNERS_GITHUB_APP_ID }}
+          APP_KEY: ${{ secrets.RUNNERS_GITHUB_APP_PRIVATE_KEY }}
+        run: |
+          missing=()
+          [[ -n "$APP_ID" ]] || missing+=(RUNNERS_GITHUB_APP_ID)
+          [[ -n "$APP_KEY" ]] || missing+=(RUNNERS_GITHUB_APP_PRIVATE_KEY)
+          [[ ${#missing[@]} -eq 0 ]] || { echo "::error::Not set in environment contabo-k3s: ${missing[*]}"; exit 1; }
+
+      - uses: ./.github/actions/contabo-k3s-setup
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+          aws-role: ${{ vars.MK4_TERRAFORM_ROLE_ARN }}
+          ansible: "false"
+          state-access: read
+
+      - name: Nodes from the cluster's state (addresses masked)
+        run: |
+          set -euo pipefail
+          terraform -chdir=contabo-k3s/terraform init -input=false -no-color >/dev/null
+          (umask 077; terraform -chdir=contabo-k3s/terraform output -json nodes > "$RUNNER_TEMP/nodes.json")
+          jq -r '.[] | .ipv4 // empty, .private_ip // empty' "$RUNNER_TEMP/nodes.json" \
+            | while IFS= read -r ip; do echo "::add-mask::$ip"; done
+          echo "In the state: $(jq -r 'keys | join(", ")' "$RUNNER_TEMP/nodes.json")"
+
+      # Before any node is touched: if the App may not write here, the run stops with nothing changed.
+      - name: GitHub token for this repository's secrets
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RUNNERS_GITHUB_APP_ID }}
+          private-key: ${{ secrets.RUNNERS_GITHUB_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-secrets: write
+          permission-environments: write
+
+      # Environment secrets need the Environments permission too, so try the save path first.
+      - name: Check the token can reach the contabo-k3s secrets
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: gh api "repos/$REPO/environments/contabo-k3s/secrets/public-key" --silent
+
+      - name: rotate-ssh-key.sh
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          export REPO
+          SAVE_KEY='gh secret set SSH_PRIVATE_KEY --env contabo-k3s --repo "$REPO"' \
+          CHECK_SAVE='gh api "repos/$REPO/environments/contabo-k3s/secrets/public-key" --silent' \
+          SSH_KEY="$HOME/.ssh/k3s" bash contabo-k3s/rotate-ssh-key.sh "$MODE" "$RUNNER_TEMP/nodes.json" 2>&1 \
+            | sed -u -E "$REDACT" | tee "$RUNNER_TEMP/rotate.log"
+
+      - name: Summary
+        if: always()
+        run: |
+          [[ -s "$RUNNER_TEMP/rotate.log" ]] || exit 0
+          { echo "### Root SSH key: $MODE"; echo '```'; cat "$RUNNER_TEMP/rotate.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove keys
+        if: always()
+        run: rm -f ~/.ssh/k3s "$RUNNER_TEMP/nodes.json" "$RUNNER_TEMP/rotate.log"

@@ -1,0 +1,107 @@
+name: Security audit (Contabo k3s)
+
+# Look-only audit of the Contabo cluster's servers (contabo-k3s/security-audit.sh), started by hand from the Actions
+# tab. Written after Contabo's notice of 2026-12-17 that master-1 and workers 1 to 3 may have been reachable in its
+# November incident. It changes nothing on any server or in the cluster: it reads accounts, SSH keys and logins,
+# scheduled tasks, services, system files against their packages, the k3s binary, processes and ports on each node,
+# and (with "cluster") who is cluster-admin, ServiceAccount tokens, privileged pods, DaemonSets, static pods and
+# webhooks. LOOK lines are for a person to check, not proof of a break-in.
+#
+# Access as disk-cleanup.yml has it, in the GitHub environment "contabo-k3s" (master only): SSH_PRIVATE_KEY (root on
+# every node), MK4_TERRAFORM_ROLE_ARN to read the cluster's state (read only) for the nodes' addresses, and with
+# "cluster" an SSH tunnel to the API. This repository is public, so its logs are too: the script prints no address,
+# password hash, file contents or secret, every node address is masked, and REDACT runs over the output.
+on:
+  workflow_dispatch:
+    inputs:
+      nodes:
+        description: Nodes to audit, comma-separated (names as in the cluster)
+        type: string
+        default: master-1,worker-1,worker-2,worker-3
+      cluster:
+        description: Also look at the cluster through its API (admin kubeconfig over an SSH tunnel)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04-arm
+    environment: contabo-k3s
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      REDACT: 's/([0-9]{1,3}\.){3}[0-9]{1,3}/x.x.x.x/g; s/[23][0-9a-f]{3}:([0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}/x::x/g; s/ocid1\.[a-z0-9.-]+/ocid-hidden/g; s/vmi[0-9]+(\.contaboserver\.net)?/vmi-hidden/g; s/\[id=[^]]*\]/[id=hidden]/g; s/\b[0-9]{9,10}\b/<id>/g; s/[0-9a-f]{32}/<hidden>/g'
+      NODES: ${{ inputs.nodes }}
+      CLUSTER: ${{ inputs.cluster }}
+
+    steps:
+      - name: Check the node list
+        run: |
+          set -euo pipefail
+          [[ "$NODES" =~ ^[a-z0-9-]+(,[a-z0-9-]+)*$ ]] || { echo "::error::nodes must be names like master-1,worker-1"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/contabo-k3s-setup
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+          aws-role: ${{ vars.MK4_TERRAFORM_ROLE_ARN }}
+          ansible: "false"
+          state-access: read
+
+      - name: Nodes from the cluster's state (addresses masked)
+        run: |
+          set -euo pipefail
+          terraform -chdir=contabo-k3s/terraform init -input=false -no-color >/dev/null
+          (umask 077; terraform -chdir=contabo-k3s/terraform output -json nodes > "$RUNNER_TEMP/nodes.json")
+          jq -r '.[] | .ipv4 // empty, .private_ip // empty' "$RUNNER_TEMP/nodes.json" \
+            | while IFS= read -r ip; do echo "::add-mask::$ip"; done
+          echo "In the state: $(jq -r 'keys | join(", ")' "$RUNNER_TEMP/nodes.json")"
+
+      - uses: ./.github/actions/contabo-k3s-kubeconfig
+        if: env.CLUSTER == 'true'
+
+      - name: security-audit.sh
+        run: |
+          set -euo pipefail
+          if [[ "$CLUSTER" != true ]]; then unset KUBECONFIG; fi
+          status=0
+          SSH_KEY="$HOME/.ssh/k3s" bash contabo-k3s/security-audit.sh "$RUNNER_TEMP/nodes.json" "$NODES" \
+            > "$RUNNER_TEMP/audit.raw" || status=$?
+          sed -E "$REDACT" "$RUNNER_TEMP/audit.raw" | tee "$RUNNER_TEMP/audit.log"
+          rm -f "$RUNNER_TEMP/audit.raw"
+          exit "$status"
+
+      - name: Summary
+        if: always()
+        run: |
+          [[ -s "$RUNNER_TEMP/audit.log" ]] || exit 0
+          {
+            echo "### Security audit: $NODES"
+            echo 'LOOK lines are for a person to check, not proof of a break-in.'
+            echo '```'
+            grep -E ' LOOK |^== |^[a-z0-9-]+: [0-9]+$' "$RUNNER_TEMP/audit.log" || echo 'No LOOK lines.'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The kubeconfig is the cluster's admin, the tunnel reaches its API and the key opens every node.
+      - name: Remove credentials and the tunnel
+        if: always()
+        run: |
+          pkill -f 'L 127.0.0.1:6443:' || true
+          rm -f "$RUNNER_TEMP/kubeconfig" ~/.ssh/k3s "$RUNNER_TEMP/nodes.json" "$RUNNER_TEMP/audit.raw" "$RUNNER_TEMP/audit.log"

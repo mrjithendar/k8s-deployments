@@ -50,6 +50,10 @@ spec:
               value: {{ .Values.user | quote }}
             - name: DESKTOP_CLIPBOARD
               value: {{ .Values.rdp.clipboard | toString | quote }}
+            - name: DESKTOP_CLAUDE_CODE
+              value: {{ .Values.claudeCode.install | toString | quote }}
+            - name: DESKTOP_REMOTE_CONTROL
+              value: {{ .Values.claudeCode.remoteControl | toString | quote }}
           ports:
             - name: rdp
               containerPort: 3389
@@ -65,6 +69,29 @@ spec:
               drop: [ALL]
               add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL, AUDIT_WRITE]
           resources: {{- toYaml .Values.resources | nindent 12 }}
+          {{- if .Values.tools.reinstallAtStart }}
+          # The tools that "Ubuntu Desktop - Management" (install-tools) installed are reinstalled at every start, from
+          # the cache on the volume (deploy/minikube/ubuntu-desktop-tools/install-tools.sh --at-start). In the
+          # background, so the desktop does not wait: the hook itself returns at once and always succeeds. Only a copy
+          # that root owns and only root can change is run (the user's home is on the same volume, never this folder).
+          lifecycle:
+            postStart:
+              exec:
+                command:
+                  - /bin/sh
+                  - -c
+                  - |
+                    d=/var/lib/desktop/tools
+                    safe() { [ -e "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %u "$1")" = 0 ] && [ -z "$(find "$1" -maxdepth 0 -perm /022)" ]; }
+                    if [ ! -e "$d" ]; then
+                      echo "Tools: none installed yet (Ubuntu Desktop - Management, install-tools)." > /proc/1/fd/1
+                    elif safe /var/lib/desktop && safe "$d" && safe "$d/install-tools.sh" && safe "$d/tools.conf" && safe "$d/aws-cli.asc"; then
+                      setsid sh -c 'nice -n 10 bash /var/lib/desktop/tools/install-tools.sh --at-start 2>&1 | sed -u "s/^/Tools: /" > /proc/1/fd/1' < /dev/null > /dev/null 2>&1 &
+                    else
+                      echo "Tools: not run: /var/lib/desktop/tools is not root's alone (run install-tools again)." > /proc/1/fd/1
+                    fi
+                    exit 0
+          {{- end }}
           startupProbe:
             tcpSocket:
               port: rdp

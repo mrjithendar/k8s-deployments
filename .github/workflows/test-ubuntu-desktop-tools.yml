@@ -1,0 +1,59 @@
+name: Test Ubuntu desktop tools
+
+# Tests what "Ubuntu Desktop - Management" install-tools does to the worker-4 desktop
+# (deploy/minikube/ubuntu-desktop-tools, docs/contabo-worker-4-desktop.md, Tools), on the image that values.yaml pins,
+# run with the chart's restrictions: every tool installs and answers, Chrome opens a page as the desktop user, and a
+# new container on the same volume gets them back through the chart's start hook. No cluster, no secrets.
+#
+# Runs on a GitHub-hosted amd64 runner: the image is linux/amd64.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'deploy/minikube/ubuntu-desktop-tools/**'
+      - 'deploy/minikube/ubuntu-desktop/templates/**'
+      - 'deploy/minikube/ubuntu-desktop/values.yaml'
+      - 'deploy/minikube/ubuntu-desktop/desktop-ctl.sh'
+      - '.github/workflows/test-ubuntu-desktop-tools.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-ubuntu-desktop-tools-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Signed in: anonymous pulls from ghcr.io share a rate limit with every other runner.
+      - name: Pull the pinned desktop image
+        id: image
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          values=deploy/minikube/ubuntu-desktop/values.yaml
+          image="$(yq -r '.image.repository + ":" + .image.tag + "@" + .image.digest' "$values")"
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker pull --platform linux/amd64 "$image"
+          docker logout ghcr.io
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "### Desktop tools on \`$image\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install and reinstall the tools
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: bash deploy/minikube/ubuntu-desktop-tools/tests/tools-test.sh "$IMAGE"

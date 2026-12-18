@@ -11,6 +11,11 @@ locals {
   k3s_args = { for name, node in local.nodes : name => join(" ", concat(
     ["--node-name=${name}", "--node-external-ip=${local.ipv4[name]}"],
     var.private_network ? ["--node-ip=${local.private_ip[name].ip}"] : [],
+    # NodePorts on the node's own (private) address only. kube-proxy otherwise opens every NodePort on all addresses,
+    # the public one included, and that traffic is DNATed before ufw's INPUT rules see it. The Istio gateway's NodePorts
+    # take PROXY protocol from the edge HAProxy (../ansible/edge.yml, which sends to the private address), so a client
+    # that reached them on the public address could claim any source address and pass the allow-lists (KAN-188 review).
+    var.private_network ? ["--kube-proxy-arg=nodeport-addresses=primary"] : [],
     # var.node_labels (nodes.auto.tfvars): worker-4's moks.io/gui=true, which the desktop chart selects. k3s applies them
     # when the node registers only.
     [for key, value in lookup(var.node_labels, name, {}) : "--node-label=${key}=${value}"],
@@ -30,6 +35,13 @@ locals {
         "--disable=servicelb",
         "--disable=local-storage",
       ],
+      # var.service_account_issuers (service-account-issuers.auto.tfvars): the issuer the AWS Lab sandbox trusts
+      # (KAN-208, terraform/modules/lab-sandbox-aws output oidc_issuer_url). The first one signs new tokens; k3s's own
+      # issuer stays listed after it, so tokens already issued, and anything that checks for it, keep working.
+      length(var.service_account_issuers) == 0 ? [] : concat(
+        [for url in var.service_account_issuers : "--kube-apiserver-arg=service-account-issuer=${url}"],
+        ["--kube-apiserver-arg=service-account-issuer=https://kubernetes.default.svc.cluster.local"],
+      ),
     ) : [],
   )) if node.role != "lb" }
 }

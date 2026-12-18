@@ -306,6 +306,48 @@ stays a k3s worker. Its own manual workflow (Worker-3 desktop) installs, checks 
 and never provisions or reconciles: [docs/contabo-worker-desktop.md](../docs/contabo-worker-desktop.md), and the
 role's design in [ansible/roles/linux_desktop](ansible/roles/linux_desktop/README.md).
 
+## Security audit
+
+`security-audit.sh` (workflow **Security audit (Contabo k3s)**, by hand) looks at each node over SSH and changes
+nothing: accounts with uid 0, a login shell or a usable password, root's last password change, SSH settings, every
+account's authorized keys against `SSH_PRIVATE_KEY` (kube-tunnel's by its limits), successful SSH logins by key,
+cron files, timers and units not from a package, `/etc/ld.so.preload`, core packages against their checksums, files in
+`/usr/bin` and `/usr/local/bin` not from a package, the k3s binary against k3s's published checksum, k3s's auto-deploy
+and static pod manifests, processes from temporary folders, deleted files or with miner names, and listening ports.
+With an admin kubeconfig it also lists who is bound to cluster-admin, long-lived ServiceAccount tokens, privileged and
+host pods, DaemonSets, static pods and admission webhooks. Lines marked LOOK are for a person to check. Written after
+Contabo's notice of 2026-12-17 about master-1 and workers 1 to 3.
+
+## Rotating credentials
+
+After Contabo's notice of 2026-12-17 (master-1 and workers 1 to 3 may have been reachable in its November incident;
+the security audit of 2026-12-18 found no sign of unknown access), the credentials kept on or for those servers are
+replaced in this order. Passwords and keys never go in chat, Git or logs: workflows make them and keep them in
+secrets.
+
+1. **In the Contabo Customer Control Panel (by a person):** the servers' root passwords (no server takes password
+   logins, but Contabo advises it), then the API password and, where the panel offers it, a new client secret; then
+   `CONTABO_API_PASSWORD` and `CONTABO_CLIENT_SECRET` of environment `contabo-k3s` (`gh secret set NAME --env
+   contabo-k3s -R $R`).
+2. **The root SSH key:** **Actions → Rotate the root SSH key (Contabo k3s)**, `check` first, then `rotate`
+   ([`rotate-ssh-key.sh`](rotate-ssh-key.sh)). Every node in the state gets the new key, worker-3 included; the old
+   one is taken out only after `SSH_PRIVATE_KEY` holds the new one. The next Create Contabo k3s apply updates
+   Contabo's copy of the public key, and the next `apply` of the Lab browser proxy replaces its VM (same address and
+   password), since that VM takes the same key.
+3. **The API tunnel key and the CI tokens:** **Actions → Contabo k3s CI access** with `rotate_tokens`
+   ([above](#other-repositories-workflows)). The tunnel key's public half and the tokens live on master-1; the old ones
+   stop working.
+4. **Keys made at other services (by a person, then an apply):** roll each at its service, set the new value in
+   environment `contabo-k3s`, and run Create Contabo k3s with the infrastructure so the cluster's Secrets follow:
+   `TEMPO_R2_*`, `POSTGRES_BACKUP_R2_*`, `LAB_TOOL_CACHE_R2_*` (Cloudflare R2), `CLOUDFLARE_API_TOKEN`,
+   `CERT_MANAGER_CLOUDFLARE_TOKEN` (Cloudflare), `LAB_RESEARCH_LITELLM_KEY` (LiteLLM),
+   `RUNNERS_GITHUB_APP_PRIVATE_KEY` (the App's settings on GitHub; the runners' environment `mk4` too).
+5. **Passwords inside the cluster:** the applications' database and cache logins and Grafana's admin password each
+   need their application changed with them (Grafana keeps the password it first started with), so each is a change
+   of its own, planned with its application.
+6. **`K3S_TOKEN`, last, in a planned window:** every node's k3s is restarted with the new token, so it is a change of
+   its own, never part of the steps above.
+
 ## What to know
 
 - **Plans.** The keys of `plans` are Contabo product ids; the table is under "Create a new instance" at

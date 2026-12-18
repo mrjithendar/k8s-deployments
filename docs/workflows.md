@@ -12,6 +12,7 @@ public, and so are its run logs.
 | Check lab-sandbox-aws | `check-lab-sandbox-aws.yml` | Terraform fmt, validate, plan-only `terraform test` and a checkov scan of `terraform/modules/lab-sandbox-aws`, with no AWS credentials. Nothing applies the module. |
 | Build runner image | `build-runner-image.yml` | Builds and tests the runner image; on master it also pushes it to ghcr.io. |
 | Build Ubuntu desktop image | `build-ubuntu-desktop-image.yml` | Builds, tests (FreeRDP) and scans the worker-4 desktop image; on master it pushes it and opens a pull request that pins its digest. |
+| Test Ubuntu desktop tools | `test-ubuntu-desktop-tools.yml` | Runs install-tools (Chrome, the AWS CLI and the rest) on the pinned desktop image with the chart's restrictions, then checks that the chart's start hook reinstalls them in a new container. |
 
 ## By hand, on the cluster (master only, environment `contabo-k3s`)
 
@@ -23,7 +24,9 @@ public, and so are its run logs.
 | Lab secrets | `lab-secrets.yml` | The lab's two optional Secrets in namespace `jithendar`. |
 | Update IP allow-list | `update-ip-allow-list.yml` | Runs when `contabo-k3s/ip-allow-list.json` changes on master (or by hand for the secrets) and puts the admin and RDP addresses on the gateway's allow-lists in about a minute, without Terraform. |
 
-| Ubuntu Desktop - Management | `ubuntu-desktop-management.yml` | Status, health check, start, stop, restart and the password of the desktop on worker-4 (docs/contabo-worker-4-desktop.md). |
+| Ubuntu Desktop - Management | `ubuntu-desktop-management.yml` | Status, health check, start, stop, restart, the password and the installed tools (Chrome and the rest, install-tools) of the desktop on worker-4 (docs/contabo-worker-4-desktop.md). |
+| Security audit (Contabo k3s) | `security-audit.yml` | Look-only check of the servers and the cluster for signs of unknown access (`contabo-k3s/security-audit.sh`). Changes nothing; its own queue. |
+| Rotate the root SSH key (Contabo k3s) | `rotate-ssh-key.yml` | Replaces `SSH_PRIVATE_KEY` on every node and in environment `contabo-k3s` (`contabo-k3s/rotate-ssh-key.sh`). `check` (default) changes nothing; `rotate` saves the new key before it takes the old one out. Same queue as the cluster runs. |
 
 The first five share one queue (`concurrency: terraform-contabo-k3s`), so none of them runs while another changes the
 cluster, and a running one is never cancelled. GitHub keeps one waiting run per queue: start a second run only after
@@ -34,7 +37,7 @@ its status can be read while an apply runs.
 
 | Workflow | File | When |
 |---|---|---|
-| Disk cleanup | `disk-cleanup.yml` | Every day at 06:00 IST. |
+| Disk cleanup | `disk-cleanup.yml` | Every day at 06:00 IST; skips that day while a workflow of the shared queue runs or waits. |
 | Lab browser proxy | `lab-us-proxy.yml` | The check every 30 minutes; plan, apply, destroy and diagnose by hand. |
 
 Each has its own queue. In the shared queue above, a scheduled run arriving every 30 minutes would replace a waiting

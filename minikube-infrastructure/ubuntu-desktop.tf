@@ -20,6 +20,20 @@ locals {
   ubuntu_desktop_ready  = var.ubuntu_desktop != null && local.ubuntu_desktop_digest != "none"
   # A bare address is a /32.
   rdp_allowed_cidrs = [for entry in var.ubuntu_desktop_rdp_allowed_cidrs : strcontains(entry, "/") ? entry : "${entry}/32"]
+  # The nodes' public addresses (k3s --node-external-ip, contabo-k3s/terraform/inventory.tf), as /32s the desktop may not
+  # reach: the chart already keeps it off the private ranges, but ufw lets pod traffic in to every port of a node on
+  # any of its addresses, the public one too (kubelet, the API server, NodePorts). Read at plan time, so a node added
+  # later is covered from the next apply.
+  ubuntu_desktop_node_addresses = var.ubuntu_desktop == null ? [] : sort(distinct([
+    for address in flatten([for node in data.kubernetes_nodes.ubuntu_desktop[0].nodes : flatten([
+      for status in node.status : [for entry in status.addresses : entry.address if entry.type == "ExternalIP"]
+    ])]) : "${address}/32" if can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}$", address))
+  ]))
+}
+
+# Every node, for its public address above (only where the desktop is set).
+data "kubernetes_nodes" "ubuntu_desktop" {
+  count = var.ubuntu_desktop != null ? 1 : 0
 }
 
 resource "kubernetes_namespace_v1" "ubuntu_desktop" {
@@ -51,6 +65,7 @@ resource "helm_release" "ubuntu_desktop" {
     }),
     # Its own document, so only the allow-list is hidden in plans, not the numbers above.
     yamlencode({ rdp = { allowedCidrs = local.rdp_allowed_cidrs } }),
+    yamlencode({ egress = { nodeAddresses = local.ubuntu_desktop_node_addresses } }),
   ]
 
   # Not wait: the pod cannot start before the password Secret exists ("Ubuntu Desktop - Management", set-password),

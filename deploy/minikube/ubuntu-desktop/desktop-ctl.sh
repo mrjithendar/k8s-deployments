@@ -3,15 +3,23 @@
 # administrator: the "Ubuntu Desktop - Management" workflow and create-contabo-k3s.yml run it. It reads the pod's state
 # and counts sessions; it never reads files, windows or history in the desktop.
 #
-#   desktop-ctl.sh status        pod, node, image, restarts, CPU and memory, volume use, RDP, sessions, certificate
+#   desktop-ctl.sh status        pod, node, image, restarts, CPU and memory, volume use, RDP, sessions, Remote Control
+#                                (its last line in the pod log), certificate
 #   desktop-ctl.sh health-check  status, and fails unless the pod is Ready and RDP answers with TLS only
 #   desktop-ctl.sh verify        after an apply: waits for the rollout, then health-check. A stopped desktop (0
 #                                replicas) or a missing password Secret is reported, not waited for.
 #   desktop-ctl.sh start         scales to 1 and waits until Ready
 #   desktop-ctl.sh stop          scales to 0 (open sessions end; programs get SIGTERM first); the volume stays
 #   desktop-ctl.sh restart       a rolling restart (open sessions end), then waits until Ready
+#   desktop-ctl.sh install-tools copies ../ubuntu-desktop-tools to /var/lib/desktop/tools on the desktop's volume and
+#                                runs install-tools.sh there as root: Chrome, the AWS CLI, the other tools in tools.conf
+#                                and EXTRA_PACKAGES (Ubuntu package names, space or comma separated; "none" clears the
+#                                saved list; empty keeps it). The chart's start hook reinstalls them at every pod start.
+#                                Sessions stay open.
+#   desktop-ctl.sh tools-status  what install-tools installed and cached, and the last start's "Tools:" lines
 #
-# Writes a summary to $GITHUB_STEP_SUMMARY when it is set. Needs KUBECONFIG.
+# Writes a summary to $GITHUB_STEP_SUMMARY when it is set. Needs KUBECONFIG. DESKTOP_EXEC (tests only) runs
+# install-tools and tools-status in a container by another command, e.g. "docker exec -i desktop".
 set -euo pipefail
 ns="${DESKTOP_NAMESPACE:-ubuntu-desktop}"
 name="${DESKTOP_RELEASE:-ubuntu-desktop}"
@@ -91,6 +99,8 @@ status() {
   note "CPU and memory: $(kubectl --request-timeout=30s top pod -n "$ns" "$pod" --no-headers 2>/dev/null | awk '{print $2", "$3}' || echo 'metrics not available')"
   note "Home volume: $(k exec "$pod" -- df -h --output=used,size,pcent /home | tail -1 | awk '{print $1" of "$2" ("$3")"}')"
   note "Open sessions: $(k exec "$pod" -- sh -c 'pgrep -c -x Xorg || true')"
+  # The last event Remote Control logged since the pod started ("running", "not signed in ...", "ended ...").
+  note "$(k logs "$pod" 2>/dev/null | grep -F 'Remote Control:' | tail -n 1 || true)"
   note "$(k exec "$pod" -- sh -c 'openssl x509 -in /var/lib/desktop/tls/cert.pem -noout -enddate | sed "s/notAfter=/RDP certificate expires /"')"
   note "Backups: none configured yet (docs/contabo-worker-4-desktop.md, Backup and restore)"
 }
@@ -131,8 +141,77 @@ verify() {
   note "Ubuntu desktop: running and answering RDP"
 }
 
+# ---- tools (deploy/minikube/ubuntu-desktop-tools) --------------------------------------------------------------------
+tools_src="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../ubuntu-desktop-tools" && pwd)"
+tools_dir=/var/lib/desktop/tools
+# A command in the desktop container, as root. Not k(): an install runs longer than its request timeout.
+in_pod() {
+  if [[ -n "${DESKTOP_EXEC:-}" ]]; then
+    # shellcheck disable=SC2086 # the command and its arguments, split on purpose
+    ${DESKTOP_EXEC} "$@"
+  else
+    kubectl -n "$ns" exec -i "$pod" -c desktop -- "$@"
+  fi
+}
+tools_pod_ready() {
+  [[ -z "${DESKTOP_EXEC:-}" ]] || return 0
+  installed || fail "the desktop is not installed"
+  [[ "$(replicas)" != 0 ]] || fail "the desktop is stopped (run start)"
+  [[ "$(k get pod "$pod" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" == True ]] \
+    || fail "pod $pod is not Ready"
+}
+# EXTRA_PACKAGES as one Ubuntu package name a line: "none" is an empty list; any other word that is not a package
+# name fails the run before anything changes.
+extra_packages() {
+  local word
+  for word in ${EXTRA_PACKAGES//,/ }; do
+    [[ "$word" == none ]] && continue
+    [[ "$word" =~ ^[a-z0-9][a-z0-9+.-]{0,62}$ ]] || fail "extra_packages: \"$word\" is not an Ubuntu package name" >&2
+    echo "$word"
+  done
+}
+install_tools() {
+  tools_pod_ready
+  local extra
+  extra="$(extra_packages)" || exit 1
+  echo "### Desktop tools" >> "$summary"
+  # The folder is root's alone (0711: APT's own user passes through it): the start hook runs nothing else.
+  tar -C "$tools_src" -cf - install-tools.sh tools.conf aws-cli.asc | in_pod sh -c "set -e
+    chown root:root /var/lib/desktop; chmod 0755 /var/lib/desktop
+    [ ! -L $tools_dir ] || rm -f $tools_dir
+    install -d -o root -g root -m 0711 $tools_dir
+    rm -f $tools_dir/install-tools.sh $tools_dir/tools.conf $tools_dir/aws-cli.asc
+    tar -xf - -C $tools_dir --no-same-owner --no-same-permissions
+    chown root:root $tools_dir/install-tools.sh $tools_dir/tools.conf $tools_dir/aws-cli.asc
+    chmod 0755 $tools_dir/install-tools.sh; chmod 0644 $tools_dir/tools.conf $tools_dir/aws-cli.asc"
+  if [[ -n "${EXTRA_PACKAGES:-}" ]]; then
+    printf '%s' "${extra:+$extra$'\n'}" | in_pod sh -c "cat > $tools_dir/extra-packages.txt; chmod 0644 $tools_dir/extra-packages.txt"
+    note "Extra packages saved: ${extra:-none}"
+  fi
+  local out=0
+  in_pod bash "$tools_dir/install-tools.sh" < /dev/null || out=$?
+  note "$(in_pod sh -c "cat $tools_dir/last-run" < /dev/null 2>/dev/null | sed 's/^/Tools: /' || true)"
+  [[ "$out" == 0 ]] || fail "some tools were not installed (see the log above); the rest are installed"
+  note "Tools installed. A pod start reinstalls them from the volume (Tools: lines in the pod log)."
+}
+tools_status() {
+  tools_pod_ready
+  echo "### Desktop tools" >> "$summary"
+  if ! in_pod test -x "$tools_dir/install-tools.sh" < /dev/null; then
+    note "Tools: none installed (run install-tools)"
+    return 0
+  fi
+  local line
+  while IFS= read -r line; do note "$line"; done < <(in_pod bash "$tools_dir/install-tools.sh" --status < /dev/null)
+  if [[ -z "${DESKTOP_EXEC:-}" ]]; then
+    note "Last start: $(k logs "$pod" 2>/dev/null | grep -F 'Tools:' | tail -n 1 || true)"
+  fi
+}
+
 case "${1:-}" in
   status) status ;;
+  install-tools) install_tools ;;
+  tools-status) tools_status ;;
   health-check) health_check ;;
   verify) verify ;;
   start)
@@ -150,5 +229,5 @@ case "${1:-}" in
     k rollout restart "statefulset/$name" >/dev/null
     wait_ready
     health_check ;;
-  *) sed -n '2,15p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,22p' "$0" >&2; exit 2 ;;
 esac

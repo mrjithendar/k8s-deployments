@@ -8,7 +8,14 @@
 #   4. the TLS certificate on the volume (/var/lib/desktop/tls), made the first time; its fingerprint and expiry are
 #      logged so a client can check it;
 #   5. the clipboard channel, on or off (DESKTOP_CLIPBOARD);
-#   6. the system D-Bus, xrdp-sesman and xrdp, in the foreground. When either xrdp process ends, the container ends
+#   6. Claude Code in the user's home (DESKTOP_CLAUDE_CODE, on by default): when ~/.local/bin/claude is missing,
+#      Anthropic's native installer runs as the user, in the background, so the desktop does not wait for it and a
+#      failed download never stops the container (the next start tries again). Installed once, it stays on the volume
+#      and updates itself, so a new image or a restart never reinstalls it;
+#   7. Remote Control (DESKTOP_REMOTE_CONTROL, on by default): desktop-remote-control, as the user, in the background,
+#      keeps `claude remote-control` running in ~/workspace once Claude Code is installed and the user has signed in
+#      (it never signs in itself, and starts nothing while the user is signed out). It never stops the container;
+#   8. the system D-Bus, xrdp-sesman and xrdp, in the foreground. When either xrdp process ends, the container ends
 #      and Kubernetes starts it again.
 set -euo pipefail
 user="${DESKTOP_USER:-desktop}"
@@ -77,6 +84,51 @@ case "${DESKTOP_CLIPBOARD:-true}" in
 esac
 echo "Clipboard: ${DESKTOP_CLIPBOARD:-true}"
 
+# Anthropic's documented install command for Linux (https://code.claude.com/docs/en/setup), run as the user with a clean
+# environment: the installer downloads the release named by downloads.claude.ai, checks it against the SHA-256 in that
+# release's manifest.json, and links ~/.local/bin/claude to ~/.local/share/claude/versions/<version>. No account, key
+# or token is involved: the user signs in themselves (claude, then /login). Three tries, a minute apart.
+install_claude_code() {
+  local try
+  for try in 1 2 3; do
+    if runuser -u "$user" -- env -i HOME="$home" USER="$user" LOGNAME="$user" SHELL=/bin/bash LANG=en_US.UTF-8 \
+         PATH="$home/.local/bin:/usr/local/bin:/usr/bin:/bin" \
+         bash -c 'set -o pipefail; cd "$HOME" && curl -fsSL https://claude.ai/install.sh | bash' 2>&1 \
+         | sed -u 's/^/Claude Code installer: /' \
+       && [[ -x "$home/.local/bin/claude" ]]; then
+      echo "Claude Code installed in $home/.local/bin: $(runuser -u "$user" -- env -i HOME="$home" PATH=/usr/bin:/bin \
+        "$home/.local/bin/claude" --version 2>&1 | head -n 1)"
+      return 0
+    fi
+    echo "WARNING: Claude Code could not be installed (try $try of 3)." >&2
+    [[ "$try" == 3 ]] || sleep 60
+  done
+  echo "WARNING: Claude Code is not installed; the next start tries again, or run the install command in a terminal." >&2
+}
+case "${DESKTOP_CLAUDE_CODE:-true}" in
+  true)
+    if [[ -x "$home/.local/bin/claude" ]]; then
+      echo "Claude Code: already in $home/.local/bin (it updates itself)."
+    else
+      echo "Claude Code: not in $home yet; installing it in the background."
+      install_claude_code &
+      installer=$!
+    fi ;;
+  false) echo "Claude Code: not installed by the desktop (DESKTOP_CLAUDE_CODE=false)." ;;
+  *) echo "DESKTOP_CLAUDE_CODE must be true or false." >&2; exit 1 ;;
+esac
+
+# Remote Control as the user, with a clean environment like the installer above. Its lines in this log start
+# "Remote Control:"; it also keeps ~/.local/state/remote-control/remote-control.log in the home.
+case "${DESKTOP_REMOTE_CONTROL:-true}" in
+  true)
+    runuser -u "$user" -- env -i HOME="$home" USER="$user" LOGNAME="$user" SHELL=/bin/bash LANG=en_US.UTF-8 \
+      PATH="$home/.local/bin:/usr/local/bin:/usr/bin:/bin" /usr/local/bin/desktop-remote-control &
+    remote_control=$! ;;
+  false) echo "Remote Control: off (DESKTOP_REMOTE_CONTROL=false); start it yourself with claude remote-control." ;;
+  *) echo "DESKTOP_REMOTE_CONTROL must be true or false." >&2; exit 1 ;;
+esac
+
 install -d -m 0755 /run/dbus
 rm -f /run/dbus/pid /var/run/xrdp/xrdp.pid /var/run/xrdp/xrdp-sesman.pid
 dbus-daemon --system --fork
@@ -87,13 +139,16 @@ xrdp --nodaemon &
 xrdp=$!
 # On SIGTERM (stop, a drain or a new image): the user's programs first, so they can save their files, then xrdp.
 stop() {
+  [[ -z "${installer:-}" ]] || kill -TERM "$installer" 2>/dev/null || true
+  [[ -z "${remote_control:-}" ]] || kill -TERM "$remote_control" 2>/dev/null || true
   pkill -TERM -u "$user" 2>/dev/null || true
   for _ in $(seq 10); do pgrep -u "$user" >/dev/null || break; sleep 1; done
   kill -TERM "$sesman" "$xrdp" 2>/dev/null || true
   wait
 }
 trap 'stop; exit 0' TERM INT
-wait -n
+# Only the two xrdp processes end the container, never the Claude Code installer or Remote Control above.
+wait -n "$sesman" "$xrdp"
 echo "An xrdp process ended; stopping." >&2
 stop
 exit 1

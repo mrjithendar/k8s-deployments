@@ -14,7 +14,7 @@ WORKFLOWS = {p.name: yaml.safe_load(p.read_text()) for p in sorted((ROOT / '.git
 KUBECONFIG_ACTION = './.github/actions/contabo-k3s-kubeconfig'
 ACTION = yaml.safe_load((ROOT / '.github/actions/contabo-k3s-kubeconfig/action.yml').read_text())
 SHARED_QUEUE = {'create-contabo-k3s.yml', 'contabo-worker-desktop.yml', 'contabo-k3s-ci-access.yml', 'lab-secrets.yml',
-                'update-ip-allow-list.yml'}
+                'update-ip-allow-list.yml', 'rotate-ssh-key.yml'}
 
 
 def jobs():
@@ -73,7 +73,7 @@ def test_the_shared_step_comes_after_the_ssh_key():
             before = steps[:i]
             assert any(s.get('uses') == './.github/actions/contabo-k3s-setup' or '~/.ssh/k3s' in s.get('run', '')
                        for s in before), f'{name} {job_name}'
-    assert users == 7
+    assert users == 8
 
 
 def test_the_shared_step_masks_before_it_prints():

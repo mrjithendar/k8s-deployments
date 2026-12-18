@@ -24,10 +24,14 @@ on:
         type: string
         default: pods,nodes
 
+# actions: read, for the check below that no cluster change is running.
 permissions:
   contents: read
+  actions: read
 
-# Never two at once, and never cancel one: a cancelled run could leave a node half cleaned.
+# Never two at once, and never cancel one: a cancelled run could leave a node half cleaned. Its own queue, not the
+# shared terraform-contabo-k3s one (a scheduled run there would replace a waiting manual one, docs/workflows.md), so
+# the first step skips the clean-up while a workflow of that queue runs or waits; the next day's run cleans instead.
 concurrency:
   group: disk-cleanup
   cancel-in-progress: false
@@ -50,11 +54,35 @@ jobs:
       ONLY: ${{ inputs.only || 'pods,nodes' }}
 
     steps:
+      # Pruning images and deleting finished pods while an apply rolls pods out could remove what that rollout is
+      # about to use, and the failed pods it is checking (KAN-188 review).
+      - name: Skip while a cluster change runs
+        id: busy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHARED_QUEUE: create-contabo-k3s.yml contabo-worker-desktop.yml contabo-k3s-ci-access.yml lab-secrets.yml update-ip-allow-list.yml
+        run: |
+          set -euo pipefail
+          busy=''
+          for file in $SHARED_QUEUE; do
+            for status in in_progress queued waiting pending requested; do
+              count="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$file/runs?status=$status&per_page=1" --jq .total_count)"
+              if [[ "$count" != 0 ]]; then busy+=" $file ($status)"; fi
+            done
+          done
+          if [[ -n "$busy" ]]; then
+            echo "::notice::Skipped: a cluster change is running or waiting:$busy. The next run cleans."
+            echo "### Disk cleanup skipped: a cluster change is running or waiting:$busy" >> "$GITHUB_STEP_SUMMARY"
+            echo 'skip=true' >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.busy.outputs.skip != 'true'
         with:
           persist-credentials: false
 
       - uses: ./.github/actions/contabo-k3s-setup
+        if: steps.busy.outputs.skip != 'true'
         with:
           ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
           aws-role: ${{ vars.MK4_TERRAFORM_ROLE_ARN }}
@@ -62,9 +90,11 @@ jobs:
           state-access: read
 
       - uses: ./.github/actions/contabo-k3s-kubeconfig
+        if: steps.busy.outputs.skip != 'true'
 
       # disk-cleanup.sh prints each node's address (the private ones too); mask them all before it runs.
       - name: Mask every node address
+        if: steps.busy.outputs.skip != 'true'
         run: |
           set -euo pipefail
           echo "SSH_KEY=$HOME/.ssh/k3s" >> "$GITHUB_ENV"
@@ -73,6 +103,7 @@ jobs:
             | while IFS= read -r ip; do echo "::add-mask::$ip"; done
 
       - name: disk-cleanup.sh
+        if: steps.busy.outputs.skip != 'true'
         run: |
           set -euo pipefail
           args=(--yes --only "$ONLY")

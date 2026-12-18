@@ -6,8 +6,8 @@
 # chart refuses to render until it is set, so nothing runs an image that was never checked.
 image:
   repository: ghcr.io/mrjithendar/ubuntu-desktop
-  tag: noble-c3b496eb3be6
-  digest: "sha256:8f108c80ce0463d3043aa5cd61a88dd537d70d7c5db74972b76098053c30f6d7"
+  tag: noble-55ce31f43f03
+  digest: "sha256:e7c9aa778fcf44207a7f572ddb921a4809796bfe5a571778eb1c141c383a9e39"
 
 # The node it runs on: the GUI label (worker-4: node_labels in contabo-k3s/terraform/nodes.auto.tfvars) and that node's
 # name, which Terraform sets (var.ubuntu_desktop.node). Both must match, so the pod never runs anywhere else; its
@@ -34,6 +34,26 @@ priorityClass:
 storage:
   storageClass: local-path
   size: 50Gi
+
+# Claude Code in the user's home. When ~/.local/bin/claude is missing, the pod's start runs Anthropic's native installer
+# as the user (image/desktop-start), in the background. It stays on the volume and updates itself; no key or token is
+# involved (the user signs in with `claude`, then /login). false: the start leaves it alone (an installed copy stays).
+# remoteControl: at every pod start, image/desktop-remote-control keeps `claude remote-control` running as the user in
+# ~/workspace (in tmux session "remote-control"), started again when it ends, so the desktop appears in Claude on the
+# phone and the web without an RDP login. It waits for the install and for the user's sign-in, and starts nothing while
+# the user is signed out. false: nothing starts it (run it yourself in a terminal).
+claudeCode:
+  install: true
+  remoteControl: true
+
+# Tools installed after the image: "Ubuntu Desktop - Management", action install-tools, copies
+# deploy/minikube/ubuntu-desktop-tools to /var/lib/desktop/tools on the volume and installs Chrome, the AWS CLI and the
+# rest there (docs/contabo-worker-4-desktop.md, Tools). A new pod starts from the image, so they are gone at every pod
+# start; reinstallAtStart: the container's start hook runs that copy again (install-tools.sh --at-start), in the
+# background, from the packages it keeps on the volume, logging "Tools: ..." lines. It runs only a copy that root owns
+# and nobody else can change. false: nothing runs at a start (run install-tools after each pod start instead).
+tools:
+  reinstallAtStart: true
 
 # Optional: size of /dev/shm (a memory-backed emptyDir counted against the memory limit). Browsers want more than the
 # container default of 64Mi; unset keeps that default.
@@ -63,6 +83,10 @@ rdp:
 # desktop browses, it does not reach the cluster's databases.
 egress:
   deniedCidrs: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]
+  # The nodes' public addresses as /32s, denied too (minikube-infrastructure/ubuntu-desktop.tf reads them from the
+  # cluster): a node lets pod traffic in on any of its addresses, so the public one would reach kubelet and the API
+  # server as the private one would.
+  nodeAddresses: []
 
 # Ignored: a hash of the chart's files (minikube-infrastructure/_variables.tf, chart_checksum).
 chartChecksum: ""

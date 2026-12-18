@@ -10,6 +10,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 CHART = ROOT / 'deploy/minikube/ubuntu-desktop'
+TOOLS = ROOT / 'deploy/minikube/ubuntu-desktop-tools'
 FIXTURE = ROOT / 'tests/fixtures/ubuntu-desktop-values.yaml'
 BASELINE_CAPABILITIES = {'AUDIT_WRITE', 'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL', 'MKNOD', 'NET_BIND_SERVICE',
                          'SETFCAP', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT'}
@@ -49,9 +50,14 @@ def test_one_desktop_on_the_gui_node_with_its_own_volume_and_priority():
         assert c[probe]['tcpSocket']['port'] == 'rdp', probe
     assert c['ports'] == [{'name': 'rdp', 'containerPort': 3389, 'protocol': 'TCP'}]
     assert c['resources'] == {'requests': {'cpu': '1', 'memory': '1Gi'}, 'limits': {'cpu': '2', 'memory': '2Gi'}}
-    assert {e['name']: e['value'] for e in c['env']} == {'DESKTOP_USER': 'desktop', 'DESKTOP_CLIPBOARD': 'true'}
+    assert {e['name']: e['value'] for e in c['env']} == {'DESKTOP_USER': 'desktop', 'DESKTOP_CLIPBOARD': 'true',
+                                                         'DESKTOP_CLAUDE_CODE': 'true', 'DESKTOP_REMOTE_CONTROL': 'true'}
     (c,) = render('--set', 'rdp.clipboard=false')['StatefulSet']['spec']['template']['spec']['containers']
     assert {e['name']: e['value'] for e in c['env']}['DESKTOP_CLIPBOARD'] == 'false'
+    (c,) = render('--set', 'claudeCode.install=false')['StatefulSet']['spec']['template']['spec']['containers']
+    assert {e['name']: e['value'] for e in c['env']}['DESKTOP_CLAUDE_CODE'] == 'false'
+    (c,) = render('--set', 'claudeCode.remoteControl=false')['StatefulSet']['spec']['template']['spec']['containers']
+    assert {e['name']: e['value'] for e in c['env']}['DESKTOP_REMOTE_CONTROL'] == 'false'
 
 
 def test_the_local_path_class_keeps_volumes():
@@ -130,6 +136,20 @@ def test_rdp_only_from_the_allow_list_with_the_clients_own_address():
     assert '10.0.0.0/8' in internet['to'][0]['ipBlock']['except']
 
 
+def test_the_desktop_cannot_reach_the_nodes_public_addresses():
+    # ufw lets pod traffic in on every node address, so the public ones are denied as the private ranges are.
+    def internet(*args: str) -> dict:
+        np = render(*args)['NetworkPolicy']['spec']
+        return next(r for r in np['egress'] if 'ipBlock' in r['to'][0])['to'][0]['ipBlock']
+    assert internet()['except'] == ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', '100.64.0.0/10']
+    block = internet('--set-json', 'egress.nodeAddresses=["203.0.113.4/32","203.0.113.9/32"]')
+    assert block['cidr'] == '0.0.0.0/0'
+    assert block['except'][-2:] == ['203.0.113.4/32', '203.0.113.9/32'] and '10.0.0.0/8' in block['except']
+    tf = (ROOT / 'minikube-infrastructure/ubuntu-desktop.tf').read_text()
+    assert 'data "kubernetes_nodes" "ubuntu_desktop"' in tf and 'entry.type == "ExternalIP"' in tf
+    assert 'egress = { nodeAddresses = local.ubuntu_desktop_node_addresses }' in tf
+
+
 def test_the_gateway_and_the_edge_carry_rdp_on_3389():
     gateway = yaml.safe_load((ROOT / 'deploy/minikube/istio/ingressgateway-nodeport.yaml').read_text())['service']
     base = yaml.safe_load((ROOT / 'deploy/minikube/istio/ingressgateway.yaml').read_text())['service']['ports']
@@ -171,7 +191,39 @@ def test_image_pins_and_checks_what_it_downloads():
     assert 'BC528686B50D79E339D3721CEB3E94ADBE1229CF' in dockerfile
     assert '! command -v sudo' in dockerfile
     assert '--no-sandbox' not in dockerfile and 'ANTHROPIC_API_KEY' not in dockerfile
-    assert 'DISABLE_AUTOUPDATER=1' in dockerfile
+    # Claude Code is not in the image: it lives in the user's home, where it updates itself (desktop-start).
+    assert 'npm install -g' not in dockerfile and 'DISABLE_AUTOUPDATER=1' not in dockerfile
+    assert 'DISABLE_AUTOUPDATER' not in (CHART / 'image/startwm.sh').read_text()
+
+
+def test_claude_code_is_installed_in_the_home_by_the_user_never_as_root_and_never_blocks_the_desktop():
+    start = (CHART / 'image/desktop-start').read_text()
+    # Anthropic's documented Linux install command, run as the desktop user with a clean environment (no key or token).
+    assert "runuser -u \"$user\" -- env -i HOME=\"$home\"" in start
+    assert "curl -fsSL https://claude.ai/install.sh | bash" in start
+    assert 'ANTHROPIC_API_KEY' not in start and 'CLAUDE_CODE_OAUTH_TOKEN' not in start
+    # Only when it is missing, in the background, and only xrdp's two processes end the container.
+    assert 'if [[ -x "$home/.local/bin/claude" ]]' in start and 'install_claude_code &' in start
+    assert 'wait -n "$sesman" "$xrdp"' in start
+
+
+def test_remote_control_runs_as_the_user_waits_for_a_sign_in_and_never_stops_the_desktop():
+    start = (CHART / 'image/desktop-start').read_text()
+    rc = (CHART / 'image/desktop-remote-control').read_text()
+    dockerfile = (CHART / 'image/Dockerfile').read_text()
+    assert 'COPY desktop-start desktop-remote-control /usr/local/bin/' in dockerfile
+    # Started as the user with a clean environment, in the background; switched off by DESKTOP_REMOTE_CONTROL=false.
+    assert 'runuser -u "$user" -- env -i HOME="$home"' in start
+    assert '/usr/local/bin/desktop-remote-control &' in start and 'case "${DESKTOP_REMOTE_CONTROL:-true}" in' in start
+    assert 'wait -n "$sesman" "$xrdp"' in start and 'kill -TERM "$remote_control"' in start
+    # Never signs in or carries a key: it waits for the user's own sign-in, and starts nothing while signed out.
+    assert 'auth status' in rc and 'auth login' not in rc and '/login' in rc
+    for secret in ('ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'setup-token'):
+        assert secret not in rc and secret not in start, secret
+    # One Remote Control at a time, in ~/workspace, in a terminal (tmux), with a growing wait when it keeps ending.
+    assert 'workdir="$HOME/workspace"' in rc and 'session=remote-control' in rc
+    assert 'remote_control_running' in rc and 'max_wait=900' in rc
+    assert '"sleep 1; exec \\"$claude\\" remote-control"' in rc
 
 
 def test_first_start_never_overwrites_the_users_files():
@@ -210,7 +262,7 @@ def test_management_workflow_and_the_check_after_apply():
     wf = yaml.safe_load((ROOT / '.github/workflows/ubuntu-desktop-management.yml').read_text())
     inputs = wf[True]['workflow_dispatch']['inputs']
     assert inputs['action']['options'] == ['status', 'health-check', 'verify', 'start', 'stop', 'restart',
-                                           'set-password', 'rotate-password']
+                                           'set-password', 'rotate-password', 'install-tools', 'tools-status']
     steps = wf['jobs']['manage']['steps']
     confirm = next(s for s in steps if s.get('name') == 'Confirmation')
     assert 'stop|restart|rotate-password)' in confirm['run'] and '"$CONFIRM" == yes' in confirm['run']
@@ -249,9 +301,59 @@ def test_refuses_to_render_without_the_owners_numbers_or_a_digest():
         (['--set-json', 'rdp.allowedCidrs=["10.0.0.0/8"]'], '/16 or narrower'),
         (['--set', 'node='], 'node is not set'),
         (['--set', 'rdp.clipboard=maybe'], 'rdp.clipboard'),
+        (['--set', 'claudeCode.install=maybe'], 'claudeCode.install'),
+        (['--set', 'claudeCode.remoteControl=maybe'], 'claudeCode.remoteControl'),
+        (['--set', 'tools.reinstallAtStart=maybe'], 'tools.reinstallAtStart'),
+        (['--set-json', 'egress.nodeAddresses=["203.0.113.0/24"]'], 'egress.nodeAddresses'),
     ):
         r = helm('-f', str(FIXTURE), *args)
         assert r.returncode != 0 and words in r.stderr, (args, r.stderr)
-    # The chart's own values carry the digest once the digest PR has set it, but never the owner's numbers.
-    r = helm()
+    # The chart's own values never carry the owner's numbers. Their digest is empty between an image change and its
+    # digest pull request, so a placeholder stands in for it here.
+    r = helm('--set', 'image.digest=sha256:' + '0' * 64)
     assert r.returncode != 0 and 'resources.requests.cpu' in r.stderr
+
+
+def test_tools_install_by_workflow_and_again_at_every_pod_start():
+    container = render()['StatefulSet']['spec']['template']['spec']['containers'][0]
+    command = container['lifecycle']['postStart']['exec']['command']
+    assert command[:2] == ['/bin/sh', '-c']
+    hook = command[2]
+    # In the background, and the hook itself never fails the container.
+    assert 'setsid' in hook and hook.rstrip().endswith('exit 0') and 'install-tools.sh --at-start' in hook
+    # Runs only a copy that root owns and nobody else can change: the user's home is on the same volume.
+    assert '! -L "$1"' in hook and 'stat -c %u "$1")" = 0' in hook and '-perm /022' in hook
+    for path in ('/var/lib/desktop', '"$d"', '"$d/install-tools.sh"', '"$d/tools.conf"', '"$d/aws-cli.asc"'):
+        assert f'safe {path}' in hook, path
+    off = render('--set', 'tools.reinstallAtStart=false')['StatefulSet']['spec']['template']['spec']['containers'][0]
+    assert 'lifecycle' not in off
+    # Outside the chart: a change to the tools never changes the chart's checksum, so never restarts the pod.
+    assert TOOLS.is_dir() and not list(CHART.rglob('install-tools.sh'))
+    ctl = (CHART / 'desktop-ctl.sh').read_text()
+    for action in ('install-tools', 'tools-status'):
+        assert re.search(rf'^\s+{re.escape(action)}\)', ctl, re.M), action
+    assert '../ubuntu-desktop-tools' in ctl and 'install -d -o root -g root -m 0711 $tools_dir' in ctl
+    assert 'chown root:root /var/lib/desktop; chmod 0755 /var/lib/desktop' in ctl
+    wf = yaml.safe_load((ROOT / '.github/workflows/ubuntu-desktop-management.yml').read_text())
+    assert 'extra_packages' in wf[True]['workflow_dispatch']['inputs']
+    step = next(s for s in wf['jobs']['manage']['steps'] if s.get('name') == 'Desktop ${{ inputs.action }}')
+    assert step['env']['EXTRA_PACKAGES'] == '${{ inputs.extra_packages }}'
+
+
+def test_tool_downloads_are_checked_before_use():
+    script = (TOOLS / 'install-tools.sh').read_text()
+    # Google's signing key (google.com/linuxrepositories) and the AWS CLI team's key (AWS CLI install guide).
+    assert 'GOOGLE_KEY_FINGERPRINT=EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796' in script
+    assert 'AWS_KEY_FINGERPRINT=FB5DB77FD5C118B80511ADA8A6310ACC4672475C' in script
+    assert 'signed-by=/etc/apt/keyrings/google-chrome.gpg' in script and 'repo_add_once="false"' in script
+    assert 'VALIDSIG' in script and 'sha256sum' in script
+    asc = (TOOLS / 'aws-cli.asc').read_text()
+    assert asc.startswith('-----BEGIN PGP PUBLIC KEY BLOCK-----') and 'PRIVATE' not in asc
+    conf = dict(re.findall(r'^([A-Z_]+)=(\S+)', (TOOLS / 'tools.conf').read_text(), re.M))
+    assert conf['CHROME'] == 'true'
+    # istioctl matches the mesh it talks to.
+    chart = yaml.safe_load((ROOT / 'deploy/minikube/istio/charts/gateway/Chart.yaml').read_text())
+    assert conf['ISTIOCTL_VERSION'] == chart['appVersion']
+    packages = re.search(r'UBUNTU_PACKAGES=\((.*?)\)', (TOOLS / 'tools.conf').read_text(), re.S).group(1)
+    names = re.sub(r'#.*', '', packages).split()
+    assert names and all(re.fullmatch(r'[a-z0-9][a-z0-9+.-]+', n) for n in names), names

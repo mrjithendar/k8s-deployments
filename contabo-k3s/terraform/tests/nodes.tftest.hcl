@@ -171,10 +171,12 @@ run "private_network" {
   assert {
     condition = (strcontains(ansible_host.node["worker-1"].variables.extra_agent_args, "--node-ip=10.0.0.11")
       && strcontains(ansible_host.node["worker-1"].variables.extra_agent_args, "--node-external-ip=192.0.2.10")
+      && strcontains(ansible_host.node["worker-1"].variables.extra_agent_args, "--kube-proxy-arg=nodeport-addresses=primary")
+      && strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--kube-proxy-arg=nodeport-addresses=primary")
       && strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--tls-san=10.0.0.11")
       && !strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--flannel-external-ip")
     && !strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--flannel-backend"))
-    error_message = "k3s runs on the private address, pod traffic over flannel's default VXLAN there (no WireGuard), and keeps the public one as the external address."
+    error_message = "k3s runs on the private address, pod traffic over flannel's default VXLAN there (no WireGuard), NodePorts open on the private address only, and keeps the public one as the external address."
   }
   assert {
     condition = (ansible_host.node["worker-1"].variables.private_ip == "10.0.0.11"
@@ -195,7 +197,8 @@ run "public_addresses_without_private_network" {
   assert {
     condition = (length(contabo_private_network.k3s) == 0
       && strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--flannel-backend=wireguard-native --flannel-external-ip")
-    && !strcontains(ansible_host.node["worker-1"].variables.extra_agent_args, "--node-ip"))
+      && !strcontains(ansible_host.node["worker-1"].variables.extra_agent_args, "--node-ip")
+    && !strcontains(ansible_host.node["worker-1"].variables.extra_agent_args, "nodeport-addresses"))
     error_message = "Without private_network: no network, and k3s keeps the public addresses, with pod traffic inside WireGuard."
   }
 }
@@ -381,4 +384,37 @@ run "public_key_is_checked" {
     ssh_public_key = "-----BEGIN OPENSSH PRIVATE KEY-----"
   }
   expect_failures = [var.ssh_public_key]
+}
+
+run "no_extra_service_account_issuer_by_default" {
+  command = apply
+
+  assert {
+    condition     = !strcontains(ansible_host.node["master-1"].variables.extra_server_args, "service-account-issuer")
+    error_message = "With no extra issuer, k3s keeps its own issuer and gets no service-account-issuer argument."
+  }
+}
+
+run "extra_service_account_issuer_signs_first_and_keeps_k3s_own" {
+  command = apply
+  variables {
+    service_account_issuers = ["https://moks-lab-oidc-111111111111.s3.eu-central-1.amazonaws.com"]
+  }
+
+  assert {
+    condition     = strcontains(ansible_host.node["master-1"].variables.extra_server_args, "--kube-apiserver-arg=service-account-issuer=https://moks-lab-oidc-111111111111.s3.eu-central-1.amazonaws.com --kube-apiserver-arg=service-account-issuer=https://kubernetes.default.svc.cluster.local")
+    error_message = "The extra issuer comes first (it signs new tokens) and k3s's own issuer stays after it."
+  }
+  assert {
+    condition     = !strcontains(ansible_host.node["worker-1"].variables.extra_agent_args, "service-account-issuer")
+    error_message = "Only the server gets the issuer arguments."
+  }
+}
+
+run "rejects_a_non_https_issuer" {
+  command = plan
+  variables {
+    service_account_issuers = ["http://example.com"]
+  }
+  expect_failures = [var.service_account_issuers]
 }

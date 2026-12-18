@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Keeps Claude Code's Remote Control (`claude remote-control`) running for the desktop user, so the desktop shows up in
+# Claude on the phone or the web after every pod start without an RDP login. desktop-start runs it as the user (never
+# as root), in the background, when DESKTOP_REMOTE_CONTROL is true (chart value claudeCode.remoteControl).
+#
+# Every 30 seconds it looks, and only acts when all of this holds:
+#   1. Claude Code is in the home (~/.local/bin/claude; desktop-start installs it). Until then it waits.
+#   2. The user is signed in (`claude auth status`). Signed out it waits and starts nothing: it never signs in, and no
+#      key or token is involved. Sign in once in the desktop (`claude`, then /login); the login stays on the volume.
+#   3. No `claude remote-control` of the user is running already (one started by hand in a terminal counts), so the
+#      desktop is never listed twice.
+# Then it starts `claude remote-control` in ~/workspace inside a detached tmux session named "remote-control" (a
+# terminal, as Remote Control expects; attach to it with `tmux attach -t remote-control`). When it ends it is started
+# again: after 30 seconds, or, when it keeps ending within 5 minutes of its start, after twice the last wait, up to 15
+# minutes, so a signed-out or failing Remote Control never spins.
+#
+# Logs: one line per event to the pod's log (kubectl logs, lines start "Remote Control:"), and the same lines plus
+# Remote Control's own screen output to ~/.local/state/remote-control/remote-control.log (kept under 5 MiB, one old copy).
+set -uo pipefail
+
+claude="$HOME/.local/bin/claude"
+workdir="$HOME/workspace"
+session=remote-control
+state="$HOME/.local/state/remote-control"
+logfile="$state/remote-control.log"
+check_every=30
+max_wait=900
+short_run=300
+
+install -d -m 0700 "$state"
+
+log() {
+  local line
+  line="Remote Control: $*"
+  echo "$line"
+  printf '%s %s\n' "$(date -u +%FT%TZ)" "$line" >> "$logfile"
+}
+# Says a waiting reason once, not every 30 seconds.
+said=
+say_once() { [[ "$said" == "$1" ]] || { log "$1"; said="$1"; }; }
+
+rotate() {
+  if [[ -f "$logfile" ]] && (( $(stat -c %s "$logfile") > 5 * 1024 * 1024 )); then
+    mv -f "$logfile" "$logfile.1"
+  fi
+}
+
+# A `claude remote-control` of the user's, wherever it was started (here or by hand in a terminal): a process of the
+# user's whose command is claude (or an interpreter running claude) with remote-control as its first argument.
+remote_control_running() {
+  local dir i
+  local -a args
+  for dir in /proc/[0-9]*; do
+    [[ -O "$dir" ]] || continue
+    mapfile -d '' -t args < "$dir/cmdline" 2>/dev/null || continue
+    for i in 0 1; do
+      if (( ${#args[@]} >= i + 2 )) && [[ "${args[i]##*/}" == claude && "${args[i + 1]}" == remote-control ]]; then
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
+signed_in() { timeout 60 "$claude" auth status --text >/dev/null 2>&1; }
+
+start_remote_control() {
+  rotate
+  install -d -m 0750 "$workdir"
+  tmux kill-session -t "=$session" 2>/dev/null || true
+  if ! tmux new-session -d -s "$session" -x 200 -y 50 -c "$workdir" \
+         -e "HOME=$HOME" -e "PATH=$HOME/.local/bin:$PATH" -e LANG=en_US.UTF-8 \
+         "sleep 1; exec \"$claude\" remote-control"; then
+    log "could not start a tmux session"
+    return 1
+  fi
+  # Its screen output into the log file (the command above waits a second, so nothing is missed).
+  tmux pipe-pane -o -t "=$session:" "cat >> '$logfile'" 2>/dev/null || true
+  log "started in $workdir (tmux session $session)"
+}
+
+command -v tmux >/dev/null || { log "tmux is not in the image; not started"; exit 0; }
+log "on; waiting for Claude Code and a sign-in before starting"
+
+wait_next=$check_every
+started_at=0
+ours=false
+while :; do
+  if remote_control_running; then
+    say_once "running"
+  elif [[ "$ours" == true ]]; then
+    # The one this script started has ended: wait longer each time it ends soon after its start.
+    ran=$(( $(date +%s) - started_at ))
+    if (( ran < short_run )); then
+      wait_next=$(( wait_next * 2 > max_wait ? max_wait : wait_next * 2 ))
+    else
+      wait_next=$check_every
+    fi
+    log "ended after ${ran}s; starting it again in ${wait_next}s"
+    ours=false
+    said=
+    sleep "$wait_next"
+    continue
+  elif [[ ! -x "$claude" ]]; then
+    say_once "waiting for Claude Code in $HOME/.local/bin"
+  elif ! signed_in; then
+    say_once "not signed in, so not started; sign in once in the desktop: claude, then /login"
+  elif start_remote_control; then
+    ours=true
+    started_at=$(date +%s)
+    said="running"
+  fi
+  sleep "$check_every"
+done

@@ -27,9 +27,23 @@
 {{- if not (kindIs "bool" .Values.rdp.clipboard) }}
 {{- fail "rdp.clipboard must be true or false" }}
 {{- end }}
+{{- if not (kindIs "bool" (dig "install" nil (.Values.claudeCode | default dict))) }}
+{{- fail "claudeCode.install must be true or false" }}
+{{- end }}
+{{- if not (kindIs "bool" (dig "remoteControl" nil (.Values.claudeCode | default dict))) }}
+{{- fail "claudeCode.remoteControl must be true or false" }}
+{{- end }}
+{{- if not (kindIs "bool" (dig "reinstallAtStart" nil (.Values.tools | default dict))) }}
+{{- fail "tools.reinstallAtStart must be true or false" }}
+{{- end }}
 {{- range .Values.rdp.allowedCidrs }}
 {{- if not (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}/(1[6-9]|2[0-9]|3[0-2])$" .) }}
 {{- fail (printf "rdp.allowedCidrs: %s is not an IPv4 network of /16 or narrower" .) }}
+{{- end }}
+{{- end }}
+{{- range (.Values.egress.nodeAddresses | default list) }}
+{{- if not (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}/32$" (toString .)) }}
+{{- fail (printf "egress.nodeAddresses: %v is not one IPv4 address written as a /32" .) }}
 {{- end }}
 {{- end }}
 {{- end }}

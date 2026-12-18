@@ -333,7 +333,8 @@ secrets.
    ([`rotate-ssh-key.sh`](rotate-ssh-key.sh)). Every node in the state gets the new key, worker-3 included; the old
    one is taken out only after `SSH_PRIVATE_KEY` holds the new one. The next Create Contabo k3s apply updates
    Contabo's copy of the public key, and the next `apply` of the Lab browser proxy replaces its VM (same address and
-   password), since that VM takes the same key.
+   password), since that VM takes the same key. If a `rotate` run stops partway, see
+   [Resuming an interrupted rotation](#resuming-an-interrupted-rotation).
 3. **The API tunnel key and the CI tokens:** **Actions → Contabo k3s CI access** with `rotate_tokens`
    ([above](#other-repositories-workflows)). The tunnel key's public half and the tokens live on master-1; the old ones
    stop working.
@@ -347,6 +348,30 @@ secrets.
    of its own, planned with its application.
 6. **`K3S_TOKEN`, last, in a planned window:** every node's k3s is restarted with the new token, so it is a change of
    its own, never part of the steps above.
+
+### Resuming an interrupted rotation
+
+`rotate` writes its state to variable `SSH_ROTATION_STATE` of environment `contabo-k3s` before it saves the new key:
+the original and the new public key (never a private key) and each node's status, `pending`, `revoked` or `gone`. A
+node turns `revoked` only after its files hold no original key, the original key no longer logs in (in the first run)
+and the new key does. The variable is deleted once every node is `revoked` or `gone`. While it is set:
+
+1. **Look at the last run's log:** each node that failed has a `LOOK` line, and the run ends with every node's
+   status. Fix what stopped those nodes (one that is down, a full disk, a changed file).
+2. **Run Actions → Rotate the root SSH key with `rotate` again.** It starts nothing new; it compares
+   `SSH_PRIVATE_KEY` with the state:
+   - the new key: it takes the original key out of each node still `pending`, checks each one, and deletes the
+     variable when none is left;
+   - still the original key (the save never happened): it takes the new key out of every node again and deletes the
+     variable; then `rotate` starts a fresh rotation;
+   - neither: it touches nothing. Someone changed the secret by hand: put back the key that matches the state (the
+     log names both fingerprints), or follow step 4.
+3. **Repeat step 2** until it ends with `rotation done`. A retry never undoes a node that is already `revoked`.
+   `check` refuses while a rotation is pending.
+4. **By hand, only when a node cannot be reached at all:** with the new key, remove the original key's line from
+   `/root/.ssh/authorized_keys` and `/home/ubuntu/.ssh/authorized_keys` on that node, then run `rotate` again so it
+   checks the node and clears the state. A node that was destroyed and left the cluster's Terraform state is marked
+   `gone` and does not hold the rotation up.
 
 ## What to know
 

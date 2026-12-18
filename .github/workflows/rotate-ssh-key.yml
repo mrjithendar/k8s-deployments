@@ -8,6 +8,10 @@ name: Rotate the root SSH key (Contabo k3s)
 #           and checks that it could be saved as the secret. Nothing changes. Run it first.
 #   rotate  adds the new key everywhere, saves it as SSH_PRIVATE_KEY of this environment, then takes the old key out
 #           everywhere. Until the save, a failure takes the new key out again and nothing else changes.
+#           Before the save it writes the rotation's state to variable SSH_ROTATION_STATE of this environment (the two
+#           public keys and each node's status; no private key), and clears it once every node is verified. While it is
+#           set, rotate resumes that rotation instead of starting a new one, and check refuses. The runbook is in
+#           contabo-k3s/README.md, "Resuming an interrupted rotation".
 #
 # Every node in the cluster's state gets the new key (worker-4 and HAProxy too, if there is one): they all have the one
 # key, and the workflows here log in to all of them with it. The same queue as create-contabo-k3s.yml, so nothing else
@@ -91,12 +95,14 @@ jobs:
           permission-secrets: write
           permission-environments: write
 
-      # Environment secrets need the Environments permission too, so try the save path first.
-      - name: Check the token can reach the contabo-k3s secrets
+      # Environment secrets and variables need the Environments permission too, so try both paths first.
+      - name: Check the token can reach the contabo-k3s secrets and variables
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           REPO: ${{ github.repository }}
-        run: gh api "repos/$REPO/environments/contabo-k3s/secrets/public-key" --silent
+        run: |
+          gh api "repos/$REPO/environments/contabo-k3s/secrets/public-key" --silent
+          gh api "repos/$REPO/environments/contabo-k3s/variables" --silent
 
       - name: rotate-ssh-key.sh
         env:
@@ -105,8 +111,13 @@ jobs:
         run: |
           set -euo pipefail
           export REPO
+          # The rotation state lives in an environment variable: public keys, node names and statuses only.
+          # STATE_GET prints nothing when no rotation is pending (404), and fails on any other error.
           SAVE_KEY='gh secret set SSH_PRIVATE_KEY --env contabo-k3s --repo "$REPO"' \
           CHECK_SAVE='gh api "repos/$REPO/environments/contabo-k3s/secrets/public-key" --silent' \
+          STATE_GET='out="$(gh api "repos/$REPO/environments/contabo-k3s/variables/SSH_ROTATION_STATE" --jq .value 2>&1)" && printf "%s" "$out" || { [[ $out == *"HTTP 404"* ]] || { echo "$out" >&2; exit 1; }; }' \
+          STATE_SET='gh variable set SSH_ROTATION_STATE --env contabo-k3s --repo "$REPO"' \
+          STATE_CLEAR='gh variable delete SSH_ROTATION_STATE --env contabo-k3s --repo "$REPO"' \
           SSH_KEY="$HOME/.ssh/k3s" bash contabo-k3s/rotate-ssh-key.sh "$MODE" "$RUNNER_TEMP/nodes.json" 2>&1 \
             | sed -u -E "$REDACT" | tee "$RUNNER_TEMP/rotate.log"
 

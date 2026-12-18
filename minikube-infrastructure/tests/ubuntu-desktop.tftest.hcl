@@ -91,7 +91,7 @@ run "ubuntu_desktop_with_the_owners_numbers" {
   }
 
   assert {
-    condition     = nonsensitive(yamldecode(helm_release.ubuntu_desktop[0].values[2])) == { rdp = { allowedCidrs = ["192.0.2.10/32", "198.51.100.0/24"] } }
+    condition     = nonsensitive(yamldecode(helm_release.ubuntu_desktop[0].values[2])) == { rdp = { allowedCidrs = ["192.0.2.10/32", "198.51.100.0/24"], disabled = false } }
     error_message = "The allow-list is its own values document, with bare addresses as /32."
   }
 
@@ -135,6 +135,30 @@ run "ubuntu_desktop_without_an_allowlist" {
     condition     = nonsensitive(yamldecode(helm_release.ubuntu_desktop[0].values[2])).rdp.allowedCidrs == []
     error_message = "No allow-list: nobody reaches RDP directly."
   }
+}
+
+# "rdp": "disabled" in contabo-k3s/ip-allow-list.json: no list, and the chart keeps a policy that denies everyone.
+run "ubuntu_desktop_rdp_disabled" {
+  command = plan
+  variables {
+    ubuntu_desktop_rdp_allowed_cidrs = []
+    ubuntu_desktop_rdp_disabled      = true
+    ubuntu_desktop                   = { cpu_request = "1", memory_request = "1Gi", cpu_limit = "2", memory_limit = "2Gi", priority = 100, node = "worker-4" }
+  }
+
+  assert {
+    condition     = nonsensitive(yamldecode(helm_release.ubuntu_desktop[0].values[2])).rdp == { allowedCidrs = [], disabled = true }
+    error_message = "The explicit off switch reaches the chart as rdp.disabled with an empty list."
+  }
+}
+
+run "ubuntu_desktop_rdp_disabled_refuses_a_list" {
+  command = plan
+  variables {
+    ubuntu_desktop_rdp_disabled = true
+    ubuntu_desktop              = { cpu_request = "1", memory_request = "1Gi", cpu_limit = "2", memory_limit = "2Gi", priority = 100, node = "worker-4" }
+  }
+  expect_failures = [helm_release.ubuntu_desktop]
 }
 
 run "ubuntu_desktop_refuses_a_network_with_host_bits" {

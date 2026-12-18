@@ -78,6 +78,10 @@ rdp:
   # Service, gateway listener or route at all, and the NetworkPolicy admits nobody; kubectl port-forward still
   # reaches the desktop.
   allowedCidrs: []
+  # Terraform's var.ubuntu_desktop_rdp_disabled: "rdp": "disabled" in contabo-k3s/ip-allow-list.json, the explicit off
+  # switch. As an empty list, and the gateway also keeps a policy that denies every client on 3389, the one that
+  # "Update IP allow-list" writes when it revokes (contabo-k3s/rdp-access.sh). allowedCidrs must then be empty.
+  disabled: false
 
 # Outbound: DNS, and the internet without the private ranges (pods, Services, the nodes' private network): the
 # desktop browses, it does not reach the cluster's databases.

@@ -230,12 +230,33 @@ its session to this cluster's state object.
 
 - `"admin"`: who may reach `/postgres`, `/redis` and the Kubernetes API. With entries, it replaces secret `ADMIN_CIDRS`.
 - `"rdp"`: who may reach the desktop at `rdp.<domain>:3389`. With entries, it replaces secret
-  `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS`; empty, RDP uses the IPv4 entries of the admin list.
+  `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS`; empty, RDP uses the secret, else the IPv4 entries of the admin list (a fallback).
+  `"rdp": "disabled"` (the string in place of the list) is the one way to turn direct RDP off; see below.
 - A bare address is one host (`/32`, or `/128` for IPv6). Example addresses (192.0.2.x, 198.51.100.x, 203.0.113.x)
   are refused. An empty list leaves that list to its secret.
 
 Merge a change to `master` and **Update IP allow-list** runs by itself: `/postgres`, `/redis` and RDP follow in about a
 minute. The Kubernetes API's firewall follows at the next **Create Contabo k3s** run (its cluster stage).
+
+#### Revoking direct RDP
+
+Emptying `"rdp"` does **not** revoke anyone: it falls back to the secret, then to the admin list. To take direct RDP
+away from everyone, set `"rdp": "disabled"` and merge:
+
+- **Update IP allow-list** rewrites the gateway's `ubuntu-desktop-rdp-allowlist` to deny every client on 3389, reads
+  it back, and fails unless it holds that. Its step output `rdp-result` and the job summary say what happened:
+  `revoked` (the policy denies everyone, the listener is still there), `off` (no listener and no policy), `applied`
+  or `needs-apply` for a list, `unchanged` or `failed` (red run).
+- The next **Create Contabo k3s** (infrastructure) applies the same intent (`var.ubuntu_desktop_rdp_disabled`): the
+  listener, route and Service go, the deny-all policy stays, and its step "Ubuntu desktop" fails unless the gateway
+  shows exactly that (`contabo-k3s/rdp-access.sh check`).
+- With no `"rdp"` entries, no secret and no IPv4 admin entry (missing configuration), the fast update fails and changes
+  nothing: it never reports missing configuration as a revocation. The infrastructure apply then has no listener, with
+  a warning.
+
+Rollback: put the list back in `"rdp"` (or revert the commit) and merge. The fast update writes the list into the
+policy; the listener comes back with the next **Create Contabo k3s**, scope "infrastructure only" (the run says
+`needs-apply` until then).
 
 This repository is public, so the addresses in the file are public too, and they stay in Git's history after you
 remove them. Keep them in the secrets instead if that matters.

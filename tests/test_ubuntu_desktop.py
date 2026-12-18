@@ -245,7 +245,7 @@ def test_the_rdp_allow_list_is_not_in_the_repository():
     # The secret, or else ADMIN_CIDRS, reaches Terraform through GITHUB_ENV, each entry masked in the public logs.
     assert 'RDP_ALLOWED_CIDRS: ${{ secrets.UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS }}' in create
     assert 'TF_VAR_ubuntu_desktop_rdp_allowed_cidrs:' not in create
-    assert 'python3 -I contabo-k3s/allow-list.py rdp "$RDP_ALLOWED_CIDRS" "$cidrs"' in create
+    assert 'python3 -I contabo-k3s/allow-list.py rdp-access "$RDP_ALLOWED_CIDRS" "$cidrs"' in create
     assert create.index('::add-mask::$entry') < create.index('echo "TF_VAR_ubuntu_desktop_rdp_allowed_cidrs=$rdp"')
 
 
@@ -301,6 +301,8 @@ def test_refuses_to_render_without_the_owners_numbers_or_a_digest():
         (['--set-json', 'rdp.allowedCidrs=["10.0.0.0/8"]'], '/16 or narrower'),
         (['--set', 'node='], 'node is not set'),
         (['--set', 'rdp.clipboard=maybe'], 'rdp.clipboard'),
+        (['--set', 'rdp.disabled=maybe'], 'rdp.disabled must be true or false'),
+        (['--set', 'rdp.disabled=true'], 'rdp.disabled is true but rdp.allowedCidrs has entries'),
         (['--set', 'claudeCode.install=maybe'], 'claudeCode.install'),
         (['--set', 'claudeCode.remoteControl=maybe'], 'claudeCode.remoteControl'),
         (['--set', 'tools.reinstallAtStart=maybe'], 'tools.reinstallAtStart'),

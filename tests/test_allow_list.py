@@ -63,9 +63,10 @@ def run_with_file(tmp_path, content, *args):
 def test_the_repository_file_has_both_lists():
     data = json.loads(FILE.read_text())
     assert set(data) == {'admin', 'rdp'}
-    assert all(isinstance(data[k], list) for k in data)
-    for key in data:
-        assert run('file', key, 'from-the-secret').returncode == 0
+    # "rdp" is a list, or "disabled", the explicit off switch (tests/test_rdp_access.py).
+    assert isinstance(data['admin'], list) and (isinstance(data['rdp'], list) or data['rdp'] == 'disabled')
+    assert run('file', 'admin', 'from-the-secret').returncode == 0
+    assert run('rdp-access', '', '[]').returncode == 0
 
 
 def test_a_list_with_entries_in_the_file_replaces_its_secret(tmp_path):
@@ -108,7 +109,9 @@ def test_every_step_that_reads_the_secrets_reads_the_file_first():
                 if use in run_block:
                     assert run_block.index(use) > file_read, (name, use)
             if 'RDP_ALLOWED_CIDRS:' in step:
-                assert run_block.index('allow-list.py file rdp') < run_block.index('allow-list.py rdp'), name
+                # The RDP list in one step that reads the file first and says where the list came from.
+                assert 'allow-list.py rdp-access "$RDP_ALLOWED_CIDRS"' in run_block, name
+                assert 'allow-list.py file rdp' not in run_block, name
 
 
 def test_a_change_to_the_file_on_master_starts_update_ip_allow_list():

@@ -36,6 +36,12 @@
 {{- if not (kindIs "bool" (dig "reinstallAtStart" nil (.Values.tools | default dict))) }}
 {{- fail "tools.reinstallAtStart must be true or false" }}
 {{- end }}
+{{- if not (kindIs "bool" (dig "disabled" false .Values.rdp)) }}
+{{- fail "rdp.disabled must be true or false" }}
+{{- end }}
+{{- if and .Values.rdp.disabled .Values.rdp.allowedCidrs }}
+{{- fail "rdp.disabled is true but rdp.allowedCidrs has entries: direct RDP is either off or open to a list" }}
+{{- end }}
 {{- range .Values.rdp.allowedCidrs }}
 {{- if not (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}/(1[6-9]|2[0-9]|3[0-2])$" .) }}
 {{- fail (printf "rdp.allowedCidrs: %s is not an IPv4 network of /16 or narrower" .) }}

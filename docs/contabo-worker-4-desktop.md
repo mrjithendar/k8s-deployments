@@ -16,7 +16,7 @@ and administration). Follow-ups that are not in this chart yet are recorded ther
 | Image, built, tested and scanned in CI, pushed to `ghcr.io/mrjithendar/ubuntu-desktop` | `deploy/minikube/ubuntu-desktop/image`, `.github/workflows/build-ubuntu-desktop-image.yml` |
 | Image tests (FreeRDP under Xvfb) | `deploy/minikube/ubuntu-desktop/tests/image-test.sh` |
 | Release, namespace, sizes, node, allow-list | `minikube-infrastructure/ubuntu-desktop.tf`, `var.ubuntu_desktop` in `minikube-infrastructure/vars/contabo-k3s.tfvars` |
-| Who may connect directly | `"rdp"` in `contabo-k3s/ip-allow-list.json`, else GitHub secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` (environment `contabo-k3s`), else the IPv4 entries of the admin list (`"admin"` in the file, else `ADMIN_CIDRS`) |
+| Who may connect directly | `"rdp"` in `contabo-k3s/ip-allow-list.json`, else GitHub secret `UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS` (environment `contabo-k3s`), else the IPv4 entries of the admin list (`"admin"` in the file, else `ADMIN_CIDRS`); `"rdp": "disabled"` turns it off (`contabo-k3s/rdp-access.sh`) |
 | Password | Contabo secret, copied into Secret `ubuntu-desktop/ubuntu-desktop-password` by **Ubuntu Desktop - Management** |
 | Operations | `.github/workflows/ubuntu-desktop-management.yml`, which runs `deploy/minikube/ubuntu-desktop/desktop-ctl.sh` |
 | Alerts | group `ubuntu-desktop` in `deploy/minikube/observability/prometheus/files/alerts.yml` |
@@ -135,6 +135,11 @@ kept on its volume. Clients that require Network Level Authentication (CredSSP) 
   at `rdp.jithendar.com` (port 3389, the default). The run's Check settings step says how many entries it used and
   from where. After that, a changed list needs only **Update IP allow-list** (about a minute). With none, the gateway has no listener, route or Service, and the client's session ends at once
   (Windows App: error 0x4). Example addresses (192.0.2.x, 198.51.100.x, 203.0.113.x) in the secret fail the run.
+
+To revoke direct RDP, set `"rdp": "disabled"` in `contabo-k3s/ip-allow-list.json` and merge (contabo-k3s/README.md,
+"Revoking direct RDP"): **Update IP allow-list** makes `ubuntu-desktop-rdp-allowlist` deny every client on 3389 and
+checks it, and the next infrastructure apply removes the listener and keeps that policy. An empty `"rdp"` list is not a
+revocation: it falls back to the secret and the admin list.
 
 Kept in the secrets, the allow-list stays out of Git, in Terraform's state and a Helm release Secret only. Put in
 `contabo-k3s/ip-allow-list.json`, it is public, like the rest of this repository. The Terraform
@@ -325,8 +330,8 @@ ubuntu-desktop`, `kubectl delete pv <name>`, then remove the folder under `/var/
 - **Memory alerts:** close browser tabs or apps. At 4Gi the kernel kills the largest program, and unsaved work in it is
   lost.
 - **RDP refused, or the session ends at once (Windows App error 0x4):** check that your address is in the allow-list
-  (the infrastructure run's Check settings step prints how many entries it used), and use a TLS client (FreeRDP
-  `/sec:tls`), or use port-forward.
+  (the infrastructure run's Check settings step prints how many entries it used, and where from) and that `"rdp"` is
+  not `"disabled"`, and use a TLS client (FreeRDP `/sec:tls`), or use port-forward.
 - **A drain or a new image:** the pod gets SIGTERM. The session's programs get 10 seconds to save, then open sessions
   end. It starts again on worker-4.
 
@@ -334,6 +339,9 @@ ubuntu-desktop`, `kubectl delete pv <name>`, then remove the folder under `/var/
 
 - `tests/test_ubuntu_desktop.py` checks the rendered chart (placement, retention, security context, allow-list, the
   owner's numbers) and the workflows.
+- `tests/test_rdp_access.py` checks the RDP off switch end to end with a stand-in kubectl: adding and removing an
+  address, revoking one that was allowed, missing configuration, the admin fallback, a failed or unapplied revocation,
+  and the next infrastructure apply's render matching what the fast update wrote.
 - `minikube-infrastructure/tests/ubuntu-desktop.tftest.hcl` checks the Terraform values, and that the allow-list stays
   sensitive.
 - `deploy/minikube/ubuntu-desktop/tests/image-test.sh` runs in CI on every image change, with a real RDP client: the

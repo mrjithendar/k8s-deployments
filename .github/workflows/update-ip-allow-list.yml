@@ -3,7 +3,8 @@ name: Update IP allow-list
 # Puts the current address lists on the cluster in about a minute, without Terraform or a full Create Contabo k3s run.
 # The simple way: edit contabo-k3s/ip-allow-list.json and merge it to master; this then runs by itself.
 #   "admin"   who may reach /postgres and /redis (and the Kubernetes API, see below)
-#   "rdp"     who may reach the desktop at rdp.<domain>:3389; empty, the IPv4 entries of "admin"
+#   "rdp"     who may reach the desktop at rdp.<domain>:3389; empty, the secret, then the IPv4 entries of "admin"
+#             (a fallback, never a revocation); "disabled" revokes direct RDP (the one explicit off switch)
 #   {"admin": ["203.0.113.4/32", "198.51.100.7/32"], "rdp": []}   (a bare address is one host: /32, or /128 for IPv6)
 # The file is public, like the rest of this repository, and so are the addresses in it, also after they are removed.
 # A list left empty in the file comes from the secrets of environment contabo-k3s instead (start this by hand then):
@@ -15,7 +16,19 @@ name: Update IP allow-list
 # The next Create Contabo k3s run writes the same values, from the same file and secrets. Two things still need that run:
 #   - the Kubernetes API's firewall on the control-plane node (ufw, its cluster stage), so kubectl from a new address
 #     waits for it;
-#   - turning direct RDP on or off (the desktop's Gateway, route and Service come and go with its infrastructure stage).
+#   - adding or removing the desktop's listener on 3389 (its Gateway, route and Service come and go with its
+#     infrastructure stage).
+#
+# RDP (contabo-k3s/rdp-access.sh apply, after allow-list.py rdp-access has said where the list comes from):
+#   a list (file, secret or the admin fallback)  written to ubuntu-desktop-rdp-allowlist, read back       result applied
+#                                                 (needs-apply, a warning, when the gateway has no listener yet)
+#   "rdp": "disabled"                              the policy denies every client on 3389, read back      result revoked
+#                                                 (off when the gateway has no listener or policy at all)
+#   nothing at all (missing configuration)        the run FAILS and changes nothing: not a revocation    result unchanged
+#   the policy cannot be read, written or read back as written                                              result failed
+# The result is the step output rdp-result and a line in the job summary. Only "applied", "revoked", "off" and
+# "needs-apply" end green, so a green run is a policy that holds the decision.
+# Rollback: revert the change to contabo-k3s/ip-allow-list.json on master (this runs again and puts the list back).
 #
 # This repository is public, and so are its run logs: the addresses are masked and never printed.
 on:
@@ -62,15 +75,17 @@ jobs:
           set -euo pipefail
           # contabo-k3s/ip-allow-list.json first: a list with entries there replaces its secret.
           ADMIN_CIDRS="$(python3 -I contabo-k3s/allow-list.py file admin "$ADMIN_CIDRS")"
-          RDP_ALLOWED_CIDRS="$(python3 -I contabo-k3s/allow-list.py file rdp "$RDP_ALLOWED_CIDRS")"
           admin="$(python3 -I contabo-k3s/allow-list.py admin "$ADMIN_CIDRS")"
-          rdp="$(python3 -I contabo-k3s/allow-list.py rdp "$RDP_ALLOWED_CIDRS" "$admin")"
+          # RDP: the file's "rdp" ("disabled", or entries), else the secret, else the admin list; and which it was.
+          access="$(python3 -I contabo-k3s/allow-list.py rdp-access "$RDP_ALLOWED_CIDRS" "$admin")"
+          rdp="$(jq -c .cidrs <<<"$access")"
+          rdp_mode="$(jq -r .mode <<<"$access")"
           while IFS= read -r entry; do echo "::add-mask::$entry"; done < <(jq -r '.[] | ., sub("/.*"; "")' <<<"$admin")
           while IFS= read -r entry; do echo "::add-mask::$entry"; done < <(jq -r '.[] | ., sub("/.*"; "")' <<<"$rdp")
           [[ "$(jq length <<<"$admin")" -gt 0 ]] \
             || { echo "::error::No admin addresses: put at least one in contabo-k3s/ip-allow-list.json (\"admin\") or secret ADMIN_CIDRS; /postgres and /redis need one"; exit 1; }
-          printf 'ADMIN_LIST=%s\nRDP_LIST=%s\n' "$admin" "$rdp" >> "$GITHUB_ENV"
-          echo "Admin: $(jq length <<<"$admin") entries. RDP: $(jq length <<<"$rdp") entries."
+          printf 'ADMIN_LIST=%s\nRDP_LIST=%s\nRDP_MODE=%s\n' "$admin" "$rdp" "$rdp_mode" >> "$GITHUB_ENV"
+          echo "Admin: $(jq length <<<"$admin") entries. RDP: $(jq length <<<"$rdp") entries ($rdp_mode)."
 
       - uses: ./.github/actions/contabo-k3s-setup
         with:
@@ -84,6 +99,7 @@ jobs:
       # Each policy is read, its notRemoteIpBlocks replaced, and written back (kubectl replace: the object's
       # resourceVersion makes a concurrent change fail instead of being overwritten). Only the names below are touched.
       - name: Update the gateway's allow-lists
+        id: update
         run: |
           set -euo pipefail
           # Returns 1 when the policy is not on the cluster (the UI ones exist only without Cloudflare Access); any
@@ -103,11 +119,9 @@ jobs:
           for name in postgres-tcp-allowlist postgres-ui-allowlist redis-tcp-allowlist redis-ui-allowlist; do
             update "$name" "$ADMIN_LIST" || true
           done
-          if [[ "$(jq length <<<"$RDP_LIST")" -eq 0 ]]; then
-            echo "::warning::The RDP list is empty, so ubuntu-desktop-rdp-allowlist was left as it is. Create Contabo k3s (infrastructure only) turns direct RDP off"
-          elif ! update ubuntu-desktop-rdp-allowlist "$RDP_LIST"; then
-            echo "::warning::Direct RDP is off on the cluster: run Create Contabo k3s, apply, scope \"infrastructure only\" once to turn it on"
-          fi
+          # ubuntu-desktop-rdp-allowlist: written, read back and checked; fails the job unless it holds the decision
+          # (step output rdp-result). Missing configuration fails here too: it is not a revocation.
+          bash contabo-k3s/rdp-access.sh apply
           echo "::notice::Done. The Kubernetes API's firewall changes only with Create Contabo k3s (its cluster stage)."
 
       # The kubeconfig and the SSH tunnel give access to the cluster.

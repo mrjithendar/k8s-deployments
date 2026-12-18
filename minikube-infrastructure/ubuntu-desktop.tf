@@ -64,7 +64,7 @@ resource "helm_release" "ubuntu_desktop" {
     node          = var.ubuntu_desktop.node
     }),
     # Its own document, so only the allow-list is hidden in plans, not the numbers above.
-    yamlencode({ rdp = { allowedCidrs = local.rdp_allowed_cidrs } }),
+    yamlencode({ rdp = { allowedCidrs = local.rdp_allowed_cidrs, disabled = var.ubuntu_desktop_rdp_disabled } }),
     yamlencode({ egress = { nodeAddresses = local.ubuntu_desktop_node_addresses } }),
   ]
 
@@ -81,6 +81,10 @@ resource "helm_release" "ubuntu_desktop" {
         && can(cidrsubnet(cidr, 0, 0)) && try(cidrsubnet(cidr, 0, 0) == cidr && tonumber(split("/", cidr)[1]) >= 16, false)
       ])
       error_message = "UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS: each entry must be an IPv4 address or network of /16 or narrower, written as its network address (a /24 must end in .0). The entries are not printed: they are sensitive."
+    }
+    precondition {
+      condition     = !var.ubuntu_desktop_rdp_disabled || length(local.rdp_allowed_cidrs) == 0
+      error_message = "ubuntu_desktop_rdp_disabled is true but the RDP allow-list has entries: direct RDP is either off or open to a list."
     }
     precondition {
       condition     = length(local.rdp_allowed_cidrs) <= 200

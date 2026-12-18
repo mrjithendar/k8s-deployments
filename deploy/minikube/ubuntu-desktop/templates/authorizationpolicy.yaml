@@ -1,8 +1,10 @@
 {{- include "ubuntu-desktop.check" . }}
-{{- if .Values.rdp.allowedCidrs }}
+{{- if or .Values.rdp.allowedCidrs .Values.rdp.disabled }}
 # The allow-list for RDP, on the gateway: a connection to 3389 from any other address (the client's own, from the
 # PROXY protocol) is closed before a byte reaches the desktop. Same shape as postgres.jithendar.com's
 # postgres-tcp-allowlist (deploy/minikube/postgres/access). IPv4 only: an IPv6 address is never in the list.
+# rdp.disabled (the explicit off switch): the rule has no "from", so it closes every connection to 3389. The policy
+# stays while the listener is gone, and matches what contabo-k3s/rdp-access.sh writes when it revokes.
 apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy
 metadata:
@@ -17,7 +19,9 @@ spec:
     - to:
         - operation:
             ports: ["3389"]
+      {{- if not .Values.rdp.disabled }}
       from:
         - source:
             notRemoteIpBlocks: {{- toYaml .Values.rdp.allowedCidrs | nindent 14 }}
+      {{- end }}
 {{- end }}

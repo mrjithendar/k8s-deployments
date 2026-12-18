@@ -100,10 +100,17 @@ variable "ubuntu_desktop" {
 }
 
 variable "ubuntu_desktop_rdp_allowed_cidrs" {
-  description = "IPv4 addresses or networks (/16 or narrower) allowed to the desktop's RDP port directly (ubuntu-desktop.tf). Personal, so never in Git: create-contabo-k3s.yml passes GitHub secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS (a JSON list), else the IPv4 entries of ADMIN_CIDRS. Empty: no direct RDP, kubectl port-forward only."
+  description = "IPv4 addresses or networks (/16 or narrower) allowed to the desktop's RDP port directly (ubuntu-desktop.tf). create-contabo-k3s.yml passes contabo-k3s/ip-allow-list.json \"rdp\", else GitHub secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS (a JSON list), else the IPv4 entries of ADMIN_CIDRS (allow-list.py rdp-access). Empty: no direct RDP, kubectl port-forward only; var.ubuntu_desktop_rdp_disabled says when that is on purpose."
   type        = list(string)
   default     = []
   sensitive   = true
+  nullable    = false
+}
+
+variable "ubuntu_desktop_rdp_disabled" {
+  description = "The explicit off switch for direct RDP (\"rdp\": \"disabled\" in contabo-k3s/ip-allow-list.json; create-contabo-k3s.yml sets it from allow-list.py rdp-access). true: no listener on 3389, and the gateway keeps a policy that denies every client there, the same one Update IP allow-list writes when it revokes. var.ubuntu_desktop_rdp_allowed_cidrs must then be empty."
+  type        = bool
+  default     = false
   nullable    = false
 }
 

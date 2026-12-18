@@ -403,7 +403,6 @@ jobs:
           set -euo pipefail
           # contabo-k3s/ip-allow-list.json first: a list with entries there replaces its secret.
           ADMIN_CIDRS="$(python3 -I contabo-k3s/allow-list.py file admin "$ADMIN_CIDRS")"
-          RDP_ALLOWED_CIDRS="$(python3 -I contabo-k3s/allow-list.py file rdp "$RDP_ALLOWED_CIDRS")"
           missing=()
           for v in TF_VAR_github_runners_app_id TF_VAR_github_runners_app_installation_id TF_VAR_github_runners_app_private_key \
                    ADMIN_CIDRS; do
@@ -415,27 +414,34 @@ jobs:
           # /postgres and /redis allow the addresses that may reach the Kubernetes API (ADMIN_CIDRS). contabo-k3s/admin-cidrs.py
           # reads the secret as a person writes it (a JSON list, commas or spaces; a bare address gets /32 or /128, which
           # Terraform's "Each entry must be a CIDR" needs) and stops here, naming the entry's position, when one is not an
-          # address. The desktop's RDP at rdp.<domain>:3389 allows secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS when set, else
-          # the IPv4 entries of ADMIN_CIDRS (contabo-k3s/allow-list.py); empty, the gateway has no RDP listener
-          # (port-forward still works). Each entry is masked: these logs are public. "Update IP allow-list"
-          # (update-ip-allow-list.yml) puts a changed list on the cluster without this job.
+          # address. The desktop's RDP at rdp.<domain>:3389 (contabo-k3s/allow-list.py rdp-access): "rdp" in
+          # contabo-k3s/ip-allow-list.json, else secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS, else the IPv4 entries of
+          # ADMIN_CIDRS (a fallback); "rdp": "disabled" is the explicit off switch (var.ubuntu_desktop_rdp_disabled: no
+          # listener, and a policy that denies every client, the one "Update IP allow-list" writes when it revokes).
+          # No list and no switch: the gateway has no RDP listener (port-forward still works), with a warning. Each
+          # entry is masked: these logs are public. "Update IP allow-list" (update-ip-allow-list.yml) puts a changed
+          # list on the cluster without this job; the step "Ubuntu desktop" checks the gateway after the apply.
           if ! cidrs="$(python3 -I contabo-k3s/admin-cidrs.py)"; then echo "$cidrs"; exit 1; fi
           while IFS= read -r entry; do echo "::add-mask::$entry"; done < <(jq -r '.[] | ., sub("/.*"; "")' <<<"$cidrs")
-          rdp="$(python3 -I contabo-k3s/allow-list.py rdp "$RDP_ALLOWED_CIDRS" "$cidrs")"
+          access="$(python3 -I contabo-k3s/allow-list.py rdp-access "$RDP_ALLOWED_CIDRS" "$cidrs")"
+          rdp="$(jq -c .cidrs <<<"$access")"
+          rdp_mode="$(jq -r .mode <<<"$access")"
           while IFS= read -r entry; do echo "::add-mask::$entry"; done < <(jq -r '.[] | ., sub("/.*"; "")' <<<"$rdp")
           {
             echo "TF_VAR_postgres_allowed_ips=$cidrs"
             echo "TF_VAR_redis_allowed_ips=$cidrs"
             echo "TF_VAR_ubuntu_desktop_rdp_allowed_cidrs=$rdp"
+            echo "TF_VAR_ubuntu_desktop_rdp_disabled=$([[ "$rdp_mode" == disabled ]] && echo true || echo false)"
+            echo "RDP_MODE=$rdp_mode"
+            echo "RDP_LIST=$rdp"
           } >> "$GITHUB_ENV"
           echo "ADMIN_CIDRS: $(jq length <<<"$cidrs") entries"
-          if [[ "$(jq length <<<"$rdp")" -eq 0 ]]; then
-            echo "::warning::No RDP allow-list (no \"rdp\" entries in contabo-k3s/ip-allow-list.json, no secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS and no IPv4 entry in the admin list): rdp.<domain>:3389 will drop every connection; use kubectl port-forward"
-          elif [[ -n "$RDP_ALLOWED_CIDRS" ]]; then
-            echo "RDP allow-list: $(jq length <<<"$rdp") entries, from its own list (the file's \"rdp\" or the secret)"
-          else
-            echo "RDP allow-list: $(jq length <<<"$rdp") entries, from the admin list (no RDP list is set)"
-          fi
+          case "$rdp_mode" in
+            disabled) echo "::notice::Direct RDP is turned off (\"rdp\": \"disabled\" in contabo-k3s/ip-allow-list.json): this apply removes the listener on 3389 and keeps a policy that denies every client" ;;
+            none) echo "::warning::No RDP allow-list (no \"rdp\" entries in contabo-k3s/ip-allow-list.json, no secret UBUNTU_DESKTOP_RDP_ALLOWED_CIDRS and no IPv4 entry in the admin list): rdp.<domain>:3389 will drop every connection; use kubectl port-forward. This is missing configuration; \"rdp\": \"disabled\" turns direct RDP off on purpose" ;;
+            admin) echo "RDP allow-list: $(jq length <<<"$rdp") entries, from the admin list (a fallback: no RDP list is set)" ;;
+            *) echo "RDP allow-list: $(jq length <<<"$rdp") entries, from its own list ($rdp_mode)" ;;
+          esac
 
       - uses: ./.github/actions/contabo-k3s-setup
         with:
@@ -743,6 +749,9 @@ jobs:
           bash deploy/minikube/ubuntu-desktop/desktop-ctl.sh verify 2>&1 | sed -u -E "$REDACT"
           [[ "$TF_VAR_ubuntu_desktop_rdp_allowed_cidrs" != "[]" ]] \
             || echo "::warning::The desktop answers RDP inside the cluster only: with no allow-list, rdp.<domain>:3389 drops every connection"
+          # The gateway holds what this apply rendered: with "rdp": "disabled", no listener on 3389 and a policy that
+          # denies every client (fails otherwise); with a list, that list (contabo-k3s/rdp-access.sh, read only).
+          bash contabo-k3s/rdp-access.sh check
 
       # The plan, the kubeconfig and the SSH tunnel hold credentials or access.
       - name: remove plan, kubeconfig, tunnel and key

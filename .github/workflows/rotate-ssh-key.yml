@@ -89,6 +89,14 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-secrets: write
+          permission-environments: write
+
+      # Environment secrets need the Environments permission too, so try the save path first.
+      - name: Check the token can reach the contabo-k3s secrets
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: gh api "repos/$REPO/environments/contabo-k3s/secrets/public-key" --silent
 
       - name: rotate-ssh-key.sh
         env:

@@ -133,6 +133,9 @@ def test_the_desktop_installs_through_the_cache_with_the_internet_as_fallback():
     assert 'extra-index-url = https://pypi.org/simple/' in script
     # APT's mirror list: the cache, then the archive itself.
     assert '"$TOOL_CACHE_URL/apt/$m" "http://$m"' in script and 'mirror+file:/etc/apt/mirrors/tool-cache-' in script
+    # A cache that does not answer leaves APT on Ubuntu's mirrors (APT retries a failing mirror for every file).
+    apt = script.split('tc_apt() {', 1)[1].split('\n}\n', 1)[0]
+    assert apt.index('tc_healthy ||') < apt.index('mirror+file:')
     assert 'npm_config_registry="$TOOL_CACHE_URL/npm/"' in script and '/healthz' in script
     assert 'direct {\\n    exclude = %s\\n  }' in script
     for registry in ('docker.io', 'ghcr.io', 'quay.io', 'gcr.io', 'registry.k8s.io'):

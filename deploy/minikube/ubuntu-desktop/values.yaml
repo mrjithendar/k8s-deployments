@@ -7,7 +7,7 @@
 image:
   repository: ghcr.io/mrjithendar/ubuntu-desktop
   tag: noble-55ce31f43f03
-  digest: ""
+  digest: "sha256:e7c9aa778fcf44207a7f572ddb921a4809796bfe5a571778eb1c141c383a9e39"
 
 # The node it runs on: the GUI label (worker-4: node_labels in contabo-k3s/terraform/nodes.auto.tfvars) and that node's
 # name, which Terraform sets (var.ubuntu_desktop.node). Both must match, so the pod never runs anywhere else; its

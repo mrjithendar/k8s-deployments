@@ -32,6 +32,11 @@
 {{- fail (printf "rdp.allowedCidrs: %s is not an IPv4 network of /16 or narrower" .) }}
 {{- end }}
 {{- end }}
+{{- range (.Values.egress.nodeAddresses | default list) }}
+{{- if not (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}/32$" (toString .)) }}
+{{- fail (printf "egress.nodeAddresses: %v is not one IPv4 address written as a /32" .) }}
+{{- end }}
+{{- end }}
 {{- end }}
 
 {{- define "ubuntu-desktop.labels" -}}

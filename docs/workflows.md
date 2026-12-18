@@ -34,7 +34,7 @@ its status can be read while an apply runs.
 
 | Workflow | File | When |
 |---|---|---|
-| Disk cleanup | `disk-cleanup.yml` | Every day at 06:00 IST. |
+| Disk cleanup | `disk-cleanup.yml` | Every day at 06:00 IST; skips that day while a workflow of the shared queue runs or waits. |
 | Lab browser proxy | `lab-us-proxy.yml` | The check every 30 minutes; plan, apply, destroy and diagnose by hand. |
 
 Each has its own queue. In the shared queue above, a scheduled run arriving every 30 minutes would replace a waiting

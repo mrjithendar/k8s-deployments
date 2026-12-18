@@ -41,4 +41,4 @@ spec:
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
-            except: {{- toYaml .Values.egress.deniedCidrs | nindent 14 }}
+            except: {{- toYaml (concat .Values.egress.deniedCidrs (.Values.egress.nodeAddresses | default list)) | nindent 14 }}

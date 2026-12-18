@@ -15,6 +15,17 @@ mock_provider "kubernetes" {
       }
     }
   }
+  # Two nodes with a public address (k3s --node-external-ip), one twice over, and an IPv6 one that is left out.
+  override_data {
+    target = data.kubernetes_nodes.ubuntu_desktop
+    values = {
+      nodes = [
+        { status = [{ addresses = [{ type = "InternalIP", address = "10.0.0.14" }, { type = "ExternalIP", address = "203.0.113.9" }] }] },
+        { status = [{ addresses = [{ type = "InternalIP", address = "10.0.0.11" }, { type = "ExternalIP", address = "203.0.113.4" }, { type = "ExternalIP", address = "2001:db8::4" }] }] },
+        { status = [{ addresses = [{ type = "ExternalIP", address = "203.0.113.9" }] }] },
+      ]
+    }
+  }
 }
 mock_provider "random" {}
 mock_provider "time" {}
@@ -87,6 +98,11 @@ run "ubuntu_desktop_with_the_owners_numbers" {
   assert {
     condition     = issensitive(helm_release.ubuntu_desktop[0].values[2]) && !issensitive(helm_release.ubuntu_desktop[0].values[1])
     error_message = "Only the allow-list is hidden in plans; the owner's numbers stay readable."
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.ubuntu_desktop[0].values[3]) == { egress = { nodeAddresses = ["203.0.113.4/32", "203.0.113.9/32"] } }
+    error_message = "The desktop gets every node's public IPv4 address once, as a /32, to deny it outbound."
   }
 
   assert {

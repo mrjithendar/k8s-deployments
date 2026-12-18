@@ -37,7 +37,7 @@ def test_cleans_only_the_contabo_cluster():
 
 def test_applies_from_master_through_environment_contabo_k3s_one_run_at_a_time():
     assert JOB['environment'] == 'contabo-k3s' and JOB['if'] == "github.ref == 'refs/heads/master'"
-    assert WORKFLOW['permissions'] == {'contents': 'read'}
+    assert WORKFLOW['permissions'] == {'contents': 'read', 'actions': 'read'}
     assert WORKFLOW['concurrency']['cancel-in-progress'] is False
     run = JOB['steps'][step('./disk-cleanup.sh')]['run']
     assert 'args=(--yes --only "$ONLY")' in run
@@ -67,3 +67,20 @@ def test_credentials_and_the_tunnel_are_removed_whatever_happened():
     access = next(s for s in JOB['steps'] if s.get('uses') == './.github/actions/contabo-k3s-kubeconfig')
     assert 'with' not in access
     assert 'echo "SSH_KEY=$HOME/.ssh/k3s" >> "$GITHUB_ENV"' in JOB['steps'][step('$GITHUB_ENV')]['run']
+
+
+def test_skips_while_a_cluster_change_runs_or_waits():
+    # test_workflows.py's SHARED_QUEUE: the workflows of the terraform-contabo-k3s queue.
+    shared = {'create-contabo-k3s.yml', 'contabo-worker-desktop.yml', 'contabo-k3s-ci-access.yml', 'lab-secrets.yml',
+              'update-ip-allow-list.yml'}
+    gate = JOB['steps'][0]
+    assert gate['id'] == 'busy' and set(gate['env']['SHARED_QUEUE'].split()) == shared
+    for status in ('in_progress', 'queued', 'waiting'):
+        assert status in gate['run']
+    assert "echo 'skip=true' >> \"$GITHUB_OUTPUT\"" in gate['run']
+    # Nothing reaches the cluster after a skip; the summary and the clean-up of credentials still run.
+    for s in JOB['steps'][1:]:
+        if s.get('name') in ('Summary', 'Remove credentials and the tunnel'):
+            assert s['if'] == 'always()'
+        else:
+            assert s['if'] == "steps.busy.outputs.skip != 'true'", s

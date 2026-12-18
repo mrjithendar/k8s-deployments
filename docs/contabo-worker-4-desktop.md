@@ -125,9 +125,11 @@ another address (a phone's mobile data) the connection is closed at once. If a b
 delete the RDP Gateway at once (`kubectl -n istio-ingress delete gateway ubuntu-desktop-rdp`; port-forward keeps
 working).
 
-The gateway's NodePorts (31080, 31443 and 31390) also answer on the workers' public addresses, which ufw does not
-filter, and a client there could send its own PROXY header with an address of its choosing. That is true of the 443
-TCP hosts' allow-lists too; limiting the NodePorts to the private network closes it for all of them.
+The gateway's NodePorts (31080, 31443 and 31390) answer on the nodes' private addresses only: k3s runs kube-proxy
+with `nodeport-addresses=primary` (`contabo-k3s/terraform/inventory.tf`), so they are not open on the public addresses,
+where ufw could not filter them and a client could send its own PROXY header with an address of its choosing. The
+change takes effect at the next Create Contabo k3s run. To check it, from outside the cluster, a connection to a
+worker's public address on 31390 must fail, while `rdp.jithendar.com:3389` still works from an allowed address.
 
 ## Persistence
 

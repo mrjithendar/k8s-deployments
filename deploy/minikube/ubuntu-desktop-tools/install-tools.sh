@@ -1,0 +1,322 @@
+#!/usr/bin/env bash
+# Installs the tools in tools.conf on the worker-4 desktop (docs/contabo-worker-4-desktop.md, Tools), as root inside
+# the pod, with no image build. "Ubuntu Desktop - Management" (action install-tools, desktop-ctl.sh) copies this
+# directory to /var/lib/desktop/tools on the desktop's volume and runs it; the chart's start hook
+# (templates/statefulset.yaml, tools.reinstallAtStart) runs the copy there again at every pod start, because a new pod
+# starts from the image and everything outside the volume is gone.
+#
+#   install-tools.sh             install or update: refreshes the package lists, resolves "latest", downloads what is
+#                                new, and fails if any tool could not be installed
+#   install-tools.sh --at-start  the start hook: reinstalls what was installed last time from the cache on the volume
+#                                (packages, the Chrome key, the AWS zip, the release files), going to the internet only
+#                                for what is not cached; never fails the pod
+#   install-tools.sh --status    what is installed and cached, changes nothing
+#
+# Every download is checked before it is used, and checked again when it is reused from the cache:
+#   Ubuntu packages, Chrome  APT's own signature checks (Chrome: Google's key, its fingerprint checked here)
+#   AWS CLI                  the zip's PGP signature, with AWS's key (aws-cli.asc) and its fingerprint
+#   GitHub releases          the SHA-256 the release publishes (checksums file), recorded when first installed
+# Extra Ubuntu packages from the workflow's extra_packages input are in extra-packages.txt next to this script.
+# The parts below run through part(), which shellcheck cannot follow.
+# shellcheck disable=SC2317
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+umask 022
+
+mode=install
+case "${1:-}" in
+  '') ;;
+  --at-start) mode=at-start ;;
+  --status) mode=status ;;
+  *) sed -n '2,20p' "$0" >&2; exit 2 ;;
+esac
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+dir="${TOOLS_DIR:-$here}"
+user="${DESKTOP_USER:-desktop}"
+home="/home/$user"
+cache="$dir/cache"
+apt_dir="$dir/apt"
+bin=/usr/local/bin
+GOOGLE_KEY_FINGERPRINT=EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796
+AWS_KEY_FINGERPRINT=FB5DB77FD5C118B80511ADA8A6310ACC4672475C
+PACKAGE_NAME='^[a-z0-9][a-z0-9+.-]{0,62}$'
+
+log() { echo "$*"; }
+[[ "$(id -u)" == 0 ]] || { echo "Run as root (in the pod)." >&2; exit 1; }
+# shellcheck source=tools.conf
+source "$here/tools.conf"
+
+extra_packages() {
+  [[ -s "$dir/extra-packages.txt" ]] || return 0
+  local p
+  while read -r p; do
+    [[ -z "$p" ]] && continue
+    if [[ "$p" =~ $PACKAGE_NAME ]]; then echo "$p"; else echo "Skipped extra package name: $p" >&2; fi
+  done < "$dir/extra-packages.txt"
+}
+
+# ---- status ---------------------------------------------------------------------------------------------------------
+version_of() { # name, command...
+  local name="$1" v; shift
+  if command -v "$1" >/dev/null 2>&1; then
+    v="$("$@" 2>&1 | awk '!f && match($0, /v?[0-9]+\.[0-9]+(\.[0-9]+)?/) {print substr($0, RSTART, RLENGTH); f = 1}' || true)"
+    printf '%-12s %s\n' "$name" "${v:-installed}"
+  else
+    printf '%-12s %s\n' "$name" "not installed"
+  fi
+}
+status() {
+  version_of chrome google-chrome-stable --version
+  version_of aws aws --version
+  version_of k9s k9s version --short
+  version_of stern stern --version
+  version_of eksctl eksctl version
+  version_of argocd argocd version --client --short
+  version_of istioctl istioctl version --remote=false
+  version_of psql psql --version
+  version_of rg rg --version
+  local missing=() extra p
+  mapfile -t extra < <(extra_packages)
+  for p in "${UBUNTU_PACKAGES[@]}" "${extra[@]}"; do
+    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p")
+  done
+  echo "Ubuntu packages: $(( ${#UBUNTU_PACKAGES[@]} + ${#extra[@]} - ${#missing[@]} )) installed${missing[*]:+, missing: ${missing[*]}}"
+  [[ ${#extra[@]} == 0 ]] || echo "Extra packages (workflow input): ${extra[*]}"
+  [[ ! -d "$cache" ]] || echo "Cache on the volume: $(du -sh "$dir" 2>/dev/null | cut -f1)"
+  [[ ! -s "$dir/last-run" ]] || echo "Last run: $(cat "$dir/last-run")"
+  return 0
+}
+if [[ "$mode" == status ]]; then status; exit 0; fi
+
+# One run at a time (the workflow and a pod start can meet).
+install -d -m 0700 "$cache"
+exec 9>"$dir/.lock"
+flock 9
+
+# ---- APT: package lists and downloaded packages live on the volume ---------------------------------------------------
+apt_setup() {
+  # APT downloads as the _apt user, which has to get through this directory to apt/ (it cannot list it).
+  chmod 0711 "$dir"
+  install -d -m 0755 "$apt_dir" "$apt_dir/lists" "$apt_dir/archives"
+  install -d -m 0700 -o _apt -g root "$apt_dir/lists/partial" "$apt_dir/archives/partial"
+  cat > /etc/apt/apt.conf.d/90desktop-tools <<CONF
+// install-tools.sh: lists and packages on the desktop's volume, so a pod start reinstalls without downloading.
+Dir::State::Lists "$apt_dir/lists/";
+Dir::Cache::Archives "$apt_dir/archives/";
+APT::Keep-Downloaded-Packages "true";
+Binary::apt-get::APT::Keep-Downloaded-Packages "true";
+CONF
+}
+apt_update() {
+  local out=0
+  apt-get update -q > "$dir/apt-update.log" 2>&1 || out=$?
+  grep -E '^(E|W):' "$dir/apt-update.log" || true
+  return "$out"
+}
+apt_install() {
+  local out=0
+  apt-get install -y -q --no-install-recommends "$@" > "$dir/apt.log" 2>&1 || out=$?
+  grep -E '^(E|W):' "$dir/apt.log" || true
+  echo "  $(grep -c '^Setting up' "$dir/apt.log" || true) packages set up"
+  return "$out"
+}
+have_lists() { compgen -G "$apt_dir/lists/*_Packages*" >/dev/null; }
+# At a start the cached lists are used as they are (the same versions as last time); only when that fails, or for the
+# workflow, are they refreshed.
+packages() {
+  local list=("${UBUNTU_PACKAGES[@]}")
+  mapfile -t -O "${#list[@]}" list < <(extra_packages)
+  if [[ "$mode" == install ]] || ! have_lists; then apt_update; fi
+  if ! apt_install "${list[@]}"; then
+    [[ "$mode" == at-start ]] || { tail -n 20 "$dir/apt.log" >&2; return 1; }
+    log "Cached package lists are out of date; refreshing them."
+    apt_update
+    apt_install "${list[@]}" || { tail -n 20 "$dir/apt.log" >&2; return 1; }
+  fi
+  # Ubuntu names these batcat and fdfind; the usual names too.
+  [[ ! -x /usr/bin/batcat ]] || ln -sf /usr/bin/batcat "$bin/bat"
+  [[ ! -x /usr/bin/fdfind ]] || ln -sf /usr/bin/fdfind "$bin/fd"
+  [[ "$mode" != install ]] || apt-get autoclean -q >/dev/null
+  log "Ubuntu packages: ${#list[@]} installed."
+}
+
+# ---- Google Chrome ----------------------------------------------------------------------------------------------------
+fingerprints() { gpg --batch --show-keys --with-colons "$1" 2>/dev/null | awk -F: '$1 == "pub" {p = 1; next} $1 == "fpr" && p {print $10; p = 0}'; }
+# Google's key file may hold more than one key: only the one with the published fingerprint is kept and trusted, and
+# only for Google's repository (signed-by).
+chrome_key() {
+  local keyring="$cache/google-chrome.gpg" tmp
+  if [[ "$mode" == at-start && -s "$keyring" ]] && [[ "$(fingerprints "$keyring")" == "$GOOGLE_KEY_FINGERPRINT" ]]; then
+    return 0
+  fi
+  tmp="$(mktemp -d)"
+  curl -fsSL --retry 3 https://dl.google.com/linux/linux_signing_key.pub -o "$tmp/key.asc"
+  GNUPGHOME="$tmp" gpg -q --batch --import "$tmp/key.asc" 2>/dev/null
+  GNUPGHOME="$tmp" gpg -q --batch --export "$GOOGLE_KEY_FINGERPRINT" > "$tmp/key.gpg"
+  if [[ "$(fingerprints "$tmp/key.gpg")" != "$GOOGLE_KEY_FINGERPRINT" ]]; then
+    echo "Google's key does not have fingerprint $GOOGLE_KEY_FINGERPRINT." >&2
+    rm -rf "${tmp:?}"
+    return 1
+  fi
+  install -m 0644 "$tmp/key.gpg" "$keyring"
+  rm -rf "${tmp:?}"
+}
+chrome() {
+  [[ "$CHROME" == true ]] || return 0
+  chrome_key
+  install -d -m 0755 /etc/apt/keyrings
+  install -m 0644 "$cache/google-chrome.gpg" /etc/apt/keyrings/google-chrome.gpg
+  # Chrome's package adds a repository and a key of its own unless told not to; this one stays the only entry.
+  printf 'repo_add_once="false"\nrepo_reenable_on_distupgrade="false"\n' > /etc/default/google-chrome
+  rm -f /etc/apt/sources.list.d/google-chrome.list /etc/apt/sources.list.d/google-chrome.sources
+  echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main' \
+    > /etc/apt/sources.list.d/desktop-tools-google-chrome.list
+  if [[ "$mode" == install ]] || ! compgen -G "$apt_dir/lists/dl.google.com_*_Packages*" >/dev/null; then apt_update; fi
+  if ! apt_install google-chrome-stable; then
+    apt_update
+    apt_install google-chrome-stable || { tail -n 20 "$dir/apt.log" >&2; return 1; }
+  fi
+  rm -f /etc/apt/sources.list.d/google-chrome.list /etc/apt/sources.list.d/google-chrome.sources
+  find /etc/apt/trusted.gpg.d -maxdepth 1 -name 'google-chrome*' -delete 2>/dev/null || true
+  # Chrome's sandbox needs user namespaces, which the pod's RuntimeDefault seccomp profile refuses to an unprivileged
+  # pod: then Chrome only starts with --no-sandbox (it shows a warning bar). The launcher checks each time, so a pod
+  # that allows them gets the sandbox back by itself.
+  cat > "$bin/google-chrome" <<'LAUNCHER'
+#!/bin/sh
+# Google Chrome on the worker-4 desktop (install-tools.sh): its own sandbox when the pod allows user namespaces.
+if unshare --user true 2>/dev/null; then
+  exec /usr/bin/google-chrome-stable "$@"
+fi
+exec /usr/bin/google-chrome-stable --no-sandbox "$@"
+LAUNCHER
+  chmod 0755 "$bin/google-chrome"
+  install -d -m 0755 /usr/local/share/applications
+  sed -E 's#/usr/bin/google-chrome-stable#/usr/local/bin/google-chrome#g' /usr/share/applications/google-chrome.desktop \
+    > /usr/local/share/applications/google-chrome.desktop
+  # The desktop shortcut once per home, like the image's own (a shortcut the user deletes stays deleted).
+  local marker="$home/.config/ubuntu-desktop/tools-chrome-shortcut"
+  if [[ -d "$home/Desktop" && ! -e "$marker" ]]; then
+    [[ -e "$home/Desktop/google-chrome.desktop" ]] \
+      || install -m 0750 -o "$user" -g "$user" /usr/local/share/applications/google-chrome.desktop "$home/Desktop/"
+    install -d -m 0750 -o "$user" -g "$user" "$home/.config/ubuntu-desktop"
+    install -m 0640 -o "$user" -g "$user" /dev/null "$marker"
+  fi
+  log "Chrome: $(google-chrome-stable --version 2>/dev/null)"
+}
+
+# ---- AWS CLI v2 -------------------------------------------------------------------------------------------------------
+aws_verify() { # zip sig
+  local g out
+  [[ -s "$1" && -s "$2" ]] || return 1
+  g="$(mktemp -d)"
+  GNUPGHOME="$g" gpg -q --batch --import "$here/aws-cli.asc" 2>/dev/null
+  out="$(GNUPGHOME="$g" gpg --batch --status-fd 1 --verify "$2" "$1" 2>/dev/null || true)"
+  rm -rf "${g:?}"
+  grep -qE "^\[GNUPG:\] VALIDSIG .* $AWS_KEY_FINGERPRINT\$" <<<"$out"
+}
+aws_cli() {
+  [[ "$AWS_CLI" == true ]] || return 0
+  [[ "$(fingerprints "$here/aws-cli.asc")" == "$AWS_KEY_FINGERPRINT" ]] || { echo "aws-cli.asc is not AWS's key." >&2; return 1; }
+  local zip="$cache/awscliv2.zip" tmp
+  if [[ "$mode" == install ]] || ! aws_verify "$zip" "$zip.sig"; then
+    curl -fsSL --retry 3 https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o "$zip.new"
+    curl -fsSL --retry 3 https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip.sig -o "$zip.sig.new"
+    if ! aws_verify "$zip.new" "$zip.sig.new"; then
+      rm -f "$cache/awscliv2.zip.new" "$cache/awscliv2.zip.sig.new"
+      echo "AWS CLI: the download does not carry AWS's signature." >&2
+      return 1
+    fi
+    mv "$zip.new" "$zip"; mv "$zip.sig.new" "$zip.sig"
+  else
+    log "AWS CLI: from the cache"
+  fi
+  tmp="$(mktemp -d)"
+  unzip -q "$zip" -d "$tmp"
+  "$tmp/aws/install" --bin-dir "$bin" --install-dir /usr/local/aws-cli --update >/dev/null
+  rm -rf "${tmp:?}"
+  log "AWS CLI: $(aws --version 2>&1)"
+}
+
+# ---- GitHub releases --------------------------------------------------------------------------------------------------
+# cache/<tool>/installed holds "tag file sha256" of what was last installed: a start reinstalls exactly that file,
+# checked against that SHA-256. The workflow resolves the version again and downloads only when it changed.
+latest_tag() { curl -fsSLo /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest" | sed -E 's#.*/tag/##'; }
+release_tool() { # tool repo version file-template checksums-template binary
+  local tool="$1" repo="$2" version="$3" file_tpl="$4" sums_tpl="$5" binary="$6"
+  [[ "$version" != none ]] || return 0
+  local d="$cache/$tool" record tag file sum got url sums tmp found
+  install -d -m 0700 "$d"
+  record="$(cat "$d/installed" 2>/dev/null || true)"
+  if [[ "$mode" == at-start && -n "$record" ]]; then
+    read -r tag file sum <<<"$record"
+  else
+    tag="$version"
+    [[ "$version" != latest ]] || tag="$(latest_tag "$repo")"
+    [[ "$tag" =~ ^v?[0-9]+(\.[0-9]+)+$ ]] || { echo "$tool: no release tag ($tag)." >&2; return 1; }
+    file="${file_tpl//@VERSION@/${tag#v}}"
+    if [[ "$record" == "$tag $file "* && -s "$d/$file" ]]; then
+      sum="${record##* }"
+    else
+      url="https://github.com/$repo/releases/download/$tag"
+      sums="${sums_tpl//@VERSION@/${tag#v}}"
+      sum="$(curl -fsSL --retry 3 "$url/$sums" | awk -v f="$file" '$2 == f || $2 == "*" f || $2 == "./" f {print $1; exit}')"
+      [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || { echo "$tool: $file is not listed in $sums." >&2; return 1; }
+      curl -fsSL --retry 3 "$url/$file" -o "$d/$file.new"
+      mv "$d/$file.new" "$d/$file"
+    fi
+  fi
+  got="$(sha256sum "$d/$file" 2>/dev/null | cut -d' ' -f1 || true)"
+  if [[ "$got" != "$sum" ]]; then
+    rm -f "${d:?}/${file:?}" "${d:?}/installed"
+    echo "$tool: $file does not match its SHA-256; removed (the next install-tools downloads it again)." >&2
+    return 1
+  fi
+  tmp="$(mktemp -d)"
+  case "$file" in
+    *.tar.gz) tar -xzf "$d/$file" -C "$tmp" --no-same-owner ;;
+    *) cp "$d/$file" "$tmp/$binary" ;;
+  esac
+  found="$(find "$tmp" -type f -name "$binary" | head -n 1)"
+  if [[ -z "$found" ]]; then rm -rf "${tmp:?}"; echo "$tool: no $binary in $file." >&2; return 1; fi
+  install -m 0755 "$found" "$bin/$binary"
+  rm -rf "${tmp:?}"
+  echo "$tag $file $sum" > "$d/installed"
+  # Only the installed file stays in the cache.
+  find "$d" -maxdepth 1 -type f ! -name installed ! -name "$file" -delete
+  log "$tool: $tag"
+}
+releases() {
+  local failed=0
+  release_tool k9s derailed/k9s "$K9S_VERSION" k9s_Linux_amd64.tar.gz checksums.sha256 k9s || failed=1
+  release_tool stern stern/stern "$STERN_VERSION" 'stern_@VERSION@_linux_amd64.tar.gz' checksums.txt stern || failed=1
+  release_tool eksctl eksctl-io/eksctl "$EKSCTL_VERSION" eksctl_Linux_amd64.tar.gz eksctl_checksums.txt eksctl || failed=1
+  release_tool argocd argoproj/argo-cd "$ARGOCD_VERSION" argocd-linux-amd64 cli_checksums.txt argocd || failed=1
+  release_tool istioctl istio/istio "$ISTIOCTL_VERSION" 'istioctl-@VERSION@-linux-amd64.tar.gz' \
+    'istioctl-@VERSION@-linux-amd64.tar.gz.sha256' istioctl || failed=1
+  return "$failed"
+}
+
+# ---- run every part; one failing part does not stop the others --------------------------------------------------------
+failed=()
+part() {
+  local name="$1" out
+  shift
+  set +e
+  ( set -e; "$@" )
+  out=$?
+  set -e
+  [[ "$out" == 0 ]] || { failed+=("$name"); echo "WARNING: $name: not installed (see above)." >&2; }
+}
+started=$(date +%s)
+log "Installing the desktop's tools ($mode)."
+apt_setup
+part "Ubuntu packages" packages
+part "Google Chrome" chrome
+part "AWS CLI" aws_cli
+part "GitHub release tools" releases
+summary="$mode $(date -u +%FT%TZ), $(( $(date +%s) - started ))s, ${#failed[@]} failed${failed[*]:+: ${failed[*]}}"
+echo "$summary" > "$dir/last-run"
+log "Done: $summary"
+if [[ "$mode" == install && ${#failed[@]} -gt 0 ]]; then exit 1; fi
+exit 0

@@ -13,6 +13,11 @@ name: Ubuntu Desktop - Management
 #                    ubuntu-desktop/ubuntu-desktop-password. Run once before the desktop first starts.
 #   rotate-password  a new password, saved in the Contabo secret and the Secret, then a restart so the pod takes it;
 #                    the old password stops working. Ends open sessions: needs confirm "yes"
+#   install-tools    installs or updates Google Chrome, the AWS CLI and the other tools in
+#                    deploy/minikube/ubuntu-desktop-tools/tools.conf on the running desktop, as root, with no image
+#                    build; extra_packages adds Ubuntu packages ("none" clears them). Sessions stay open. The chart's
+#                    start hook reinstalls them from the desktop's volume at every pod start.
+#   tools-status     what install-tools installed, and the last pod start's reinstall
 # A stopped desktop stays stopped across Terraform applies (the chart does not set replicas).
 # The Contabo secret's name is variable UBUNTU_DESKTOP_PASSWORD_SECRET of environment contabo-k3s (default
 # ubuntu-desktop). Nothing of the password is in Git or in a log.
@@ -32,8 +37,14 @@ on:
           - restart
           - set-password
           - rotate-password
+          - install-tools
+          - tools-status
       confirm:
         description: Type yes for stop, restart and rotate-password (they end open sessions)
+        type: string
+        default: ""
+      extra_packages:
+        description: "install-tools: more Ubuntu packages, space separated (kept for later runs; none clears them)"
         type: string
         default: ""
 
@@ -54,7 +65,8 @@ jobs:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04-arm
     environment: contabo-k3s
-    timeout-minutes: 20
+    # install-tools downloads Chrome and the rest the first time.
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -122,6 +134,7 @@ jobs:
         if: inputs.action != 'set-password' && inputs.action != 'rotate-password'
         env:
           ACTION: ${{ inputs.action }}
+          EXTRA_PACKAGES: ${{ inputs.extra_packages }}
         run: |
           set -euo pipefail
           bash deploy/minikube/ubuntu-desktop/desktop-ctl.sh "$ACTION" 2>&1 | sed -u -E "$REDACT"

@@ -46,6 +46,15 @@ claudeCode:
   install: true
   remoteControl: true
 
+# Tools installed after the image: "Ubuntu Desktop - Management", action install-tools, copies
+# deploy/minikube/ubuntu-desktop-tools to /var/lib/desktop/tools on the volume and installs Chrome, the AWS CLI and the
+# rest there (docs/contabo-worker-4-desktop.md, Tools). A new pod starts from the image, so they are gone at every pod
+# start; reinstallAtStart: the container's start hook runs that copy again (install-tools.sh --at-start), in the
+# background, from the packages it keeps on the volume, logging "Tools: ..." lines. It runs only a copy that root owns
+# and nobody else can change. false: nothing runs at a start (run install-tools after each pod start instead).
+tools:
+  reinstallAtStart: true
+
 # Optional: size of /dev/shm (a memory-backed emptyDir counted against the memory limit). Browsers want more than the
 # container default of 64Mi; unset keeps that default.
 shmSize: null

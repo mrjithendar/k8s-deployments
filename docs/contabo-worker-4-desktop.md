@@ -243,6 +243,25 @@ To stop it for a while, sign out (`claude auth logout`) or end it in its tmux se
 30 seconds. To switch it off, set `claudeCode.remoteControl: false` in the chart's values and apply; you can then run
 `claude remote-control` in a terminal yourself (start it inside `tmux` so it outlives the RDP client).
 
+## Sending Lab evidence to a draft (KAN-252)
+
+The desktop is the only Lab (moks-cms D-444). `moks-lab-evidence` (in the image, `/usr/local/bin`) sends one run done
+here to a jithendar.com draft, for the draft's exact revision (moks-cms D-452). The draft's review page then shows it
+as "For this revision", or "Stale" once the draft changes. It never edits, verifies or publishes anything.
+
+1. In the CMS, Admin -> API keys: create a key with only `lab:evidence-submit` (admins only; the CMS refuses that scope
+   beside any other). On the desktop, save it to `~/.config/moks-lab/evidence-key` and `chmod 600` it. The script
+   reads the key from that file only, never from the command line or the environment.
+2. `moks-lab-evidence ticket <draft id>` shows the draft's status and current revision.
+3. `moks-lab-evidence submit <draft id> --title "..." --command "python3 -c 'print(42)'" [--capture terminal.png --checked] [--dry-run]`
+   runs the commands you typed in an empty temporary folder (bash, 120 s each), then sends them with their output,
+   exit codes and captures. Captures: PNG or GIF of the experiment's window or terminal only, looked at first
+   (`--checked`); whole-desktop "Screenshot From ..." files are refused. The CMS refuses anything that looks like a
+   credential and stores captures only with the MOKS-Labs watermark.
+
+Only harmless, trusted experiments: the desktop holds your own logins. Clean-up: revoke the key in Admin -> API keys.
+Rollback: `LAB_EVIDENCE_INGEST=off` in the CMS refuses every submission.
+
 ## Sessions
 
 A disconnect leaves the session running, and the next login gets the same desktop back (xrdp `Policy=UB`,

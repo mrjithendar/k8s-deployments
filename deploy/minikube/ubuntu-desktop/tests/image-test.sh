@@ -142,6 +142,7 @@ echo "session display: ${display:-unknown}"
 
 check "Firefox renders a page as the user" as_user 'timeout 120 firefox --headless --screenshot /tmp/firefox.png about:blank >/dev/null 2>&1; test -s /tmp/firefox.png'
 check "VS Code answers as the user" as_user 'code --version >/dev/null'
+check "moks-lab-evidence answers as the user and refuses to run without its key" as_user 'moks-lab-evidence --help >/dev/null && ! moks-lab-evidence ticket 00000000-0000-0000-0000-000000000000 2>/dev/null'
 # Installed in the background at first start: wait for it (the installer tries three times, a minute apart).
 claude_installed() {
   for _ in $(seq 90); do

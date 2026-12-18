@@ -37,7 +37,7 @@ def test_one_cache_pod_on_the_gui_node_from_ghcr_out_of_the_mesh():
         ('Deployment', 'tool-cache'), ('NetworkPolicy', 'tool-cache'), ('NetworkPolicy', 'tool-cache-from-desktop'),
         ('PersistentVolumeClaim', 'tool-cache'), ('Service', 'tool-cache')]
     dep = by(docs, 'Deployment', 'tool-cache')['spec']
-    # No replicas: copy-data's scale to 0 survives an apply; Recreate, because the volume is ReadWriteOnce.
+    # No replicas: a scale by hand survives an apply; Recreate, because the volume is ReadWriteOnce.
     assert 'replicas' not in dep and dep['strategy'] == {'type': 'Recreate'}
     pod = dep['template']['spec']
     assert pod['nodeSelector'] == {'moks.io/gui': 'true', 'kubernetes.io/hostname': 'worker-4'}
@@ -107,21 +107,20 @@ def test_terraform_installs_it_next_to_the_desktop_on_its_node():
     assert 'R2' not in re.sub(r'#.*', '', tf)
 
 
-def test_the_workflow_keeps_the_keys_out_of_logs_and_asks_before_removing_the_old_cache():
+def test_the_workflow_keeps_the_keys_out_of_logs_and_never_touches_the_old_cache():
     wf = yaml.safe_load(WORKFLOW.read_text())
     assert wf[True]['workflow_dispatch']['inputs']['action']['options'] == [
-        'status', 'r2-secret', 'copy-data', 'verify', 'remove-old']
+        'status', 'r2-secret', 'verify']
     assert wf['concurrency'] == {'group': 'ubuntu-desktop-tool-cache', 'cancel-in-progress': False}
     steps = wf['jobs']['manage']['steps']
-    assert 'remove-old' in steps[0]['run'] and 'CONFIRM" != yes' in steps[0]['run']
     (secret,) = [s for s in steps if s.get('name') == 'R2 keys into Secret tool-cache-r2']
     assert '--from-file=LAB_TOOL_CACHE_R2_SECRET_ACCESS_KEY=<(printf' in secret['run']
     assert not re.search(r'echo[^\n]*\$LAB_TOOL_CACHE_R2_(ACCESS|SECRET)', secret['run'])
     ctl = (CHART / 'tool-cache-ctl.sh').read_text()
-    assert 'CONFIRM:-}" == yes' in ctl
-    # The old cache is only read (kubectl exec in jithendar); nothing is applied there or scheduled on worker-3.
-    assert re.search(r'kubectl -n "\$old_ns" exec "\$op" -c cache', ctl)
-    assert 'node" != worker-3' in ctl and 'kubernetes.io/hostname: "$node"' in ctl
+    # A fresh volume (the owner's choice): nothing reads, copies or deletes the old Lab cache in jithendar, and the
+    # cache must not run on worker-3.
+    assert 'jithendar' not in re.sub(r'#.*', '', ctl) and 'copy' not in wf[True]['workflow_dispatch']['inputs']['action']['options']
+    assert 'node" != worker-3' in ctl
     assert 'tool-cache-ctl.sh' in (CHART / '.helmignore').read_text()
 
 

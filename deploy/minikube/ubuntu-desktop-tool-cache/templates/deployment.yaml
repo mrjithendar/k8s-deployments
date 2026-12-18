@@ -1,8 +1,8 @@
 {{- include "tool-cache.check" . }}
 # The cache (moks-cms seo-agent/app/tool_cache.py): tools by name, version and architecture, and the package mirrors
 # (PyPI, npm, Terraform providers, apt, container registries, Homebrew), kept on its volume. One pod on the GUI node;
-# Recreate, because the volume is ReadWriteOnce. No replicas here: a scale to 0 ("Ubuntu Desktop - Tool cache",
-# copy-data) survives the next Terraform apply, and a new install starts one pod.
+# Recreate, because the volume is ReadWriteOnce. No replicas here: a new install starts one pod, and a scale by hand
+# survives the next Terraform apply.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

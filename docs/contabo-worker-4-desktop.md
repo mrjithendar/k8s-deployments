@@ -126,15 +126,14 @@ local-path volume on worker-4, with a second copy of every file in Cloudflare R2
     registry.k8s.io. The desktop has no container runtime of its own; these are for one you add.
 - **Operations:** "Ubuntu Desktop - Tool cache" (`ubuntu-desktop-tool-cache.yml`, `tool-cache-ctl.sh`): `status`,
   `r2-secret` (Secret `tool-cache-r2` from the `LAB_TOOL_CACHE_R2_*` secrets of environment `contabo-k3s`, never from
-  Git), `copy-data`, `verify` and `remove-old`. "Ubuntu Desktop - Management" `tools-status` shows the desktop's side.
+  Git; it then restarts the cache) and `verify`. "Ubuntu Desktop - Management" `tools-status` shows the desktop's side.
 
-The move, in order (owner): merge; run "Create Contabo k3s" with scope "infrastructure only" (cluster objects only,
-no node setup: worker-3 is not touched); then "Ubuntu Desktop - Tool cache" `r2-secret`, `copy-data` (reads the old
-cache's files through `kubectl exec`, so nothing on worker-3 changes) and `status`; "Ubuntu Desktop - Management"
-`install-tools` and `tools-status`; "Ubuntu Desktop - Tool cache" `verify`; a desktop `restart` (confirm `yes`) and
-`tools-status` again; check RDP and Remote Control. Only then `remove-old` (confirm `yes`) deletes the old cache in
-`jithendar`. Its released volume's folder stays on worker-3, which nothing touches. Workflow "Lab secrets" still
-writes `jithendar/lab-tool-cache-r2` when its R2 secrets are set, so it is not run for the tool cache any more.
+The cache starts on a fresh, empty volume on worker-4 and fills from the internet as tools are asked for; nothing is
+copied from the old Lab cache (the owner deleted it and its volume in `jithendar` on 2026-12-18). In order (owner):
+merge; run "Create Contabo k3s" with scope "infrastructure only" (cluster objects only, no node setup: worker-3 is not
+touched); then "Ubuntu Desktop - Tool cache" `r2-secret` and `status`; "Ubuntu Desktop - Management" `install-tools`
+and `tools-status`; "Ubuntu Desktop - Tool cache" `verify`; a desktop `restart` (confirm `yes`) and `tools-status`
+again; check RDP and Remote Control.
 
 ## Security
 

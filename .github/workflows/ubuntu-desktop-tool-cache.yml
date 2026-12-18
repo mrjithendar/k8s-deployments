@@ -4,17 +4,12 @@ name: Ubuntu Desktop - Tool cache
 # deploy/minikube/ubuntu-desktop-tool-cache, installed by Terraform (create-contabo-k3s.yml) next to the desktop. This
 # runs deploy/minikube/ubuntu-desktop-tool-cache/tool-cache-ctl.sh and the R2 Secret step. docs/contabo-worker-4-desktop.md,
 # Tool cache.
-#   status       the cache (pod, node, volume, /healthz, what it holds, R2 in its log) and what is left of the old one
-#                in namespace jithendar
+#   status       the cache (pod, node, volume, /healthz, what it holds, R2 in its log)
 #   r2-secret    Secret ubuntu-desktop/tool-cache-r2 from the LAB_TOOL_CACHE_R2_* secrets of environment contabo-k3s
 #                (the same keys as the old jithendar/lab-tool-cache-r2), then a new cache pod that takes it
-#   copy-data    copies the old cache's files (jithendar/lab-tool-cache, a local volume on worker-3) into the new volume:
-#                reads them out of the old pod with kubectl exec (nothing on worker-3 changes) and writes them through a
-#                short-lived pod on the GUI node. The cache is stopped while it runs, then started again
 #   verify       the cache Ready on the GUI node, /healthz, R2 in its log, then pip, npm, apt-get and terraform init from
 #                the desktop through the cache. Run "Ubuntu Desktop - Management" install-tools first
-#   remove-old   deletes the old cache in jithendar (Deployment, Services, PVC, NetworkPolicy, Secret). Only after verify
-#                passes; needs confirm "yes"
+# The volume starts empty and fills from the internet (no copy from the old Lab cache, which is gone).
 # Nothing of the R2 keys is in Git or in a log.
 on:
   workflow_dispatch:
@@ -26,13 +21,7 @@ on:
         options:
           - status
           - r2-secret
-          - copy-data
           - verify
-          - remove-old
-      confirm:
-        description: Type yes for remove-old (it deletes the old cache and its volume in namespace jithendar)
-        type: string
-        default: ""
 
 permissions:
   contents: read
@@ -51,8 +40,7 @@ jobs:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04-arm
     environment: contabo-k3s
-    # copy-data moves up to 10Gi through the API server.
-    timeout-minutes: 90
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -60,16 +48,6 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Confirmation
-        env:
-          ACTION: ${{ inputs.action }}
-          CONFIRM: ${{ inputs.confirm }}
-        run: |
-          if [[ "$ACTION" == remove-old && "$CONFIRM" != yes ]]; then
-            echo "::error::remove-old deletes the old cache and its volume in namespace jithendar: run it again with confirm set to yes"
-            exit 1
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -119,7 +97,6 @@ jobs:
         if: inputs.action != 'r2-secret'
         env:
           ACTION: ${{ inputs.action }}
-          CONFIRM: ${{ inputs.confirm }}
         run: |
           set -euo pipefail
           bash deploy/minikube/ubuntu-desktop-tool-cache/tool-cache-ctl.sh "$ACTION" 2>&1 | sed -u -E "$REDACT"

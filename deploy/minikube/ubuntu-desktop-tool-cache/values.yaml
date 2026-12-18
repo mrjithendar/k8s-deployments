@@ -1,0 +1,62 @@
+# Installed by minikube-infrastructure/ubuntu-desktop-tool-cache.tf next to the desktop, only where var.ubuntu_desktop
+# is set. Terraform sets node (var.ubuntu_desktop.node) and egress.nodeAddresses; the chart refuses to render without
+# the node. How to move its data, set its R2 keys and check it: docs/contabo-worker-4-desktop.md, Tool cache.
+
+# Every name below is the cache's: Deployment, Service, PersistentVolumeClaim, NetworkPolicy. Secret tool-cache-r2 is
+# made by "Ubuntu Desktop - Tool cache" (r2-secret), never by this chart.
+name: tool-cache
+
+# The retired Lab tool cache's own image (moks-cms seo-agent, Dockerfile.lab, from ghcr.io): the cache is
+# `python3 -m app.tool_cache` in it. The digest the old Deployment in jithendar ran on 2026-12-18.
+image:
+  repository: ghcr.io/mrjithendar/moks-cms-lab
+  digest: "sha256:4a932b7ce77688304d8e4afb45f26d4572c494f9e9683f9b98e5992b89f6f2df"
+
+# Only on the GUI node, as the desktop (both must match): never on any other worker. Its volume is a local-path folder
+# on that node, so if the node is down the pod stays Pending rather than moving.
+nodeSelector:
+  moks.io/gui: "true"
+# Required: the node's Kubernetes name (kubernetes.io/hostname), var.ubuntu_desktop.node.
+node: ""
+
+# The cache's own settings (moks-cms seo-agent/app/tool_cache.py and tool_mirrors.py), as in namespace jithendar.
+cache:
+  dir: /var/cache/lab-tools
+  port: 8080
+  mirrors: [pypi, npm, terraform, apt, registry, brew]
+  skipSeconds: 300
+  # Download every listed tool for amd64 and arm64 at start (in the background); files already on the volume are
+  # only checked.
+  prefetch: true
+  # Optional R2 copy: LAB_TOOL_CACHE_R2_* keys from this Secret. Missing: the cache works without the second copy.
+  r2Secret: tool-cache-r2
+
+resources:
+  requests: {cpu: 100m, memory: 128Mi}
+  limits: {cpu: 500m, memory: 1Gi}
+
+# At least the old volume's 10Gi. The cluster's local-path class keeps volumes (reclaimPolicy Retain), and the claim
+# carries helm.sh/resource-policy keep: an uninstall leaves the data.
+storage:
+  storageClass: local-path
+  size: 10Gi
+
+# Who may call the cache: the desktop's pod only (its chart's labels), on the cache's port. Nothing in jithendar or
+# outside the cluster. The cache's chart also lets the desktop's pod reach it (the desktop's own policy denies the
+# private ranges).
+desktop:
+  podLabels:
+    app.kubernetes.io/name: ubuntu-desktop
+    app.kubernetes.io/instance: ubuntu-desktop
+
+# Outbound: DNS, and HTTP and HTTPS to the internet without the private ranges: R2 (<account>.r2.cloudflarestorage.com)
+# and the sites it mirrors (PyPI, npm, the Terraform registries, ghcr.io and the other registries over HTTPS; Ubuntu's
+# archive over plain HTTP, whose files apt and the cache check by signature).
+egress:
+  ports: [80, 443]
+  deniedCidrs: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]
+  # The nodes' public addresses as /32s (minikube-infrastructure/ubuntu-desktop.tf reads them), as for the desktop.
+  nodeAddresses: []
+
+# Ignored: a hash of the chart's files (minikube-infrastructure/_variables.tf, chart_checksum).
+chartChecksum: ""

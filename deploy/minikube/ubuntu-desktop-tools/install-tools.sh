@@ -12,6 +12,18 @@
 #                                for what is not cached; never fails the pod
 #   install-tools.sh --status    what is installed and cached, changes nothing
 #
+# The desktop's tool cache (TOOL_CACHE_URL in tools.conf, KAN-255; the tool-cache Deployment next to the desktop, chart
+# deploy/minikube/ubuntu-desktop-tool-cache) is set up first, so the installs below already go through it, each with the
+# internet as the fallback when the cache does not answer:
+#   pip        /etc/pip.conf: the cache's index first, PyPI's as an extra index (pip skips an index it cannot reach)
+#   npm, npx   small launchers: the cache as the registry while its /healthz answers, npm's own registry otherwise
+#   apt        Ubuntu's archives through APT's mirror list (mirror+file): the cache first, the archive next
+#   Terraform  a launcher: `terraform init` first copies the providers it needs from the cache into a local mirror
+#              (~/.cache/tool-cache/terraform), and the registry stays the other source
+#   images     containerd (certs.d hosts.toml) and BuildKit (buildkitd.toml) list the cache as each registry's mirror;
+#              both go to the registry when the mirror fails (the desktop has no container runtime of its own)
+# The settings are outside the volume, so the start hook writes them again at every pod start.
+#
 # Every download is checked before it is used, and checked again when it is reused from the cache:
 #   Ubuntu packages, Chrome  APT's own signature checks (Chrome: Google's key, its fingerprint checked here)
 #   AWS CLI                  the zip's PGP signature, with AWS's key (aws-cli.asc) and its fingerprint
@@ -28,7 +40,7 @@ case "${1:-}" in
   '') ;;
   --at-start) mode=at-start ;;
   --status) mode=status ;;
-  *) sed -n '2,20p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,31p' "$0" >&2; exit 2 ;;
 esac
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -66,6 +78,17 @@ version_of() { # name, command...
     printf '%-12s %s\n' "$name" "not installed"
   fi
 }
+tc_status() {
+  if [[ -z "${TOOL_CACHE_URL:-}" ]]; then echo "Tool cache: off"; return 0; fi
+  local state=answers on=()
+  curl -fsS -m 3 -o /dev/null "$TOOL_CACHE_URL/healthz" 2>/dev/null || state="does not answer (installs use the internet)"
+  grep -qF "$TOOL_CACHE_URL" /etc/pip.conf 2>/dev/null && on+=(pip)
+  grep -qF "$TOOL_CACHE_URL" /usr/local/bin/npm 2>/dev/null && on+=(npm)
+  grep -qsF "$TOOL_CACHE_URL" /etc/apt/mirrors/tool-cache-archive.ubuntu.com.list && on+=(apt)
+  grep -qF "$TOOL_CACHE_URL" /usr/local/bin/terraform 2>/dev/null && on+=(terraform)
+  grep -qsF "$TOOL_CACHE_URL" /etc/buildkit/buildkitd.toml && on+=(images)
+  echo "Tool cache: $TOOL_CACHE_URL $state; set for: ${on[*]:-nothing yet (run install-tools)}"
+}
 status() {
   version_of chrome google-chrome-stable --version
   version_of aws aws --version
@@ -85,6 +108,7 @@ status() {
   [[ ${#extra[@]} == 0 ]] || echo "Extra packages (workflow input): ${extra[*]}"
   [[ ! -d "$cache" ]] || echo "Cache on the volume: $(du -sh "$dir" 2>/dev/null | cut -f1)"
   [[ ! -s "$dir/last-run" ]] || echo "Last run: $(cat "$dir/last-run")"
+  tc_status
   return 0
 }
 if [[ "$mode" == status ]]; then status; exit 0; fi
@@ -297,6 +321,242 @@ releases() {
   return "$failed"
 }
 
+# ---- the desktop's tool cache (KAN-255) ------------------------------------------------------------------------------
+tc_dir=/usr/local/libexec/tool-cache
+tc_mark='# install-tools.sh: the desktop tool cache'
+tc_registries=(docker.io ghcr.io quay.io gcr.io registry.k8s.io)
+tc_healthy() { [[ -n "${TOOL_CACHE_URL:-}" ]] && curl -fsS -m 3 -o /dev/null "$TOOL_CACHE_URL/healthz" 2>/dev/null; }
+tc_ours() { [[ ! -e "$1" ]] || grep -qF "$tc_mark" "$1"; }
+# Ubuntu's own sources, as the image has them, kept once per pod start before the first change.
+tc_sources() { ls /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list 2>/dev/null || true; }
+tc_apt() {
+  local f m host root
+  install -d -m 0755 /etc/apt/mirrors "$tc_dir/pristine"
+  for f in $(tc_sources); do
+    [[ -e "$tc_dir/pristine/${f//\//_}" ]] || cp -p "$f" "$tc_dir/pristine/${f//\//_}"
+    cp -p "$tc_dir/pristine/${f//\//_}" "$f"
+  done
+  rm -f /etc/apt/mirrors/tool-cache-*.list
+  [[ -n "${TOOL_CACHE_URL:-}" ]] || return 0
+  for m in archive.ubuntu.com/ubuntu security.ubuntu.com/ubuntu; do
+    host="${m%%/*}"; root="${m#*/}"
+    # APT tries the mirrors in this order and goes to the next one when a download fails.
+    printf '%s\n%s\n' "$TOOL_CACHE_URL/apt/$m" "http://$m" > "/etc/apt/mirrors/tool-cache-$host.list"
+    for f in $(tc_sources); do
+      sed -i -E "s#https?://$host/$root/?([[:space:]]|\$)#mirror+file:/etc/apt/mirrors/tool-cache-$host.list\\1#g" "$f"
+    done
+  done
+}
+tc_pip() {
+  tc_ours /etc/pip.conf || { log "Tool cache: /etc/pip.conf is not install-tools.sh's; pip left as it is."; return 0; }
+  if [[ -z "${TOOL_CACHE_URL:-}" ]]; then rm -f /etc/pip.conf; return 0; fi
+  local host="${TOOL_CACHE_URL#*://}"; host="${host%%[:/]*}"
+  cat > /etc/pip.conf <<CONF
+$tc_mark (pip skips an index it cannot reach, so PyPI answers when the cache does not).
+[global]
+index-url = $TOOL_CACHE_URL/pypi/simple/
+extra-index-url = https://pypi.org/simple/
+trusted-host = $host
+timeout = 10
+retries = 1
+CONF
+}
+# A launcher in place of the command in /usr/local/bin; the real one is kept in $tc_dir (or is npm's own script).
+tc_launcher() { # name real
+  local name="$1" real="$2"
+  cat > "$bin/$name.tool-cache" <<LAUNCHER
+#!/bin/sh
+$tc_mark: $name with the cache as its registry while the cache answers, the internet otherwise.
+# A registry set in the environment (npm_config_registry) is left alone.
+if [ -z "\${npm_config_registry:-}\${NPM_CONFIG_REGISTRY:-}" ] && curl -fsS -m 2 -o /dev/null "$TOOL_CACHE_URL/healthz" 2>/dev/null; then
+  npm_config_registry="$TOOL_CACHE_URL/npm/"; export npm_config_registry
+fi
+exec "$real" "\$@"
+LAUNCHER
+  chmod 0755 "$bin/$name.tool-cache"
+  mv -f "$bin/$name.tool-cache" "$bin/$name"
+}
+tc_npm() {
+  local node_modules=/usr/local/lib/node_modules/npm/bin name
+  for name in npm npx; do
+    [[ -x "$node_modules/$name-cli.js" ]] || continue
+    if [[ -z "${TOOL_CACHE_URL:-}" ]]; then
+      tc_ours "$bin/$name" && ln -sfn "../lib/node_modules/npm/bin/$name-cli.js" "$bin/$name"
+    else
+      tc_launcher "$name" "$node_modules/$name-cli.js"
+    fi
+  done
+}
+tc_terraform() {
+  local real="$tc_dir/terraform"
+  if [[ -x "$bin/terraform" ]] && ! tc_ours "$bin/terraform"; then
+    install -d -m 0755 "$tc_dir"
+    mv -f "$bin/terraform" "$real"
+  fi
+  [[ -x "$real" ]] || return 0
+  if [[ -z "${TOOL_CACHE_URL:-}" ]]; then mv -f "$real" "$bin/terraform"; return 0; fi
+  # The launcher: `terraform init` (and `terraform -chdir=DIR init`) first copies each registry provider it needs, at
+  # the version the lock file pins or the newest the constraints allow, from the cache into a local filesystem mirror,
+  # and that run's CLI config takes those providers from the mirror (Terraform checks them against the lock file as
+  # usual) and every other one from its registry. So whatever the cache cannot give (cache down, another registry, no
+  # such version) comes from the internet. A CLI config of the user's own (TF_CLI_CONFIG_FILE, ~/.terraformrc) is left
+  # alone, with no copying.
+  cat > "$bin/terraform.tool-cache" <<'LAUNCHER'
+#!/usr/bin/python3 -I
+# install-tools.sh: the desktop tool cache: terraform init copies providers from the cache first (KAN-255).
+import json, os, re, subprocess, sys, urllib.request
+URL, REAL = "@URL@", "@REAL@"
+HOSTS = ("registry.terraform.io", "registry.opentofu.org")
+args = sys.argv[1:]
+glob = [a for a in args[: next((i for i, a in enumerate(args) if not a.startswith("-")), len(args))]]
+cmd = args[len(glob)] if len(glob) < len(args) else ""
+home = os.path.expanduser("~")
+
+
+def ver(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v.split("-")[0])[:3]) + (0,) * 3
+
+
+def ok(v, constraints):
+    for c in constraints:
+        m = re.match(r"\s*(!=|>=|<=|~>|=|>|<)?\s*v?([0-9][^\s]*)\s*$", c)
+        if not m:
+            return False
+        op, want = m.group(1) or "=", m.group(2)
+        a, b = ver(v)[:3], ver(want)[:3]
+        if op == "~>":
+            n = len(re.findall(r"\d+", want.split("-")[0]))
+            top = list(b[: max(n - 1, 1)])
+            top[-1] += 1
+            if not (a >= b and a[: len(top)] < tuple(top)):
+                return False
+        elif not {"=": a == b, "!=": a != b, ">": a > b, ">=": a >= b, "<": a < b, "<=": a <= b}[op]:
+            return False
+    return True
+
+
+def get(path, timeout=30):
+    with urllib.request.urlopen(URL + path, timeout=timeout) as r:
+        return r.read()
+
+
+def config(path, mirror, addrs):
+    """The run's CLI config: the providers copied this run from the mirror, every other one from its registry."""
+    inc = json.dumps(addrs)
+    body = "provider_installation {\n"
+    if addrs:
+        body += "  filesystem_mirror {\n    path    = %s\n    include = %s\n  }\n" % (json.dumps(mirror), inc)
+        body += "  direct {\n    exclude = %s\n  }\n" % inc
+    else:
+        body += "  direct {}\n"
+    with open(path, "w") as f:
+        f.write(body + "}\n")
+
+
+def prefetch(env, mirror):
+    chdir = next((a.split("=", 1)[1] for a in glob if a.startswith("-chdir=")), ".")
+    out = subprocess.run([REAL, *glob, "providers", "-no-color"], env=env, capture_output=True, text=True, timeout=120).stdout
+    need = {}
+    for addr, cons in re.findall(r"provider\[([^\]]+)\]\s*(.*)", out):
+        need.setdefault(addr, []).extend(c for c in cons.split(",") if c.strip())
+    locked = {}
+    if "-upgrade" not in args:
+        try:
+            lock = open(os.path.join(chdir, ".terraform.lock.hcl")).read()
+            locked = dict(re.findall(r'provider\s+"([^"]+)"\s*\{\s*version\s*=\s*"([^"]+)"', lock))
+        except OSError:
+            pass
+    got = []
+    for addr, cons in need.items():
+        parts = addr.split("/")
+        if len(parts) != 3 or parts[0] not in HOSTS:
+            continue
+        host, ns, typ = parts
+        try:
+            v = locked.get(addr)
+            if not v:
+                vs = [x["version"] for x in json.loads(get(f"/terraform/{host}/{ns}/{typ}/versions", 10))["versions"]
+                      if "-" not in x["version"] and any(p.get("os") == "linux" and p.get("arch") == "amd64" for p in x.get("platforms", []))
+                      and ok(x["version"], cons)]
+                if not vs:
+                    continue
+                v = max(vs, key=ver)
+            dest = os.path.join(mirror, host, ns, typ)
+            zf = os.path.join(dest, f"terraform-provider-{typ}_{v}_linux_amd64.zip")
+            if not os.path.exists(zf):
+                os.makedirs(dest, exist_ok=True)
+                with open(zf + ".part", "wb") as f:
+                    f.write(get(f"/terraform/{host}/{ns}/{typ}/{v}/linux_amd64.zip", 300))
+                os.replace(zf + ".part", zf)
+            got.append((addr, f"{ns}/{typ} {v}"))
+        except Exception:
+            continue
+    if got:
+        print("Tool cache: providers from the desktop's tool cache: " + ", ".join(v for _, v in got), file=sys.stderr)
+    return [a for a, _ in got]
+
+
+if cmd == "init" and not os.environ.get("TF_CLI_CONFIG_FILE") and not any(
+        os.path.exists(os.path.join(home, f)) for f in (".terraformrc", "terraform.rc")):
+    base = os.path.join(home, ".cache", "tool-cache", "terraform")
+    mirror = os.path.join(base, "providers")
+    cfg = os.path.join(base, "cli.tfrc")
+    try:
+        os.makedirs(mirror, exist_ok=True)
+        config(cfg, mirror, [])
+        env = dict(os.environ, TF_CLI_CONFIG_FILE=cfg)
+        addrs = []
+        try:
+            urllib.request.urlopen(URL + "/healthz", timeout=3).close()
+            addrs = prefetch(env, mirror)
+        except Exception:
+            pass
+        config(cfg, mirror, addrs)
+        os.environ["TF_CLI_CONFIG_FILE"] = cfg
+    except OSError:
+        pass
+os.execv(REAL, [REAL, *args])
+LAUNCHER
+  sed -i -e "s#@URL@#$TOOL_CACHE_URL#" -e "s#@REAL@#$real#" "$bin/terraform.tool-cache"
+  chmod 0755 "$bin/terraform.tool-cache"
+  mv -f "$bin/terraform.tool-cache" "$bin/terraform"
+}
+tc_images() {
+  local r server f
+  for r in "${tc_registries[@]}"; do
+    f="/etc/containerd/certs.d/$r/hosts.toml"
+    tc_ours "$f" || continue
+    if [[ -z "${TOOL_CACHE_URL:-}" ]]; then rm -f "$f"; continue; fi
+    server="https://$r"; [[ "$r" != docker.io ]] || server=https://registry-1.docker.io
+    install -d -m 0755 "${f%/*}"
+    printf '%s (containerd adds ?ns=%s; the registry itself when the cache fails)\nserver = "%s"\n\n[host."%s"]\n  capabilities = ["pull", "resolve"]\n' \
+      "$tc_mark" "$r" "$server" "$TOOL_CACHE_URL" > "$f"
+  done
+  f=/etc/buildkit/buildkitd.toml
+  tc_ours "$f" || return 0
+  if [[ -z "${TOOL_CACHE_URL:-}" ]]; then rm -f "$f"; return 0; fi
+  local hostport="${TOOL_CACHE_URL#*://}"
+  install -d -m 0755 /etc/buildkit
+  {
+    echo "$tc_mark (BuildKit asks the registry itself when the mirror fails)"
+    for r in "${tc_registries[@]}"; do printf '[registry."%s"]\n  mirrors = ["%s"]\n' "$r" "$hostport"; done
+    printf '[registry."%s"]\n  http = true\n' "$hostport"
+  } > "$f"
+}
+tool_cache() {
+  tc_apt
+  tc_pip
+  tc_npm
+  tc_terraform
+  tc_images
+  if [[ -z "${TOOL_CACHE_URL:-}" ]]; then log "Tool cache: off (TOOL_CACHE_URL is empty)"; return 0; fi
+  if tc_healthy; then
+    log "Tool cache: $TOOL_CACHE_URL answers; pip, npm, apt, Terraform and image pulls go through it first"
+  else
+    log "Tool cache: $TOOL_CACHE_URL does not answer; pip, npm, apt, Terraform and image pulls use the internet until it does"
+  fi
+}
+
 # ---- run every part; one failing part does not stop the others --------------------------------------------------------
 failed=()
 part() {
@@ -311,6 +571,7 @@ part() {
 started=$(date +%s)
 log "Installing the desktop's tools ($mode)."
 apt_setup
+part "Tool cache settings" tool_cache
 part "Ubuntu packages" packages
 part "Google Chrome" chrome
 part "AWS CLI" aws_cli

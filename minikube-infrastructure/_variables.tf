@@ -8,7 +8,7 @@ locals {
   local_charts = [
     "binfmt", "cert-manager/issuers", "gatekeeper/constraints", "gatekeeper/library", "istio/edge", "istio/mesh", "k8s-mcp", "observability/jaeger",
     "observability/loki", "observability/otel-collector", "observability/prometheus", "postgres/access",
-    "redis/access", "storage/local-path-provisioner", "ubuntu-desktop",
+    "redis/access", "storage/local-path-provisioner", "ubuntu-desktop", "ubuntu-desktop-tool-cache",
   ]
   chart_checksum = { for dir in local.local_charts : dir => yamlencode({
     chartChecksum = sha1(join("\n", [

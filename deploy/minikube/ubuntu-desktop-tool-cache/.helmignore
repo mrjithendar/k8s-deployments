@@ -1,0 +1,2 @@
+# Run by .github/workflows/ubuntu-desktop-tool-cache.yml with kubectl, not part of the chart.
+tool-cache-ctl.sh

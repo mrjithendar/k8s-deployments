@@ -75,13 +75,14 @@ def test_the_workflow_runs_from_master_with_the_environments_secrets():
     assert job["environment"] == "contabo-k3s"
     assert WORKFLOW["permissions"] == {"contents": "read"}
     on = WORKFLOW.get("on", WORKFLOW.get(True))
-    assert list(on) == ["schedule", "workflow_dispatch"]
-    # The schedule has no inputs: it runs "check", never an apply or a destroy.
-    assert job["env"]["ACTION"] == "${{ inputs.action || 'check' }}"
+    # Retired with the Lab browser (moks-cms D-444): no schedule, so nothing makes the VM or the Secret again; only
+    # plan and destroy by hand.
+    assert list(on) == ["workflow_dispatch"]
+    assert on["workflow_dispatch"]["inputs"]["action"]["options"] == ["plan", "destroy"]
+    assert job["env"]["ACTION"] == "${{ inputs.action || 'plan' }}"
     steps = {s.get("name"): s for s in job["steps"]}
     assert steps["Apply"]["if"] == "env.ACTION != 'plan' && env.ACTION != 'check'"
-    assert "env.ACTION == 'check'" in steps["Repair (new VM on the same address)"]["if"]
-    assert "-replace=oci_core_instance.proxy" in steps["Repair (new VM on the same address)"]["run"]
+    assert "lab-pool-browser" not in steps["Remove the cluster's Secret (destroy)"]["run"]
 
 
 def test_the_password_never_reaches_a_command_line_or_the_log():

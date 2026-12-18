@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Send one Lab run from this desktop to a CMS draft, for the draft's exact revision (KAN-252, moks-cms D-452).
+
+The desktop on worker-4 is the only Lab (D-444). This sends what you ran here to jithendar.com, where the draft's
+review page shows it as "For this revision", or "Stale" once the draft changes. It never edits, verifies or publishes
+the draft.
+
+  moks-lab-evidence ticket DRAFT_ID
+      Show the draft's status and current revision.
+  moks-lab-evidence submit DRAFT_ID --title "Python vs Go: hello world" \
+      --command "python3 -c 'print(42)'" [--command ...] [--capture terminal.png --checked] [--dry-run]
+      Run each command here (bash, in a fresh empty folder, 120 s each), then send the commands, their output and
+      exit codes, and the captures, for the revision the draft has right now.
+
+You type the commands: nothing here comes from an AI or the CMS. Run only harmless experiments, never anything that
+prints a password, token or key, and capture the experiment's own window or terminal, not the whole desktop. The CMS
+refuses anything that looks like a credential, unchecked captures and whole-desktop "Screenshot From …" files, and
+stores captures only with the MOKS-Labs watermark.
+
+The key: an API key with only the lab:evidence-submit scope (Admin -> API keys, admins only), saved in
+~/.config/moks-lab/evidence-key, readable only by you (chmod 600). It is never taken from the command line or the
+environment, so it stays out of shell history and process lists. MOKS_LAB_CMS sets the site (default
+https://jithendar.com).
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import platform
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+KEY_FILE = Path.home() / ".config" / "moks-lab" / "evidence-key"
+COMMAND_TIMEOUT = 120
+MAX_OUTPUT = 20_000
+MAX_COMMANDS = 20
+MAX_CAPTURES = 4
+MAX_CAPTURE_BYTES = 8 * 1024 * 1024
+TOOLS = ("python3", "go", "node", "gcc", "docker", "kubectl", "terraform")
+CAPTURE_TYPES = {".png": "image/png", ".gif": "image/gif"}
+
+
+class Refused(Exception):
+    pass
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def read_key(path: Path = KEY_FILE) -> str:
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        raise Refused(f"No key at {path}. Create one in Admin -> API keys with only lab:evidence-submit and save it there (chmod 600).")
+    if st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+        raise Refused(f"{path} can be read by others. Run: chmod 600 {path}")
+    key = path.read_text(encoding="utf-8").strip()
+    if not key.startswith("jk_"):
+        raise Refused(f"{path} does not hold a jithendar.com API key.")
+    return key
+
+
+def site() -> str:
+    base = os.environ.get("MOKS_LAB_CMS", "https://jithendar.com").rstrip("/")
+    if not base.startswith("https://"):
+        raise Refused("MOKS_LAB_CMS must be an https address.")
+    return base
+
+
+def call(method: str, path: str, key: str, body: dict | None = None) -> tuple[int, dict]:
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(site() + path, data=data, method=method, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "moks-lab-evidence/1"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except ValueError:
+            return e.code, {}
+
+
+def ticket(draft_id: str, key: str) -> dict:
+    status, answer = call("GET", f"/api/v1/lab/evidence/drafts/{draft_id}", key)
+    if status != 200:
+        raise Refused(f"The CMS answered {status}: {answer.get('error', {}).get('message', 'no message')}")
+    return answer["data"]
+
+
+def tool_versions() -> dict[str, str]:
+    out: dict[str, str] = {}
+    for tool in TOOLS:
+        if not shutil.which(tool):
+            continue
+        flag = "version" if tool in ("go", "terraform") else "--version"
+        if tool == "kubectl":
+            continue  # its version talks to a cluster; not needed for a local run
+        try:
+            text = subprocess.run([tool, flag], capture_output=True, text=True, timeout=10).stdout.strip().splitlines()
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if text:
+            out[tool] = text[0][:80]
+    return out
+
+
+def run_commands(commands: list[str]) -> list[dict]:
+    items = []
+    with tempfile.TemporaryDirectory(prefix="moks-lab-run-") as work:
+        for command in commands:
+            try:
+                p = subprocess.run(["bash", "-c", command], cwd=work, capture_output=True, text=True, timeout=COMMAND_TIMEOUT, stdin=subprocess.DEVNULL)
+                output, code, timed_out = (p.stdout + p.stderr), p.returncode, False
+            except subprocess.TimeoutExpired as e:
+                output = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+                code, timed_out = None, True
+            items.append({"command": command, "output": output[-MAX_OUTPUT:], "exitCode": code if code is None or 0 <= code <= 255 else 255, "timedOut": timed_out})
+            print(f"$ {command}\n{output[-2000:]}" + ("(timed out)\n" if timed_out else f"(exit {code})\n"))
+    return items
+
+
+def captures(paths: list[str], checked: bool) -> list[dict]:
+    if paths and not checked:
+        raise Refused("Look at each capture for passwords, tokens, keys and private windows first, then add --checked.")
+    media = []
+    for raw in paths:
+        p = Path(raw)
+        kind = CAPTURE_TYPES.get(p.suffix.lower())
+        if not kind:
+            raise Refused(f"{p.name}: only PNG and GIF captures are taken.")
+        if p.name.lower().startswith(("screenshot", "screen shot")):
+            raise Refused(f"{p.name} looks like a whole-desktop screenshot. Capture the experiment's window or terminal only, and name the file after it.")
+        data = p.read_bytes()
+        if len(data) > MAX_CAPTURE_BYTES:
+            raise Refused(f"{p.name} is larger than 8 MB.")
+        media.append({"filename": p.name, "alt": f"Lab desktop capture: {p.stem.replace('-', ' ').replace('_', ' ')}", "mimeType": kind, "data": base64.b64encode(data).decode(), "checked": True})
+    return media
+
+
+def os_name() -> str:
+    try:
+        rel = platform.freedesktop_os_release()
+    except OSError:
+        return "linux"
+    return f"{rel.get('ID', 'linux')}-{rel.get('VERSION_ID', '')}".rstrip("-")[:60]
+
+
+def build(draft: dict, title: str, items: list[dict], media: list[dict], started: str, finished: str) -> dict:
+    return {
+        "draftId": draft["draftId"],
+        "revision": draft["revision"],
+        "run": {"id": str(uuid.uuid4()), "title": title, "startedAt": started, "finishedAt": finished, "os": os_name(), "arch": platform.machine() or None, "tools": tool_versions()},
+        "items": items,
+        "media": media,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="moks-lab-evidence", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="action", required=True)
+    t = sub.add_parser("ticket")
+    t.add_argument("draft_id")
+    s = sub.add_parser("submit")
+    s.add_argument("draft_id")
+    s.add_argument("--title", required=True)
+    s.add_argument("--command", action="append", required=True)
+    s.add_argument("--capture", action="append", default=[])
+    s.add_argument("--checked", action="store_true", help="you looked at every capture and it shows no secret or private window")
+    s.add_argument("--dry-run", action="store_true", help="run the commands and show what would be sent, without sending")
+    args = ap.parse_args(argv)
+    try:
+        key = read_key()
+        draft = ticket(args.draft_id, key)
+        if args.action == "ticket":
+            print(json.dumps(draft, indent=2))
+            return 0
+        if not draft.get("open"):
+            raise Refused(f"The draft is {draft.get('status')}: evidence goes only to an open draft.")
+        if not draft.get("revision"):
+            raise Refused("The draft has no body yet, so there is no revision to bind the run to.")
+        if len(args.command) > MAX_COMMANDS or len(args.capture) > MAX_CAPTURES:
+            raise Refused(f"At most {MAX_COMMANDS} commands and {MAX_CAPTURES} captures.")
+        media = captures(args.capture, args.checked)
+        started = now()
+        items = run_commands(args.command)
+        body = build(draft, args.title, items, media, started, now())
+        if args.dry_run:
+            shown = {**body, "media": [{**m, "data": f"<{len(m['data'])} base64 characters>"} for m in body["media"]]}
+            print(json.dumps(shown, indent=2))
+            return 0
+        status, answer = call("POST", "/api/v1/lab/evidence", key, body)
+        if status in (200, 201):
+            d = answer["data"]
+            print(f"Sent: evidence {d['evidenceId']} for revision {d['revision'][7:19]}" + (" (already sent before)" if d.get("replay") else "") + f". Open {site()}/admin/review/{draft['draftId']}")
+            return 0
+        err = answer.get("error", {})
+        raise Refused(f"The CMS refused it ({status}): {err.get('message', '')} {' '.join(err.get('issues', []))}".strip())
+    except Refused as e:
+        print(f"moks-lab-evidence: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

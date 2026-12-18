@@ -71,7 +71,7 @@ def test_credentials_and_the_tunnel_are_removed_whatever_happened():
 
 def test_skips_while_a_cluster_change_runs_or_waits():
     # test_workflows.py's SHARED_QUEUE: the workflows of the terraform-contabo-k3s queue.
-    shared = {'create-contabo-k3s.yml', 'contabo-worker-desktop.yml', 'contabo-k3s-ci-access.yml', 'lab-secrets.yml',
+    shared = {'create-contabo-k3s.yml', 'contabo-worker-desktop.yml', 'contabo-k3s-ci-access.yml',
               'update-ip-allow-list.yml'}
     gate = JOB['steps'][0]
     assert gate['id'] == 'busy' and set(gate['env']['SHARED_QUEUE'].split()) == shared

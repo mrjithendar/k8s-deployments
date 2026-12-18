@@ -6,8 +6,8 @@
 # chart refuses to render until it is set, so nothing runs an image that was never checked.
 image:
   repository: ghcr.io/mrjithendar/ubuntu-desktop
-  tag: noble-c3b496eb3be6
-  digest: "sha256:8f108c80ce0463d3043aa5cd61a88dd537d70d7c5db74972b76098053c30f6d7"
+  tag: noble-6e36aac9ff38
+  digest: ""
 
 # The node it runs on: the GUI label (worker-4: node_labels in contabo-k3s/terraform/nodes.auto.tfvars) and that node's
 # name, which Terraform sets (var.ubuntu_desktop.node). Both must match, so the pod never runs anywhere else; its
@@ -34,6 +34,12 @@ priorityClass:
 storage:
   storageClass: local-path
   size: 50Gi
+
+# Claude Code in the user's home. When ~/.local/bin/claude is missing, the pod's start runs Anthropic's native installer
+# as the user (image/desktop-start), in the background. It stays on the volume and updates itself; no key or token is
+# involved (the user signs in with `claude`, then /login). false: the start leaves it alone (an installed copy stays).
+claudeCode:
+  install: true
 
 # Optional: size of /dev/shm (a memory-backed emptyDir counted against the memory limit). Browsers want more than the
 # container default of 64Mi; unset keeps that default.

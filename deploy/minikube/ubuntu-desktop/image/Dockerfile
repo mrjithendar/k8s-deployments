@@ -15,7 +15,9 @@
 #   Firefox, VS Code       their vendors' APT repositories, whose keys are checked against the published fingerprints
 #   kubectl, Terraform,    pinned versions, checked against the SHA-256 written below
 #   Node.js
-#   Claude Code            pinned npm version; the registry's integrity hash must equal the one written below
+#   Claude Code            not in the image: desktop-start installs it into the user's home on the volume with
+#                          Anthropic's native installer (https://claude.ai/install.sh), which checks the binary against
+#                          the SHA-256 in the release's manifest.json; it then updates itself there
 #   uv, yq                 copied from their publishers' images on ghcr.io, pinned by digest
 #   Helm                   pinned version, checked against the .sha256sum Helm publishes next to it (not pinned here:
 #                          get.helm.sh could not be read when this was written; a follow-up pins it)
@@ -117,9 +119,6 @@ ARG TERRAFORM_SHA256=38034b38d03096399a7a1264a14561a8029b2b496fd1f169452656e5396
 ARG NODE_VERSION=v26.15.0
 ARG NODE_SHA256=8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6
 ARG HELM_VERSION=v4.3.2
-ARG CLAUDE_CODE_VERSION=2.1.351
-ARG CLAUDE_CODE_INTEGRITY=sha512-zYExm0jknt9dseKfx9Mt39uy7iZq31lchxP1Vxh4sIk0ZOV0qaCCdqA8UNN9zRZ9NA8YpntVtbevpgMrxbismQ==
-ARG CLAUDE_CODE_LINUX_X64_INTEGRITY=sha512-/P3ZLAFSDDfeEs2Uo3HSZ/g1RPOdNJ4Jl5n+aGNiFbvDyazzBlUj7AP+CX876oRwCgfTugSvRz5AG74gL7JdYg==
 
 # Ubuntu's own packages, then VS Code from Microsoft's repository.
 RUN apt-get update \
@@ -151,21 +150,20 @@ RUN set -eux; \
     echo "${NODE_SHA256}  node.tar.xz" | sha256sum -c -; \
     tar -xJf node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
       --exclude='*/CHANGELOG.md' --exclude='*/README.md' --exclude='*/LICENSE'; \
-    cd /; rm -rf "$tmp"; \
-    test "$(npm view "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" dist.integrity)" = "$CLAUDE_CODE_INTEGRITY"; \
-    test "$(npm view "@anthropic-ai/claude-code-linux-x64@${CLAUDE_CODE_VERSION}" dist.integrity)" = "$CLAUDE_CODE_LINUX_X64_INTEGRITY"; \
-    npm install -g --omit=dev --no-fund --no-audit "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"; \
-    npm cache clean --force; rm -rf /root/.npm
+    cd /; rm -rf "$tmp"
 
 COPY --from=uv /uv /uvx /usr/local/bin/
 COPY --from=yq /usr/bin/yq /usr/local/bin/yq
 
-# Claude Code is upgraded with the image, not in place (the user cannot write to /usr/local). Kustomize is
-# `kubectl kustomize`. Shortcuts for the desktop, copied into a home once (desktop-start) under stable names: a package
+# Claude Code lives in the user's home (~/.local/bin/claude, a link into ~/.local/share/claude/versions), where it
+# updates itself; ~/.local/bin is put first on PATH for login shells here and for the RDP session in startwm.sh. Kustomize
+# is `kubectl kustomize`. Shortcuts for the desktop, copied into a home once (desktop-start) under stable names: a package
 # may rename its own file (VS Code 1.151 ships com.microsoft.VSCode.desktop, no longer code.desktop).
 # The system D-Bus (desktop-start runs it) must survive the autoremove above: its config and user are checked last.
 RUN set -eux; \
-    echo 'DISABLE_AUTOUPDATER=1' >> /etc/environment; \
+    printf '%s\n' '# Claude Code and other per-user tools (desktop-start installs Claude Code there).' \
+      'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac' \
+      > /etc/profile.d/local-bin.sh; \
     install -d -m 0755 /usr/local/share/ubuntu-desktop/shortcuts; \
     for entry in code:com.microsoft.VSCode,code xfce4-terminal:xfce4-terminal firefox:firefox,org.mozilla.firefox; do \
       name="${entry%%:*}"; files="${entry#*:}"; found=; \
@@ -175,7 +173,8 @@ RUN set -eux; \
       [[ -n "$found" ]] || { echo "no .desktop file for $name:" >&2; ls /usr/share/applications >&2; exit 1; }; \
       install -m 0755 "$found" "/usr/local/share/ubuntu-desktop/shortcuts/$name.desktop"; \
     done; \
-    for tool in git gh python3 go ansible kubectl helm terraform node npm claude code uv yq jq ffmpeg asciinema; do \
+    for tool in git gh python3 go ansible kubectl helm terraform node npm code uv yq jq ffmpeg asciinema curl runuser; do \
       command -v "$tool" >/dev/null; \
     done; \
+    test -z "$(command -v claude || true)"; test -z "$(grep DISABLE_AUTOUPDATER /etc/environment || true)"; \
     test -f /usr/share/dbus-1/system.conf; getent passwd messagebus >/dev/null

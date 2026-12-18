@@ -46,15 +46,15 @@ dedicated taint yet, so other pods may still run on worker-4 (KAN-191).
 
 ## Installed software
 
-From Ubuntu 24.04's signed archive unless noted. "Pinned" means a fixed version checked against a SHA-256 or an npm
-integrity hash at build time.
+From Ubuntu 24.04's signed archive unless noted. "Pinned" means a fixed version checked against a SHA-256 at build
+time.
 
 | Tool | Source |
 | --- | --- |
 | Xfce (terminal, Thunar, Mousepad, archive manager, screenshots, clipboard history) | Ubuntu |
 | Firefox | Mozilla's apt repository, key checked by fingerprint |
 | VS Code 1.151.0 | Microsoft's apt repository, key fingerprint `BC528686B50D79E339D3721CEB3E94ADBE1229CF` |
-| Claude Code 2.1.351 | npm, integrity hashes pinned; auto-updater off |
+| Claude Code (latest, updates itself) | Not in the image: installed into the home at the pod's start with Anthropic's native installer, which checks the binary's SHA-256 against the release manifest (see Claude Code and Remote Control) |
 | Node.js v26.15.0, npm | nodejs.org tarball, pinned SHA-256 |
 | kubectl v1.37.2 (Kustomize as `kubectl kustomize`) | dl.k8s.io, pinned SHA-256 |
 | Terraform 1.16.6 | releases.hashicorp.com, pinned SHA-256 |
@@ -144,6 +144,31 @@ Code and Xfce settings) and the TLS certificate.
 - The first start is idempotent: the home is made from `/etc/skel` only if it does not exist. Later starts never
   overwrite a file. They only make missing folders and copy the desktop shortcuts once, so a shortcut you delete stays
   deleted.
+
+## Claude Code and Remote Control
+
+Claude Code lives in the home, on the volume: `~/.local/bin/claude`, a link into `~/.local/share/claude/versions/`.
+When it is missing, the pod's start (`image/desktop-start`) runs Anthropic's documented install command for Linux,
+`curl -fsSL https://claude.ai/install.sh | bash`, as `desktop`, in the background: the desktop does not wait for it,
+and a failed download never stops the pod (it tries three times, a minute apart, then again at the next start). Once
+installed it stays across restarts and new images, and it updates itself there; nothing reinstalls it. The pod log
+says which it did (`Claude Code: already in ...` or `Claude Code installed in ...`). `~/.local/bin` comes first on
+`PATH` in the RDP session and in login shells. `claudeCode.install: false` in the chart's values stops the start from
+installing it (a copy already in the home stays).
+
+No key, token or account is in the image, the chart or Git: you sign in yourself, and the login stays in `~/.claude`
+on the volume. To use the desktop from Claude on your phone or the web (Remote Control, which needs a Pro, Max, Ultra,
+Team or Enterprise plan and makes outbound HTTPS requests only):
+
+1. Open a terminal in the desktop and run `claude --version` (if it is not there yet, check the pod log, or run the
+   install command above yourself).
+2. Run `claude`, then `/login`, and sign in with your Claude account in the browser that opens (Firefox, in the
+   desktop). Leave with `/exit`.
+3. In the folder to work in (for example `~/workspace`), run `claude remote-control`, answer its one-time questions
+   (enable Remote Control, trust the folder), and leave it running. To keep it running when you close the RDP client
+   or the terminal, start it inside `tmux` (`tmux new -s rc`, then detach with Ctrl+B then D); the RDP session itself
+   is kept on disconnect anyway.
+4. A new pod (restart, new image, node reboot) stops it: run `claude remote-control` again in the same folder.
 
 ## Sessions
 
@@ -242,8 +267,8 @@ ubuntu-desktop`, `kubectl delete pv <name>`, then remove the folder under `/var/
 - `minikube-infrastructure/tests/ubuntu-desktop.tftest.hcl` checks the Terraform values, and that the allow-list stays
   sensitive.
 - `deploy/minikube/ubuntu-desktop/tests/image-test.sh` runs in CI on every image change, with a real RDP client: the
-  limits, TLS only, a real Xfce login, a refused wrong password, Firefox rendering a page, VS Code and Claude Code
-  starting, the tools answering, reconnecting to the same session, files and the certificate surviving a new
+  limits, TLS only, a real Xfce login, a refused wrong password, Firefox rendering a page, VS Code starting, Claude
+  Code installed into the home at first start and kept (not reinstalled) by a new container, the tools answering, reconnecting to the same session, files and the certificate surviving a new
   container, password rotation, and no password in the logs.
 - Real devices (Windows App on macOS and iOS) are not tested. They are yours to try.
 

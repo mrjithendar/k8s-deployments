@@ -49,9 +49,12 @@ def test_one_desktop_on_the_gui_node_with_its_own_volume_and_priority():
         assert c[probe]['tcpSocket']['port'] == 'rdp', probe
     assert c['ports'] == [{'name': 'rdp', 'containerPort': 3389, 'protocol': 'TCP'}]
     assert c['resources'] == {'requests': {'cpu': '1', 'memory': '1Gi'}, 'limits': {'cpu': '2', 'memory': '2Gi'}}
-    assert {e['name']: e['value'] for e in c['env']} == {'DESKTOP_USER': 'desktop', 'DESKTOP_CLIPBOARD': 'true'}
+    assert {e['name']: e['value'] for e in c['env']} == {'DESKTOP_USER': 'desktop', 'DESKTOP_CLIPBOARD': 'true',
+                                                         'DESKTOP_CLAUDE_CODE': 'true'}
     (c,) = render('--set', 'rdp.clipboard=false')['StatefulSet']['spec']['template']['spec']['containers']
     assert {e['name']: e['value'] for e in c['env']}['DESKTOP_CLIPBOARD'] == 'false'
+    (c,) = render('--set', 'claudeCode.install=false')['StatefulSet']['spec']['template']['spec']['containers']
+    assert {e['name']: e['value'] for e in c['env']}['DESKTOP_CLAUDE_CODE'] == 'false'
 
 
 def test_the_local_path_class_keeps_volumes():
@@ -185,7 +188,20 @@ def test_image_pins_and_checks_what_it_downloads():
     assert 'BC528686B50D79E339D3721CEB3E94ADBE1229CF' in dockerfile
     assert '! command -v sudo' in dockerfile
     assert '--no-sandbox' not in dockerfile and 'ANTHROPIC_API_KEY' not in dockerfile
-    assert 'DISABLE_AUTOUPDATER=1' in dockerfile
+    # Claude Code is not in the image: it lives in the user's home, where it updates itself (desktop-start).
+    assert 'npm install -g' not in dockerfile and 'DISABLE_AUTOUPDATER=1' not in dockerfile
+    assert 'DISABLE_AUTOUPDATER' not in (CHART / 'image/startwm.sh').read_text()
+
+
+def test_claude_code_is_installed_in_the_home_by_the_user_never_as_root_and_never_blocks_the_desktop():
+    start = (CHART / 'image/desktop-start').read_text()
+    # Anthropic's documented Linux install command, run as the desktop user with a clean environment (no key or token).
+    assert "runuser -u \"$user\" -- env -i HOME=\"$home\"" in start
+    assert "curl -fsSL https://claude.ai/install.sh | bash" in start
+    assert 'ANTHROPIC_API_KEY' not in start and 'CLAUDE_CODE_OAUTH_TOKEN' not in start
+    # Only when it is missing, in the background, and only xrdp's two processes end the container.
+    assert 'if [[ -x "$home/.local/bin/claude" ]]' in start and 'install_claude_code &' in start
+    assert 'wait -n "$sesman" "$xrdp"' in start
 
 
 def test_first_start_never_overwrites_the_users_files():
@@ -263,10 +279,12 @@ def test_refuses_to_render_without_the_owners_numbers_or_a_digest():
         (['--set-json', 'rdp.allowedCidrs=["10.0.0.0/8"]'], '/16 or narrower'),
         (['--set', 'node='], 'node is not set'),
         (['--set', 'rdp.clipboard=maybe'], 'rdp.clipboard'),
+        (['--set', 'claudeCode.install=maybe'], 'claudeCode.install'),
         (['--set-json', 'egress.nodeAddresses=["203.0.113.0/24"]'], 'egress.nodeAddresses'),
     ):
         r = helm('-f', str(FIXTURE), *args)
         assert r.returncode != 0 and words in r.stderr, (args, r.stderr)
-    # The chart's own values carry the digest once the digest PR has set it, but never the owner's numbers.
-    r = helm()
+    # The chart's own values never carry the owner's numbers. Their digest is empty between an image change and its
+    # digest pull request, so a placeholder stands in for it here.
+    r = helm('--set', 'image.digest=sha256:' + '0' * 64)
     assert r.returncode != 0 and 'resources.requests.cpu' in r.stderr

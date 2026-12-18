@@ -50,6 +50,8 @@ spec:
               value: {{ .Values.user | quote }}
             - name: DESKTOP_CLIPBOARD
               value: {{ .Values.rdp.clipboard | toString | quote }}
+            - name: DESKTOP_CLAUDE_CODE
+              value: {{ .Values.claudeCode.install | toString | quote }}
           ports:
             - name: rdp
               containerPort: 3389

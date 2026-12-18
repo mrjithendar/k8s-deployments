@@ -9,7 +9,9 @@
 #   secrets         the password comes from the mounted file, never reaches the log, and the desktop user cannot read
 #                   the file; no Kubernetes token is mounted
 #   login           the right password opens an Xfce session; a wrong one does not
-#   apps            Firefox renders a page, VS Code and Claude Code start as the user, the tools answer
+#   apps            Firefox renders a page, VS Code starts as the user, the tools answer
+#   Claude Code     the first start installs it into the user's home with Anthropic's installer (needs the internet),
+#                   owned by the user and able to update itself; a new container keeps it and does not reinstall it
 #   reconnect       a client that disconnects leaves the session running; the next one gets the same session
 #   persistence     files, the certificate and a deleted shortcut survive a new container on the same volume
 #   rotation        after a new password and a restart, the old password no longer logs in and the new one does
@@ -138,7 +140,21 @@ echo "session display: ${display:-unknown}"
 
 check "Firefox renders a page as the user" as_user 'timeout 120 firefox --headless --screenshot /tmp/firefox.png about:blank >/dev/null 2>&1; test -s /tmp/firefox.png'
 check "VS Code answers as the user" as_user 'code --version >/dev/null'
-check "Claude Code answers as the user" as_user 'claude --version'
+# Installed in the background at first start: wait for it (the installer tries three times, a minute apart).
+claude_installed() {
+  for _ in $(seq 90); do
+    if as_user 'test -x ~/.local/bin/claude' 2>/dev/null; then return 0; fi
+    sleep 4
+  done
+  docker logs desktop 2>&1 | grep -i 'claude code' || true
+  return 1
+}
+check "Claude Code installed in the user's home at first start" claude_installed
+check "Claude Code answers as the user, from the home, with auto-update on" as_user '
+  claude --version && test "$(command -v claude)" = "$HOME/.local/bin/claude" &&
+  case "$(readlink -f ~/.local/bin/claude)" in "$HOME"/.local/share/claude/versions/*) ;; *) exit 1 ;; esac &&
+  test "$(stat -c %U "$(readlink -f ~/.local/bin/claude)")" = desktop && test -z "${DISABLE_AUTOUPDATER:-}" &&
+  ! test -e /usr/local/bin/claude'
 check "engineering tools answer" as_user 'git --version && gh --version && python3 -m venv /tmp/venv && uv --version && node --version &&
   npm --version && go version && kubectl version --client && helm version --short && terraform version &&
   ansible --version >/dev/null && jq --version && yq --version && ffmpeg -version >/dev/null && asciinema --version'
@@ -181,6 +197,9 @@ start
 check "files survive a new container" as_user 'test "$(cat ~/Documents/kept.txt)" = kept && test "$(stat -c %U ~/Documents/kept.txt)" = desktop'
 check "the TLS certificate survives a new container" test "$(in_desktop 'openssl x509 -in /var/lib/desktop/tls/cert.pem -noout -fingerprint -sha256')" = "$fingerprint"
 check "a shortcut the user deleted stays deleted" as_user '! test -e ~/Desktop/firefox.desktop && test -e ~/Desktop/code.desktop'
+check "Claude Code survives a new container and is not reinstalled" bash -c '
+  docker exec -u desktop -e HOME=/home/desktop desktop bash -lc "claude --version" &&
+  docker logs desktop 2>&1 | grep -qF "Claude Code: already in /home/desktop/.local/bin"'
 
 # Rotation: a new password in the file, a restart (as rotate-password does); the old one no longer logs in.
 password2="$(new_password)"

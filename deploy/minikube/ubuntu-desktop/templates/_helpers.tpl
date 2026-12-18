@@ -27,6 +27,9 @@
 {{- if not (kindIs "bool" .Values.rdp.clipboard) }}
 {{- fail "rdp.clipboard must be true or false" }}
 {{- end }}
+{{- if not (kindIs "bool" (dig "install" nil (.Values.claudeCode | default dict))) }}
+{{- fail "claudeCode.install must be true or false" }}
+{{- end }}
 {{- range .Values.rdp.allowedCidrs }}
 {{- if not (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}/(1[6-9]|2[0-9]|3[0-2])$" .) }}
 {{- fail (printf "rdp.allowedCidrs: %s is not an IPv4 network of /16 or narrower" .) }}

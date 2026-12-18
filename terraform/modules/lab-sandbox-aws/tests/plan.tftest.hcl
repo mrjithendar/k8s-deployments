@@ -92,3 +92,60 @@ run "rejects_empty_regions" {
   }
   expect_failures = [var.regions]
 }
+
+run "no_discovery_bucket_with_an_issuer_url" {
+  command = plan
+  assert {
+    condition     = length(aws_s3_bucket.discovery) == 0 && output.oidc_issuer_url == "https://k3s-oidc.example.com"
+    error_message = "With oidc_issuer_url the module hosts no discovery documents and trusts that issuer."
+  }
+}
+
+run "hosts_discovery_documents_with_jwks" {
+  command = plan
+  variables {
+    oidc_issuer_url = null
+    oidc_jwks       = "{\"keys\":[{\"kty\":\"RSA\",\"alg\":\"RS256\",\"use\":\"sig\",\"kid\":\"k1\",\"n\":\"AQAB\",\"e\":\"AQAB\"}]}"
+  }
+  assert {
+    condition     = output.oidc_issuer_url == "https://moks-lab-oidc-111111111111.s3.eu-central-1.amazonaws.com" && aws_iam_openid_connect_provider.k3s.url == output.oidc_issuer_url
+    error_message = "With oidc_jwks the issuer is the discovery bucket's URL, and the OIDC provider trusts it."
+  }
+  assert {
+    condition     = jsondecode(aws_s3_object.discovery[0].content).issuer == output.oidc_issuer_url && jsondecode(aws_s3_object.discovery[0].content).jwks_uri == "${output.oidc_issuer_url}/openid/v1/jwks"
+    error_message = "The discovery document names the bucket as issuer and its JWKS beside it."
+  }
+  assert {
+    condition     = aws_s3_bucket_public_access_block.discovery[0].block_public_acls && aws_s3_bucket_public_access_block.discovery[0].ignore_public_acls
+    error_message = "Public ACLs stay blocked; only the bucket policy makes the two documents readable."
+  }
+  assert {
+    condition     = jsondecode(aws_s3_object.jwks[0].content).keys[0].kid == "k1"
+    error_message = "The JWKS object holds the keys given."
+  }
+}
+
+run "rejects_both_issuer_and_jwks" {
+  command = plan
+  variables {
+    oidc_jwks = "{\"keys\":[{\"kty\":\"RSA\",\"n\":\"AQAB\",\"e\":\"AQAB\"}]}"
+  }
+  expect_failures = [var.oidc_issuer_url]
+}
+
+run "rejects_neither_issuer_nor_jwks" {
+  command = plan
+  variables {
+    oidc_issuer_url = null
+  }
+  expect_failures = [var.oidc_issuer_url]
+}
+
+run "rejects_a_private_key_in_jwks" {
+  command = plan
+  variables {
+    oidc_issuer_url = null
+    oidc_jwks       = "{\"keys\":[{\"kty\":\"RSA\",\"n\":\"AQAB\",\"e\":\"AQAB\",\"d\":\"secret\"}]}"
+  }
+  expect_failures = [var.oidc_jwks]
+}

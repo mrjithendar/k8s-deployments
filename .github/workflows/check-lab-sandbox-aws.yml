@@ -10,6 +10,7 @@ on:
   pull_request:
     paths:
       - terraform/modules/lab-sandbox-aws/**
+      - terraform/lab-sandbox/**
       - .github/workflows/check-lab-sandbox-aws.yml
 
 permissions:
@@ -46,6 +47,13 @@ jobs:
 
       - name: terraform test (plan only, no AWS)
         run: terraform -chdir="$MODULE" test -no-color
+
+      # The owner's filled-in configuration (terraform/lab-sandbox/README.md): format and validate only, no AWS.
+      - name: terraform/lab-sandbox fmt and validate
+        run: |
+          terraform -chdir=terraform/lab-sandbox fmt -check -diff
+          terraform -chdir=terraform/lab-sandbox init -backend=false -input=false -no-color
+          terraform -chdir=terraform/lab-sandbox validate -no-color
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:

@@ -239,3 +239,39 @@ def test_sweeper_finds_lab_roles_in_iam_itself():
     iam = Iam()
     assert sweeper.lab_roles(iam) == [('arn:aws:iam::1:role/moks-lab-exp-demo-x', LAB)]
     assert iam.asked == ['moks-lab-exp-demo-x']
+
+
+def test_discovery_bucket_serves_only_the_two_issuer_documents():
+    """KAN-208: AWS reads the k3s issuer from a public bucket; only the two documents are public, ACLs stay blocked."""
+    discovery = (MODULE / 'discovery.tf').read_text()
+    assert 'count  = local.host_discovery ? 1 : 0' in discovery
+    policy = discovery.split('data "aws_iam_policy_document" "discovery"', 1)[1].split('\nresource ', 1)[0]
+    assert policy.count('actions = ["s3:GetObject"]') == 1 and '"s3:*"' in policy  # read two files; Deny without TLS
+    assert '/.well-known/openid-configuration"' in policy and '/openid/v1/jwks"' in policy and '/*",\n    ]' not in policy
+    access = discovery.split('resource "aws_s3_bucket_public_access_block" "discovery"', 1)[1].split('\n}', 1)[0]
+    assert 'block_public_acls       = true' in access and 'ignore_public_acls      = true' in access
+    variables = (MODULE / 'variables.tf').read_text()
+    assert '!can(k.d) && !can(k.p) && !can(k.q)' in variables  # never a private key
+
+
+def test_owner_config_is_applied_by_hand_and_starts_safe():
+    """terraform/lab-sandbox: no workflow applies it; the sweeper starts in dry run; state and keys stay out of Git."""
+    config = ROOT / 'terraform/lab-sandbox'
+    for wf in (ROOT / '.github/workflows').glob('*.yml'):
+        text = wf.read_text()
+        if 'terraform/lab-sandbox' in text:
+            assert wf.name == 'check-lab-sandbox-aws.yml'
+            assert 'lab-sandbox apply' not in text and 'lab-sandbox plan' not in text
+    variables = (config / 'variables.tf').read_text()
+    assert 'variable "sweeper_dry_run"' in variables and 'default     = true' in variables.split('variable "sweeper_dry_run"')[1]
+    ignored = (config / '.gitignore').read_text().split()
+    assert {'*.tfstate', 'terraform.tfvars', 'k3s-jwks.json'} <= set(ignored)
+    assert 'Nothing applies this automatically' in (config / 'README.md').read_text()
+
+
+def test_k3s_keeps_its_own_issuer_after_an_extra_one():
+    """contabo-k3s: an extra issuer signs first, k3s's own stays accepted, and the committed list starts empty."""
+    inventory = (ROOT / 'contabo-k3s/terraform/inventory.tf').read_text()
+    assert '"--kube-apiserver-arg=service-account-issuer=https://kubernetes.default.svc.cluster.local"' in inventory
+    tfvars = (ROOT / 'contabo-k3s/terraform/service-account-issuers.auto.tfvars').read_text()
+    assert 'service_account_issuers = []' in tfvars

@@ -21,3 +21,8 @@ output "state_bucket" {
   description = "Remote state bucket for experiments (moks-cms D-418); moks-lab-tfstate-<account> is the CMS default, so LAB_TF_STATE_BUCKET is only needed if this differs."
   value       = aws_s3_bucket.state.bucket
 }
+
+output "oidc_issuer_url" {
+  description = "The issuer AWS trusts. With oidc_jwks, the discovery bucket's URL: put it first in contabo-k3s/service-account-issuers.auto.tfvars, and in moks-cms LAB_CLOUD_OIDC_ISSUER."
+  value       = local.issuer_url
+}

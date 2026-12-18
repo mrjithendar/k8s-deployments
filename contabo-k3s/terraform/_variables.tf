@@ -110,3 +110,15 @@ variable "node_labels" {
     error_message = "node_labels keys and values must be valid Kubernetes label keys and values (no spaces, quotes or '=')."
   }
 }
+
+variable "service_account_issuers" {
+  description = "Extra service-account issuers for the k3s server (service-account-issuers.auto.tfvars), first one signing: the URL the AWS Lab sandbox trusts (terraform/modules/lab-sandbox-aws, output oidc_issuer_url). Empty (default): k3s keeps only its own issuer. Changing it restarts the k3s server on the next cluster apply."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition = alltrue([for url in var.service_account_issuers :
+    can(regex("^https://[a-z0-9.-]+(/[A-Za-z0-9._~/-]*)?$", url)) && url != "https://kubernetes.default.svc.cluster.local"])
+    error_message = "service_account_issuers must be https URLs (no query, spaces or commas), other than k3s's own issuer."
+  }
+}

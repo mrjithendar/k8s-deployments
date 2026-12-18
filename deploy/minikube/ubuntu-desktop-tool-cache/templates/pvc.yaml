@@ -1,0 +1,16 @@
+{{- include "tool-cache.check" . }}
+# The cache's files: a local-path folder on the GUI node (WaitForFirstConsumer: it is made where the pod starts). The
+# class keeps volumes, and Helm keeps the claim on uninstall, so only a person deleting both removes the data.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Values.name }}
+  labels: {{- include "tool-cache.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: {{ .Values.storage.storageClass }}
+  resources:
+    requests:
+      storage: {{ .Values.storage.size }}

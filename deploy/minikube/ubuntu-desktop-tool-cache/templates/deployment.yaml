@@ -1,0 +1,85 @@
+{{- include "tool-cache.check" . }}
+# The cache (moks-cms seo-agent/app/tool_cache.py): tools by name, version and architecture, and the package mirrors
+# (PyPI, npm, Terraform providers, apt, container registries, Homebrew), kept on its volume. One pod on the GUI node;
+# Recreate, because the volume is ReadWriteOnce. No replicas here: a new install starts one pod, and a scale by hand
+# survives the next Terraform apply.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.name }}
+  labels: {{- include "tool-cache.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "tool-cache.selector" . | nindent 6 }}
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels: {{- include "tool-cache.labels" . | nindent 8 }}
+      annotations:
+        # Not in the mesh: the namespace has istio-injection disabled, and so does the pod.
+        sidecar.istio.io/inject: "false"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        {{- toYaml .Values.nodeSelector | nindent 8 }}
+        kubernetes.io/hostname: {{ .Values.node | quote }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: cache
+          image: "{{ .Values.image.repository }}@{{ .Values.image.digest }}"
+          imagePullPolicy: IfNotPresent
+          command: [python3, -m, app.tool_cache]
+          env:
+            - name: LAB_TOOL_CACHE_DIR
+              value: {{ .Values.cache.dir | quote }}
+            - name: LAB_TOOL_CACHE_PORT
+              value: {{ .Values.cache.port | quote }}
+            - name: LAB_TOOL_CACHE_MIRRORS
+              value: {{ join "," .Values.cache.mirrors | quote }}
+            - name: LAB_TOOL_CACHE_SKIP_SECONDS
+              value: {{ .Values.cache.skipSeconds | quote }}
+            - name: LAB_TOOL_CACHE_PREFETCH
+              value: {{ ternary "1" "0" .Values.cache.prefetch | quote }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.cache.r2Secret }}
+                optional: true
+          ports:
+            - name: http
+              containerPort: {{ .Values.cache.port }}
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 30
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: cache
+              mountPath: {{ .Values.cache.dir }}
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: cache
+          persistentVolumeClaim:
+            claimName: {{ .Values.name }}
+        - name: tmp
+          emptyDir: {}

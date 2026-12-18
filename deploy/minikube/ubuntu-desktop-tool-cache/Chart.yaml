@@ -1,0 +1,5 @@
+apiVersion: v2
+name: ubuntu-desktop-tool-cache
+description: The package and tool cache for the worker-4 desktop (KAN-255) - the retired Lab tool cache, moved from namespace jithendar into ubuntu-desktop as tool-cache, on the GUI node, reachable only from the desktop.
+type: application
+version: 0.1.0

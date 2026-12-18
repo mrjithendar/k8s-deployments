@@ -98,6 +98,43 @@ allows user namespaces.
 extension and its sign-in live in the Chrome profile in your home, on the volume, so they stay across pod starts.
 Signing in is yours to do.
 
+## Tool cache (KAN-255)
+
+The desktop has its own package cache next to it: Deployment and Service `tool-cache` in namespace `ubuntu-desktop`,
+pinned to the GUI node like the desktop (chart `deploy/minikube/ubuntu-desktop-tool-cache`, installed by Terraform from
+`minikube-infrastructure/ubuntu-desktop-tool-cache.tf` with the cluster's infrastructure). It is the Lab tool cache that
+ran in namespace `jithendar` (retired with the Lab pods), the same image and settings: tools by name and version, and
+mirrors of PyPI, npm, the Terraform registries, Ubuntu's archives and the container registries, kept on a 10Gi
+local-path volume on worker-4, with a second copy of every file in Cloudflare R2 once its keys are set.
+
+- **Who reaches it:** only the desktop's pod, on port 8080 (`http://tool-cache.ubuntu-desktop.svc.cluster.local:8080`).
+  Nothing in `jithendar` or outside the cluster. It is outside the mesh, and goes out only for DNS and to the internet
+  on ports 80 and 443 (R2, the sites it mirrors), never to private ranges or the nodes' public addresses.
+- **What uses it:** `install-tools.sh` (TOOL_CACHE_URL in `tools.conf`) sets the desktop up, at install-tools and at
+  every pod start, with the internet as the fallback whenever the cache does not answer:
+  - pip: `/etc/pip.conf`, the cache's index first and PyPI's as an extra index. The cache serves the packages of the
+    Lab's Python sets; pip takes everything else from PyPI.
+  - npm and npx: launchers that use the cache as the registry while its `/healthz` answers. A registry you set in the
+    environment (`npm_config_registry`) wins; a project `.npmrc` registry does not, so set the variable for those.
+  - apt: Ubuntu's archive and security sources go through APT's mirror list (`/etc/apt/mirrors/tool-cache-*.list`), the
+    cache first and the archive next. Other repositories (Chrome, VS Code) are unchanged.
+  - Terraform: `terraform init` first copies the registry providers it needs from the cache into
+    `~/.cache/tool-cache/terraform`, and takes every other provider from its registry. A CLI config of your own
+    (`TF_CLI_CONFIG_FILE`, `~/.terraformrc`) turns this off.
+  - Container images: containerd (`/etc/containerd/certs.d/<registry>/hosts.toml`) and BuildKit
+    (`/etc/buildkit/buildkitd.toml`) name the cache as the mirror of docker.io, ghcr.io, quay.io, gcr.io and
+    registry.k8s.io. The desktop has no container runtime of its own; these are for one you add.
+- **Operations:** "Ubuntu Desktop - Tool cache" (`ubuntu-desktop-tool-cache.yml`, `tool-cache-ctl.sh`): `status`,
+  `r2-secret` (Secret `tool-cache-r2` from the `LAB_TOOL_CACHE_R2_*` secrets of environment `contabo-k3s`, never from
+  Git; it then restarts the cache) and `verify`. "Ubuntu Desktop - Management" `tools-status` shows the desktop's side.
+
+The cache starts on a fresh, empty volume on worker-4 and fills from the internet as tools are asked for; nothing is
+copied from the old Lab cache (the owner deleted it and its volume in `jithendar` on 2026-12-18). In order (owner):
+merge; run "Create Contabo k3s" with scope "infrastructure only" (cluster objects only, no node setup: worker-3 is not
+touched); then "Ubuntu Desktop - Tool cache" `r2-secret` and `status`; "Ubuntu Desktop - Management" `install-tools`
+and `tools-status`; "Ubuntu Desktop - Tool cache" `verify`; a desktop `restart` (confirm `yes`) and `tools-status`
+again; check RDP and Remote Control.
+
 ## Security
 
 - **Pod:** not privileged, `allowPrivilegeEscalation: false`, seccomp `RuntimeDefault`, no service account token, no

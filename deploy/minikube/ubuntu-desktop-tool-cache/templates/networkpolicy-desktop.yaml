@@ -1,0 +1,20 @@
+{{- include "tool-cache.check" . }}
+# The desktop's own policy (deploy/minikube/ubuntu-desktop, networkpolicy.yaml) denies the private ranges, the cache's
+# address among them. Policies add up, so this one lets the desktop's pod reach the cache's pod on its port, and nothing
+# else; the desktop's chart is unchanged.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Values.name }}-from-desktop
+  labels: {{- include "tool-cache.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- toYaml .Values.desktop.podLabels | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {{- include "tool-cache.selector" . | nindent 14 }}
+      ports:
+        - port: {{ .Values.cache.port }}
+          protocol: TCP
